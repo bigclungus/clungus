@@ -182,7 +182,8 @@ function Ensure-Guest($Vm) {
 function Provision($Vm) {
     $known = (Join-Path $stateDir "$($Vm.name).hosts").Replace('\','/')
     $sshOpts = @('-i',$sshKey,'-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=accept-new',
-        '-o',"UserKnownHostsFile=`"$known`"",'-o','ConnectTimeout=4')
+        '-o',"UserKnownHostsFile=`"$known`"",'-o','ConnectTimeout=4',
+        '-o','ServerAliveInterval=10','-o','ServerAliveCountMax=3')
     $destination = 'core@127.0.0.1'
     $sshArgs = $sshOpts + @('-p', [string]$cfg.sshPort, $destination)
     $ready = $false
