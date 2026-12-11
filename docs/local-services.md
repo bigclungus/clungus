@@ -26,6 +26,14 @@ $env:CLUNGUS_MODEL_BASE_URL = 'http://127.0.0.1:9931/v1'
 $env:CLUNGUS_MODEL = 'qwen3.8-27b'
 ```
 
+The local router reads `/etc/trashcan-ai/models.ini`. The Qwen section overrides the shared defaults with `parallel = 2`, `ctx-size = 65536`, and `cont-batching = true`. On this llama.cpp build that provides 32,768 tokens per slot. The router can keep one model loaded and serve both requests from that model. Check the effective slot sizes after changing the preset:
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:9931/slots?model=qwen3.8-27b' | ForEach-Object { $_ | Select-Object id, n_ctx, is_processing }
+```
+
+Set `CLUNGUS_INFERENCE_SLOTS` on the worker to match. It defaults to two. [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
 This request checks whether the server returns a structured tool call that Clungus can execute. The probe supplies a read-only example function and inspects the response locally.
 
 ```powershell

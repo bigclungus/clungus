@@ -6,10 +6,11 @@ The worker calls `modelStep({ messages, tools }, signal?)` once per Temporal mod
 | --- | --- | --- |
 | `CLUNGUS_MODEL_BASE_URL` | `http://127.0.0.1:9931/v1` | API root of the WSL llama.cpp router, as seen by the worker |
 | `CLUNGUS_MODEL` | `qwen3.8-27b` | Exact model alias listed by that router's `/v1/models` |
+| `CLUNGUS_INFERENCE_SLOTS` | `2` | Maximum concurrent model turns in the worker process. Match the server's slot count. |
 
 The local Qwen preset runs with a 32,768-token context. The adapter gives Pi that limit and a 4,096-token output ceiling. Pi adjusts the output allowance to fit the prompt. The client uses a fixed placeholder for the SDK's required API key. The server must support streaming Chat Completions and native function calls.
 
-The worker process shares one `createInferenceScheduler()` between its chat and job activity workers to match the router's single inference slot. Each class uses FIFO order. At turn boundaries, queued chats go first until four chat turns have passed a waiting job. A queued cancellation removes the request immediately. The active model call receives the activity's cancellation signal and holds the slot until it settles. The scheduler coordinates only callers sharing that instance. Additional worker processes and direct router clients have independent queues.
+The worker process shares one `createInferenceScheduler()` between its chat and job activity workers. With two slots, a background model turn and a chat turn can run concurrently. Two chats can also overlap. Jobs can occupy at most one slot when capacity is two, leaving room for a new Discord message. With one slot configured, chat and jobs take turns. Each class uses FIFO order. A waiting job gets priority after four chat admissions when a job slot is available. Additional worker processes and direct router clients have independent queues.
 
 ## Turn contract
 

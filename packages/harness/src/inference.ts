@@ -9,31 +9,34 @@ interface Request {
   stopListening: () => void;
 }
 
-export function createInferenceScheduler() {
+export function createInferenceScheduler(capacity = Number(process.env.CLUNGUS_INFERENCE_SLOTS ?? 2)) {
+  if (!Number.isSafeInteger(capacity) || capacity < 1) {
+    throw new Error("CLUNGUS_INFERENCE_SLOTS must be a positive integer");
+  }
   const queues = { chat: new Set<Request>(), job: new Set<Request>() };
   const maxChatsBeforeJob = 4;
+  const maxActiveJobs = Math.max(1, capacity - 1);
   let chatsAheadOfJob = 0;
-  let busy = false;
+  let active = 0;
+  let activeJobs = 0;
 
-  async function drain() {
-    if (busy) return;
-    busy = true;
-    try {
-      while (queues.chat.size || queues.job.size) {
-        const chooseJob = queues.job.size > 0 && (!queues.chat.size || chatsAheadOfJob >= maxChatsBeforeJob);
-        const queue = chooseJob ? queues.job : queues.chat;
-        const request = queue.values().next().value!;
-        queue.delete(request);
-        request.stopListening();
-        chatsAheadOfJob = !chooseJob && queues.job.size > 0 ? chatsAheadOfJob + 1 : 0;
-        try {
-          request.resolve(await request.work());
-        } catch (error) {
-          request.reject(error);
-        }
-      }
-    } finally {
-      busy = false;
+  function drain() {
+    while (active < capacity) {
+      const jobReady = queues.job.size > 0 && activeJobs < maxActiveJobs;
+      const chooseJob = jobReady && (!queues.chat.size || chatsAheadOfJob >= maxChatsBeforeJob);
+      const queue = chooseJob ? queues.job : queues.chat;
+      const request = queue.values().next().value;
+      if (!request) return;
+      queue.delete(request);
+      request.stopListening();
+      chatsAheadOfJob = !chooseJob && queues.job.size > 0 ? chatsAheadOfJob + 1 : 0;
+      active++;
+      if (chooseJob) activeJobs++;
+      void Promise.resolve().then(request.work).then(request.resolve, request.reject).finally(() => {
+        active--;
+        if (chooseJob) activeJobs--;
+        drain();
+      });
     }
   }
 
@@ -56,7 +59,7 @@ export function createInferenceScheduler() {
       }
       queue.add(request);
       signal.addEventListener("abort", cancel, { once: true });
-      void drain();
+      drain();
     });
   };
 }
