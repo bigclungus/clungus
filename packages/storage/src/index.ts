@@ -161,6 +161,18 @@ export class Store {
     });
   }
 
+  async typingRoutes(): Promise<Route[]> {
+    const result = await this.pool.query<{route: Route}>(`
+      SELECT r.route FROM clungus_rooms r
+      WHERE r.last_seq > r.cursor AND EXISTS (
+        SELECT 1 FROM clungus_events e WHERE e.room_id=r.room_id AND e.seq > r.cursor
+          AND e.kind='inbound' AND e.created_at > now() - interval '10 minutes'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM clungus_control WHERE scope IN ('global', 'room:' || r.room_id)
+      )`);
+    return result.rows.map(row => row.route);
+  }
+
   async loadRoom(roomId: string) {
     return this.transaction(async db => {
       const room = await db.query<{cursor: number}>("SELECT cursor FROM clungus_rooms WHERE room_id = $1", [roomId]);

@@ -20,7 +20,7 @@ async function main() {
     connection = await Connection.connect({ address })
     const client = new Client({ connection, namespace })
     discord = await startDiscord({ token, channelIds, onMessage: message => services.store.ingest(message) })
-    const { send } = discord
+    const { send, showTyping } = discord
     const check = (roomId: string) => assertAllowed(services.control, roomId)
     async function drain(kind: 'wake' | 'send') {
       while (!stopping) {
@@ -32,8 +32,28 @@ async function main() {
         }
       }
     }
+    async function indicateTyping() {
+      // Discord expires typing after ten seconds. Observe the durable room cursor
+      // so a gateway restart or an overlapping message needs no timer recovery.
+      const lastPulse = new Map<string, number>()
+      while (!stopping) {
+        try {
+          const routes = await services.store.typingRoutes()
+          const active = new Set(routes.map(route => route.channelId))
+          for (const id of lastPulse.keys()) if (!active.has(id)) lastPulse.delete(id)
+          const now = Date.now()
+          await Promise.all(routes.map(async route => {
+            if (now - (lastPulse.get(route.channelId) ?? 0) < 7000) return
+            lastPulse.set(route.channelId, now)
+            try { await showTyping(route) }
+            catch { console.warn('Discord typing indicator unavailable', route.channelId) }
+          }))
+        } catch (error) { console.error('Could not check pending chat replies', error) }
+        await sleep(1000)
+      }
+    }
     console.log('Discord gateway ready')
-    await Promise.all([drain('wake'), drain('wake'), drain('send'), drain('send')])
+    await Promise.all([drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping()])
   } finally {
     try { await discord?.close() } finally {
       try { await connection?.close() } finally { await services.close() }

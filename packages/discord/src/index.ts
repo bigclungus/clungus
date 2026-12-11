@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, type Message } from 'discord.js';
+import { Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 
 export interface DiscordOptions {
@@ -96,6 +96,11 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
   }
 
   return {
+    async showTyping(route: Route): Promise<void> {
+      if (isAllowed(route, allowed)) {
+        await client.rest.post(Routes.channelTyping(route.channelId), { signal: AbortSignal.timeout(3000) });
+      }
+    },
     async send(route: Route, text: string, deliveryId: string): Promise<string> {
       if (!isAllowed(route, allowed) || !deliveryId || !text.trim() || text.length > 2000) {
         throw new DiscordDeliveryError('Invalid Discord route, delivery ID, or message length', false);
