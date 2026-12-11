@@ -9,6 +9,7 @@ units=/etc/systemd/system
 stage=/home/core/clungus-stage
 device=/dev/disk/by-id/ata-VBOX_HARDDISK_CLUNGUS-WORK
 release=/opt/clungus/current
+ts=/opt/clungus/tools/tailscale
 pg_image=postgres:17.9-bookworm@sha256:3a69b9de644363f30110fbaa78b9e3298ce71bb1aa9124c0b0ceb0a2602c3283
 temporal_image=temporalio/temporal:1.10.2@sha256:0e282b7ca9b5e3ba6abfae258d44285e6818a03c214806828a9db7de07247af5
 ts_image=tailscale/tailscale:v1.106.4@sha256:991a8f247d3f4c4eb21e4dfe8adfaa10636b2890b51a2ffaf7307151e20478bd
@@ -38,9 +39,6 @@ start_container() {
     temporal) exec docker "${args[@]}" --network host --user 19052:19052 -e USER=clungus-temporal \
       -v "$data/temporal:/clungus" "$temporal_image" server start-dev \
       --ip 127.0.0.1 --db-filename /clungus/temporal.sqlite ;;
-    tailscale) exec docker "${args[@]}" --network host --cap-add NET_ADMIN \
-      --device /dev/net/tun --tmpfs /run -v "$data/tailscale:/var/lib/tailscale" \
-      --entrypoint tailscaled "$ts_image" --state=/var/lib/tailscale/tailscaled.state ;;
     *) die "Unknown container" ;;
   esac
 }
@@ -49,7 +47,7 @@ ready() {
   case $1 in
     postgres) docker exec clungus-postgres psql -h /var/run/postgresql -U clungus -d clungus -Atqc 'SELECT 1' | grep -qx 1 ;;
     temporal) docker exec clungus-temporal temporal operator namespace describe --namespace default >/dev/null ;;
-    tailscale) docker exec clungus-tailscale tailscale status --json | grep '"BackendState"' >/dev/null ;;
+    tailscale) "$ts" status --json | grep '"BackendState"' >/dev/null ;;
     gateway) journalctl --quiet --no-pager "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" -o cat | grep -Fx 'Discord gateway ready' >/dev/null ;;
     worker)
       # SDK default identity is PID@hostname. A stale poller from an old worker cannot satisfy this check.
@@ -90,6 +88,18 @@ case ${1:-} in
     if [[ $(readlink -f /etc/resolv.conf) == /run/systemd/resolve/resolv.conf ]]; then
       [[ -f /run/systemd/resolve/stub-resolv.conf ]] || die "Resolved DNS stub unavailable"
       ln -sfnT /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    fi
+    # VBox NAT can copy the host's tailnet search suffix into the guest's
+    # DHCP lease. That more specific suffix sends MagicDNS queries to eth0.
+    dropin=/etc/systemd/network/zz-default.network.d/50-clungus-dns.conf
+    install -d -m 0755 "$(dirname "$dropin")"
+    printf '[DHCPv4]\nUseDomains=no\n[DHCPv6]\nUseDomains=no\n[IPv6AcceptRA]\nUseDomains=no\n' >"$dropin.new"
+    if ! cmp -s "$dropin.new" "$dropin"; then
+      chmod 0644 "$dropin.new"
+      mv -T "$dropin.new" "$dropin"
+      networkctl reload
+    else
+      rm "$dropin.new"
     fi
     resolvectl dns tailscale0 100.100.100.100
     resolvectl domain tailscale0 '~ts.net'
@@ -232,7 +242,31 @@ TimeoutStartSec=150
 TimeoutStopSec=60
 EOF
 }
-unit_container tailscale
+# Run on Flatcar so Tailscale SSH can use the guest's accounts and shell.
+if [[ ! -x $ts || ! -x ${ts}d || $(cat "$ts.image" 2>/dev/null) != "$ts_image" ]]; then
+  for binary in tailscale tailscaled; do
+    target=/opt/clungus/tools/$binary
+    docker run --rm --entrypoint /bin/cat "$ts_image" "/usr/local/bin/$binary" >"$target.new"
+    chmod 0755 "$target.new"
+    "$target.new" --version >/dev/null
+    mv -T "$target.new" "$target"
+  done
+  echo "$ts_image" >"$ts.image"
+fi
+cat >"$units/clungus-tailscale.service" <<EOF
+[Unit]
+Description=Clungus Tailscale
+PartOf=clungus.target
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=$data
+[Service]
+RuntimeDirectory=tailscale
+ExecStart=${ts}d --state=$data/tailscale/tailscaled.state --statedir=$data/tailscale
+ExecStartPost=$helper probe tailscale
+Restart=on-failure
+RestartSec=3
+EOF
 requires="clungus-tailscale.service"
 cat >"$cfg/local.env" <<EOF
 CLUNGUS_WORKSPACE=$data/workspace
@@ -322,16 +356,17 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl start clungus-tailscale.service
-ts_running() { docker exec clungus-tailscale tailscale status --json | grep -E '"BackendState":[[:space:]]*"Running"' >/dev/null; }
+ts_running() { "$ts" status --json | grep -E '"BackendState":[[:space:]]*"Running"' >/dev/null; }
 if ! ts_running; then
   if [[ -s $stage/tailscale.authkey ]]; then
-    docker exec -i clungus-tailscale sh -ec 'umask 077; trap "rm -f /run/enroll-key" EXIT; cat >/run/enroll-key; tailscale up --timeout=90s --auth-key=file:/run/enroll-key --hostname=clungus --accept-dns=false' <"$stage/tailscale.authkey" || die "Tailscale enrollment failed. Check the enrollment key and rerun deployment."
+    "$ts" up --timeout=90s --auth-key="file:$stage/tailscale.authkey" --hostname=clungus --accept-dns=false --ssh || die "Tailscale enrollment failed. Check the enrollment key and rerun deployment."
   else
     echo "Open the Tailscale login URL when prompted. Provisioning waits up to five minutes."
-    docker exec clungus-tailscale tailscale up --timeout=5m --hostname=clungus --accept-dns=false || die "Tailscale enrollment is pending. Rerun deployment to resume."
+    "$ts" up --timeout=5m --hostname=clungus --accept-dns=false --ssh || die "Tailscale enrollment is pending. Rerun deployment to resume."
   fi
 fi
 ts_running || die "Tailscale is offline. Check its status and rerun deployment."
+"$ts" set --ssh
 systemctl start clungus-dns.service
 loginctl enable-linger clungus
 systemctl enable --now clungus.target
