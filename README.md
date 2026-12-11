@@ -1,0 +1,42 @@
+# Clungus
+
+Clungus is a local-Qwen Discord agent. Every admitted channel and thread gets its own Temporal conversation workflow. The same Clungus identity handles messages in all of them. When a conversation needs work that takes time, the workflow starts a separate job and keeps taking messages.
+
+| Piece | What runs |
+| --- | --- |
+| [Discord gateway](packages/discord/) | Captures messages, including banter, in allowed channels and their threads. Sends a reply only to the destination saved at intake. |
+| [Archive and outbox](packages/storage/) | PostgreSQL records captured messages, replies, job updates, room cursors and delivery receipts. Both workflows can search and page through their room's original messages. |
+| [Conversation and job workflows](packages/workflows/) | Each model turn and tool invocation runs as an activity. Chat can start and steer multiple jobs using ordinary messages. Completed jobs report back through their room. |
+| [Inference harness](packages/harness/) | Uses Pi's streaming and tool-call code with a local llama.cpp endpoint. One scheduler shares the GPU between chat and jobs. |
+| [Shell and schedules](packages/platform/) | Jobs run commands on the worker VM. Apps use ordinary service managers. Temporal schedules can invoke the same shell executor. |
+| [Operator](packages/operator/) | An independent CLI holds new effects, stops jobs, inspects deliveries and records known-good releases. |
+| [VM recovery](docs/vm-recovery.md) | A pinned release and cloud-init rebuild the guest. The operator owns its management credentials, backups and restore procedure. |
+
+## Run locally
+
+Install the Node version in `.node-version` and the pnpm version in `package.json`. Start PostgreSQL and Temporal and check that your WSL Qwen endpoint is reachable. [Local services and Qwen setup](docs/local-services.md)
+
+```powershell
+Copy-Item .env.example .env
+pnpm install --frozen-lockfile
+pnpm build
+pnpm operator init
+```
+
+Set `DISCORD_TOKEN` and the comma-separated `CLUNGUS_DISCORD_CHANNEL_IDS` in `.env`. Enable the bot's **Message Content Intent** in Discord. Grant it the permissions to read and send in the intended destinations, including threads. Each parent channel on the allowlist admits its child threads. Configure the same list in the worker so a thread can recover its original parent starter message. [Discord adapter setup](packages/discord/README.md)
+
+Run `pnpm worker` and `pnpm gateway` in separate terminals. The worker runs both Temporal queues in one process so chat and jobs share inference admission. The default model is `qwen3.8-27b` on `http://127.0.0.1:9931/v1`. On a separate VM set `CLUNGUS_MODEL_BASE_URL` to the private address of your inference server reachable from that guest. `CLUNGUS_PERSONA_FILE` can point to a shared plain-text character description.
+
+Shell is opt-in. To enable it, set `CLUNGUS_ENABLE_SHELL=true`, `CLUNGUS_WORKSPACE`, `CLUNGUS_STATE_DIR` and `CLUNGUS_SHELL_CHANNEL_IDS` on the worker. **Everyone who can post in a shell-enabled channel or its threads can influence work running with the worker account's privileges.** Restrict those Discord channels to the people you trust with that account. Temporal callers who can start `RunCommand` on the jobs queue also have shell access. Keep Temporal private and the command ledger on persistent storage. [Shell execution](packages/platform/README.md)
+
+## What survives a restart
+
+A restarted chat worker replays the workflow and drains the unread messages in PostgreSQL. Each job can recover prior Discord context using history tools, including messages captured after the job started. The archive begins when the gateway starts capturing. Automatic Discord outage backfill and migration of the old bot's history are outside the current implementation.
+
+A shell command records its operation ID before launching. If the worker disappears between launch and recording the result, the job flags the command for inspection. Discord deliveries with an uncertain result are also parked for inspection. A VM rollback requires checking receipts against effects already visible in Discord, deployed services and files. [Recovery procedure](docs/vm-recovery.md)
+
+## Source and verification
+
+The [original repository inventory](docs/source-inventory.md) traces the old system. The [harness research](docs/harness-research.md) and package notes identify the sources used in the rebuild.
+
+`pnpm check` type-checks the tree. After building, `pnpm smoke` exercises thread routing, worker replay, job steering and outbox delivery against disposable PostgreSQL and Temporal instances. Set `CLUNGUS_SMOKE_DATABASE_URL` and `CLUNGUS_SMOKE_TEMPORAL_ADDRESS` to those instances. The smoke uses scripted model decisions and an in-memory Discord destination.

@@ -1,0 +1,53 @@
+export const schema = `
+CREATE TABLE IF NOT EXISTS clungus_rooms (
+    room_id text PRIMARY KEY,
+    route jsonb NOT NULL,
+    last_seq integer NOT NULL DEFAULT 0,
+    cursor integer NOT NULL DEFAULT 0 CHECK (cursor >= 0 AND cursor <= last_seq)
+);
+
+CREATE TABLE IF NOT EXISTS clungus_events (
+    room_id text NOT NULL REFERENCES clungus_rooms,
+    seq integer NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('inbound', 'delivered', 'job_result')),
+    source_id text NOT NULL,
+    author_name text NOT NULL,
+    content text NOT NULL,
+    metadata jsonb NOT NULL,
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (room_id, seq),
+    UNIQUE (room_id, kind, source_id)
+);
+CREATE INDEX IF NOT EXISTS clungus_history_search ON clungus_events
+    USING gin (to_tsvector('simple', content));
+
+CREATE TABLE IF NOT EXISTS clungus_jobs (
+    room_id text NOT NULL REFERENCES clungus_rooms,
+    job_id text NOT NULL,
+    objective text NOT NULL,
+    status text NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'cancelled', 'needs_attention')),
+    detail text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id, job_id)
+);
+
+CREATE TABLE IF NOT EXISTS clungus_outbox (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_id text NOT NULL REFERENCES clungus_rooms,
+    kind text NOT NULL CHECK (kind IN ('send', 'wake')),
+    text text NOT NULL,
+    turn_cursor integer,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'leased', 'done', 'parked')),
+    available_at timestamptz NOT NULL DEFAULT now(),
+    lease_token uuid,
+    lease_until timestamptz,
+    attempts integer NOT NULL DEFAULT 0,
+    last_error text,
+    receipt text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS clungus_outbox_pending ON clungus_outbox (available_at, id) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS clungus_outbox_leases ON clungus_outbox (lease_until) WHERE state = 'leased';
+CREATE INDEX IF NOT EXISTS clungus_outbox_sends ON clungus_outbox (room_id, id)
+    WHERE kind = 'send' AND state IN ('pending', 'leased');
+`

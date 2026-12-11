@@ -1,0 +1,22 @@
+import type { ModelStepInput, ModelStepResult } from "../../harness/src/index.js";
+import type { JobInput, RoomInput } from "./protocol.js";
+
+export type JobStatus = "running" | "completed" | "failed" | "cancelled" | "needs_attention";
+
+export interface Activities {
+  loadRoom(roomId: string): Promise<{
+    cursor: number;
+    events: { seq: number; authorName: string; content: string }[];
+    context: string;
+  }>;
+  finishTurn(input: RoomInput & { cursor: number; text: string }): Promise<void>;
+  modelStep(input: ModelStepInput): Promise<ModelStepResult>;
+  toolStep(input: RoomInput & {
+    jobId?: string;
+    operationId: string;
+    name: string;
+    args: Record<string, unknown>;
+  }): Promise<string>;
+  jobState(input: JobInput & { status: JobStatus; detail: string }): Promise<void>;
+  loadJobContext(roomId: string, jobId: string): Promise<string>;
+}
