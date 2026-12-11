@@ -20,6 +20,8 @@ systemctl --user status reporter.service --no-pager
 
 systemd owns the service’s process and restart policy. The unit’s journal is available with `journalctl --user -u reporter.service`. The account needs a running user service manager for these commands. Clungus previously deployed Diff Narrator this way. [Original service unit](https://github.com/BigClungus/clungus/blob/8c7f03f9725de17d2f94b077cf935b4e8b0a2049/claude-config/systemd/user/labs-diff-narrator.service)
 
+For a service that should survive a guest rebuild, commit its unit, dependency lockfile and repeatable install command to its project. Keep a small `restore-apps.sh` in the operator-backed-up workspace listing the project revisions and install commands for the apps currently hosted there. Update that file in the same change that adds or retires an app. On a replacement guest it recreates enabled units from those projects. Store each service’s mutable data on the retained volume or include it in the backup set. If an app uses a public domain, record the target service, port and DNS or tunnel configuration with the project so recovery can verify the external route. [Guest and volume layout](../../docs/vm-recovery.md)
+
 ## Schedule a command
 
 Keep the executable in the workspace. Register a Temporal Schedule with the ordinary CLI, using the same Temporal connection and namespace as the worker.

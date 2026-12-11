@@ -15,7 +15,7 @@ bash infra/incus/package-release.sh "$revision" "$release"
 (cd "$release" && sha256sum -c SHA256SUMS)
 ```
 
-The packager builds an exact Git commit with the frozen lockfile, checks dependency links for portability, and includes Node, compiled application code and Linux dependencies. Copy the directory and its trusted checksum manifest to operator-controlled storage. Record the revision and release digest there, along with the exact guest image fingerprint, CPU architecture and expanded Incus profile. Retain every build still serving pinned Temporal executions. The working Git mirror and any uncommitted job workspaces need their own backups. [Worker release controls](../packages/operator/)
+The packager builds an exact Git commit with the frozen lockfile, checks dependency links for portability, and includes Node, compiled application code and Linux dependencies. Build against the same Linux distribution, architecture and libc ABI as the guest so Temporal’s native bindings will load. The build checks the exact versions in `.node-version` and `package.json`. Copy the directory and its trusted checksum manifest to operator-controlled storage. Record the revision and release digest there, along with the exact guest image fingerprint, CPU architecture and expanded Incus profile. Retain every build still serving pinned Temporal executions. The working Git mirror and any uncommitted job workspaces need their own backups. [Worker release controls](../packages/operator/)
 
 Cache a systemd-based Ubuntu or Debian **cloud VM** image from the Incus image server. Record its full fingerprint and export its files off-machine with `incus image export "home:$image" "$image_backup" --vm`. The examples use a configured Incus remote called `home`. On a new host, import the retained image files, restore the equivalent storage/network profile and verify the fingerprint. The guest needs an installed Incus agent for file transfer and cloud-init. [Image export](https://linuxcontainers.org/incus/docs/main/howto/images_manage/) · [Image import](https://linuxcontainers.org/incus/docs/main/howto/images_copy/) · [Incus cloud images](https://linuxcontainers.org/incus/docs/main/cloud-init/)
 
@@ -28,6 +28,7 @@ guest=home:clungus-replacement
 incus init "home:$image" "$guest" --vm --profile "$profile" \
   --config limits.cpu=2 --config limits.memory=4GiB \
   --config "cloud-init.user-data=$(cat "$release/cloud-init.yaml")"
+incus config device add "$guest" clungus-data disk pool="$pool" source=clungus-data
 incus start "$guest"
 incus exec "$guest" -- cloud-init status --wait
 incus file push "$release/runtime.tar.gz" "$guest/root/runtime.tar.gz"
@@ -35,6 +36,18 @@ incus exec "$guest" -- tar --no-same-owner -xzf /root/runtime.tar.gz -C /opt/clu
 incus exec "$guest" -- /opt/clungus/bin/node --version
 incus exec "$guest" -- cat /opt/clungus/REVISION
 ```
+
+Set `pool` to the Incus pool holding the custom **block** volume `clungus-data`. For a root replacement, stop the old guest and detach its disk device before attaching the surviving volume. For host loss, first import the off-machine volume backup with `incus storage volume import "home:$pool" clungus-data.tar.gz clungus-data`. For a first install, create an empty volume with `incus storage volume create "home:$pool" clungus-data --type=block size=20GiB` before attaching it. [Custom volumes](https://linuxcontainers.org/incus/docs/main/howto/storage_volumes/) · [Volume import](https://linuxcontainers.org/incus/docs/main/howto/storage_backup_volume/)
+
+The guest mounts the volume at `/var/lib/clungus` by its ext4 label. **First install on a newly created blank volume only:** inspect `incus exec "$guest" -- lsblk -p -o NAME,SERIAL,SIZE,TYPE,FSTYPE,MOUNTPOINTS`, identify the dedicated empty data disk, set `new_data_disk` to its actual guest device path, then run `incus exec "$guest" -- mkfs.ext4 -L clungus-data "$new_data_disk"` and `incus exec "$guest" -- mount /var/lib/clungus`. A restored volume already contains this filesystem and mounts on boot. The service units require that mount.
+
+```bash
+incus exec "$guest" -- findmnt --mountpoint /var/lib/clungus
+incus exec "$guest" -- install -d -m 0700 -o clungus -g clungus \
+  /var/lib/clungus/state /var/lib/clungus/workspace
+```
+
+Set `CLUNGUS_STATE_DIR=/var/lib/clungus/state` and `CLUNGUS_WORKSPACE=/var/lib/clungus/workspace` in the worker environment. A replacement guest uses the same service UID (19050). Verify its access to the recovered files before starting the units. Export the volume while the old guest is stopped with `incus storage volume export "home:$pool" clungus-data clungus-data.tar.gz`. [Volume backup](https://linuxcontainers.org/incus/docs/main/howto/storage_backup_volume/)
 
 If the agent is still booting or rebooting for first-boot cloud-init, wait for it and repeat the status check. The CPU and memory values are starting sizes for the gateway and workers. Qwen runs separately. The cloud-init file creates a service account and two disabled systemd service instances from one template. Restore separate `/etc/clungus/worker.env` and `/etc/clungus/gateway.env` files from your secret store as root, mode 0600. Set `CLUNGUS_MODEL_BASE_URL` to a private endpoint the guest can reach on the WSL inference host. Inside the guest, localhost resolves to the guest. Supply the Discord token only to the gateway. [Instance creation](https://linuxcontainers.org/incus/docs/main/howto/instances_create/) · [Runtime configuration](../README.md)
 

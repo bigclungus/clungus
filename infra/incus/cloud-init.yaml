@@ -2,8 +2,12 @@
 users:
   - default
   - name: clungus
+    uid: 19050
     shell: /bin/bash
     lock_passwd: true
+
+mounts:
+  - ["LABEL=clungus-data", /var/lib/clungus, ext4, "defaults,nofail,x-systemd.device-timeout=20s", "0", "2"]
 
 write_files:
   - path: /etc/systemd/system/clungus@.service
@@ -13,6 +17,8 @@ write_files:
       Description=Clungus %i
       Wants=network-online.target
       After=network-online.target
+      RequiresMountsFor=/var/lib/clungus
+      ConditionPathIsMountPoint=/var/lib/clungus
       ConditionPathExists=/etc/clungus/%i.env
 
       [Service]
