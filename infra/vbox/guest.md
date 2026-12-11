@@ -5,14 +5,15 @@ The guest runs the packaged Linux Node release directly under systemd. A job’s
 | Location | Contents |
 | --- | --- |
 | `/opt/clungus/releases/<sha256>` on the guest root disk | Verified native Node release, compiled runtime and Linux dependencies |
-| `/etc/clungus` on the guest root disk | Role environments, local connection defaults and the bootstrap used by systemd |
+| `/opt/clungus/tools` on the guest root disk | Temporal CLI and the executable bootstrap used by systemd |
+| `/etc/clungus` on the guest root disk | Role environments and local connection defaults |
 | `/var/lib/clungus` on the working VDI | PostgreSQL, Temporal SQLite, Tailscale identity, command receipts, workspace, persona, inference routes and the service account home |
 
 ## Provisioning
 
 The host deployer stages `runtime.tar.gz`, `worker.env`, `gateway.env`, `guest.sh` and optionally `tailscale.authkey` and `inference.json` in `/home/core/clungus-stage`. Role environments come from operator-managed files outside the release. Supply an empty gateway environment for a worker-only VM. Environment files use unquoted, single-line `KEY=value` entries. Omit `DATABASE_URL` and `TEMPORAL_ADDRESS` from both files for local services. Set matching connection values in both files when using external services. Worker and gateway share the configured namespace and Discord channel allowlist.
 
-The deployer invokes `sudo bash /home/core/clungus-stage/guest.sh initialize <filesystem-uuid> <archive-sha256>` on a new disk, or `reuse` on an existing disk. Initialization formats only the dedicated blank SATA device with serial `CLUNGUS-WORK`. Both paths accept a matching ext4 filesystem. The host must fence the previous VM before attaching the VDI. On the old guest, `sudo bash /etc/clungus/guest.sh stop <filesystem-uuid>` stops application services, the user service manager and data containers, flushes disk writes and unmounts the filesystem. A busy mount fails the stop operation.
+The deployer invokes `sudo bash /home/core/clungus-stage/guest.sh initialize <filesystem-uuid> <archive-sha256>` on a new disk, or `reuse` on an existing disk. Initialization formats only the dedicated blank SATA device with serial `CLUNGUS-WORK`. Both paths accept a matching ext4 filesystem. The host must fence the previous VM before attaching the VDI. On the old guest, `sudo bash /opt/clungus/tools/guest.sh stop <filesystem-uuid>` stops application services, the user service manager and data containers, flushes disk writes and unmounts the filesystem. A busy mount fails the stop operation.
 
 On first boot, the Tailscale daemon can enroll using a separately staged auth key. Otherwise the deploy command prints a browser login URL and waits up to five minutes. The same command continues as soon as enrollment succeeds. Rerun deployment if enrollment times out. Each subsequent boot reads the existing identity from the working disk. The TUN device and host network make the guest itself reachable on the tailnet subject to tailnet ACLs. systemd-resolved sends `*.ts.net` lookups to MagicDNS. [Tailscale container networking](https://tailscale.com/docs/features/containers/docker/docker-params) · [Pinned login CLI implementation](https://github.com/tailscale/tailscale/blob/v1.106.4/cmd/tailscale/cli/up.go)
 

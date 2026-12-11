@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 data=/var/lib/clungus
 cfg=/etc/clungus
+helper=/opt/clungus/tools/guest.sh
 units=/etc/systemd/system
 stage=/home/core/clungus-stage
 device=/dev/disk/by-id/ata-VBOX_HARDDISK_CLUNGUS-WORK
@@ -34,7 +35,7 @@ start_container() {
       -v "$data/private/pg-password:/run/secrets/pg-password:ro" \
       -e POSTGRES_USER=clungus -e POSTGRES_DB=clungus \
       -e POSTGRES_PASSWORD_FILE=/run/secrets/pg-password "$pg_image" ;;
-    temporal) exec docker "${args[@]}" --network host --user 19052:19052 \
+    temporal) exec docker "${args[@]}" --network host --user 19052:19052 -e USER=clungus-temporal \
       -v "$data/temporal:/clungus" "$temporal_image" server start-dev \
       --ip 127.0.0.1 --db-filename /clungus/temporal.sqlite ;;
     tailscale) exec docker "${args[@]}" --network host --cap-add NET_ADMIN \
@@ -52,6 +53,10 @@ ready() {
     gateway) journalctl --quiet --no-pager "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" -o cat | grep -Fx 'Discord gateway ready' >/dev/null ;;
     worker)
       # SDK default identity is PID@hostname. A stale poller from an old worker cannot satisfy this check.
+      if [[ -z ${MAINPID:-} ]]; then
+        MAINPID=$(systemctl show -p MainPID --value clungus-worker.service)
+        export MAINPID
+      fi
       "$release/bin/node" --input-type=module -e '
         import {Connection} from "@temporalio/client";
         import {hostname} from "node:os";
@@ -80,6 +85,12 @@ case ${1:-} in
   container) start_container "$2" ;;
   probe) wait_ready "$2"; exit ;;
   dns)
+    # Flatcar's default resolver file lists upstream servers directly. The
+    # resolved stub is needed for libc/Node to honor per-link routing domains.
+    if [[ $(readlink -f /etc/resolv.conf) == /run/systemd/resolve/resolv.conf ]]; then
+      [[ -f /run/systemd/resolve/stub-resolv.conf ]] || die "Resolved DNS stub unavailable"
+      ln -sfnT /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    fi
     resolvectl dns tailscale0 100.100.100.100
     resolvectl domain tailscale0 '~ts.net'
     resolvectl default-route tailscale0 no
@@ -134,7 +145,7 @@ fi
 [[ $(blkid -s TYPE -o value "$disk") == ext4 ]] || die "Expected ext4"
 [[ $(blkid -s UUID -o value "$disk") == "$uuid" ]] || die "UUID check failed"
 if mountpoint -q "$data"; then
-  [[ $(findmnt -n -o MAJ:MIN --mountpoint "$data") == "$(lsblk -dn -o MAJ:MIN "$disk" | xargs)" ]] || die "Unexpected device mounted on $data"
+  [[ $(findmnt -n -o MAJ:MIN --mountpoint "$data" | xargs) == "$(lsblk -dn -o MAJ:MIN "$disk" | xargs)" ]] || die "Unexpected device mounted on $data"
 fi
 install -d -m 0755 "$data" "$cfg" "$units" /opt/clungus/releases
 cat >"$units/var-lib-clungus.mount" <<EOF
@@ -175,7 +186,7 @@ cache_image "$temporal_image"
 cache_image "$ts_image"
 if ! has_setting DATABASE_URL "$stage/worker.env"; then cache_image "$pg_image"; fi
 stop_stack
-install -m 0755 "$0" "$cfg/guest.sh"
+install -D -m 0755 "$0" "$helper"
 install -m 0600 "$stage/worker.env" "$cfg/worker.env"
 install -m 0600 "$stage/gateway.env" "$cfg/gateway.env"
 ln -sfnT "$destination" "$release"
@@ -212,8 +223,8 @@ Wants=network-online.target
 RequiresMountsFor=$data
 [Service]
 ExecStartPre=-/usr/bin/docker rm clungus-$role
-ExecStart=$cfg/guest.sh container $role
-ExecStartPost=$cfg/guest.sh probe $role
+ExecStart=$helper container $role
+ExecStartPost=$helper probe $role
 ExecStop=/usr/bin/docker stop -t 45 clungus-$role
 Restart=on-failure
 RestartSec=3
@@ -263,7 +274,7 @@ After=clungus-tailscale.service systemd-resolved.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$cfg/guest.sh dns
+ExecStart=$helper dns
 EOF
 requires+=" clungus-dns.service"
 roles=worker
@@ -293,7 +304,7 @@ Environment=PATH=$release/bin:/opt/clungus/tools:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=$cfg/$role.env
 EnvironmentFile=$cfg/local.env
 ExecStart=$release/bin/node dist/packages/runtime/src/$role.js
-ExecStartPost=+$cfg/guest.sh probe $role
+ExecStartPost=+$helper probe $role
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=150
