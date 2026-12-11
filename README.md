@@ -1,20 +1,20 @@
 # Clungus
 
-Clungus is a local-Qwen Discord agent. Every admitted channel and thread gets its own Temporal conversation workflow. The same Clungus identity handles messages in all of them. When a conversation needs work that takes time, the workflow starts a separate job and keeps taking messages.
+Clungus is a persistent Discord agent. Every admitted channel and thread gets its own Temporal conversation workflow. They share one identity. Clungus can hand a long task to a background job, keep talking, and switch inference providers while the conversation and job histories stay intact.
 
 | Piece | What runs |
 | --- | --- |
 | [Discord gateway](packages/discord/) | Captures messages, including banter, in allowed channels and their threads. Sends a reply only to the destination saved at intake. |
 | [Archive and outbox](packages/storage/) | PostgreSQL records captured messages, replies, job updates, room cursors and delivery receipts. Both workflows can search and page through their room's original messages. |
 | [Conversation and job workflows](packages/workflows/) | Each model turn and tool invocation runs as an activity. Chat can start and steer multiple jobs using ordinary messages. Completed jobs report back through their room. |
-| [Inference harness](packages/harness/) | Uses Pi's streaming and tool-call code with a local llama.cpp endpoint. One scheduler shares the GPU between chat and jobs. |
+| [Inference harness](packages/harness/) | Routes each model turn to a configured endpoint with available capacity. Chat and jobs have separately selectable pools. |
 | [Shell and schedules](packages/platform/) | Jobs run commands on the worker VM. Apps use ordinary service managers. Temporal schedules can invoke the same shell executor. |
 | [Operator](packages/operator/) | An independent CLI holds new effects, stops jobs, inspects deliveries and records known-good releases. |
-| [VM recovery](docs/vm-recovery.md) | A pinned release and cloud-init rebuild the guest. The operator owns its management credentials, backups and restore procedure. |
+| [VirtualBox deployment](docs/virtualbox.md) | Recreates a Flatcar guest, attaches its persistent work disk, and starts the gateway and worker against the existing state. |
 
 ## Run locally
 
-Install the Node version in `.node-version` and the pnpm version in `package.json`. Start PostgreSQL and Temporal and check that your WSL Qwen endpoint is reachable. [Local services and Qwen setup](docs/local-services.md)
+Install the Node version in `.node-version` and the pnpm version in `package.json`. Start PostgreSQL and Temporal and check that the worker can reach the inference endpoint you selected. [Local services and Tailscale setup](docs/local-services.md)
 
 ```powershell
 Copy-Item .env.example .env
@@ -25,7 +25,7 @@ pnpm operator init
 
 Set `DISCORD_TOKEN` and the comma-separated `CLUNGUS_DISCORD_CHANNEL_IDS` in `.env`. Enable the bot's **Message Content Intent** in Discord. Grant it the permissions to read and send in the intended destinations, including threads. Each parent channel on the allowlist admits its child threads. Configure the same list in the worker so a thread can recover its original parent starter message. [Discord adapter setup](packages/discord/README.md)
 
-Run `pnpm worker` and `pnpm gateway` in separate terminals. The worker runs both Temporal queues in one process so chat and jobs share inference admission. The default model is `qwen3.8-27b` on `http://127.0.0.1:9931/v1`. On a separate VM set `CLUNGUS_MODEL_BASE_URL` to the private address of your inference server reachable from that guest. `CLUNGUS_PERSONA_FILE` can point to a shared plain-text character description.
+Run `pnpm worker` and `pnpm gateway` in separate terminals. The worker runs both Temporal queues in one process so chat and jobs share endpoint capacity. Set `CLUNGUS_INFERENCE_CONFIG` to a writable copy of the example and replace that file to switch pools at runtime. Set `CLUNGUS_PERSONA_FILE` to supply the same character description across backends. [Example inference config](config/inference.example.json) · [Provider configuration](packages/harness/README.md)
 
 Shell is opt-in. To enable it, set `CLUNGUS_ENABLE_SHELL=true`, `CLUNGUS_WORKSPACE`, `CLUNGUS_STATE_DIR` and `CLUNGUS_SHELL_CHANNEL_IDS` on the worker. **Everyone who can post in a shell-enabled channel or its threads can influence work running with the worker account's privileges.** Restrict those Discord channels to the people you trust with that account. Temporal callers who can start `RunCommand` on the jobs queue also have shell access. Keep Temporal private and the command ledger on persistent storage. [Shell execution](packages/platform/README.md)
 

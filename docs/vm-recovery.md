@@ -1,4 +1,6 @@
-# Rebuilding the Clungus VM
+# Incus recovery and off-host backups
+
+Use the [VirtualBox deployment guide](virtualbox.md) for the Windows host. This guide covers the alternative Incus host and the backup procedure when the persistent stores themselves have been lost.
 
 Clungus can own its Linux guest and replace its own services. Keep the Incus client certificate, backup keys, release archives and a working operator CLI on a separate operator machine. A dead guest, broken Discord gateway or bad model update then leaves a recovery path through the hypervisor. The original crash alert called a webhook on the same VM, and the task backup staged a live SQLite file into Git. Those dependencies mattered precisely when the guest or its storage was unhealthy. [Old crash notifier](https://github.com/BigClungus/scripts/blob/HEAD/service-crash-alert.sh) · [Old task backup](https://github.com/BigClungus/clungus/blob/8c7f03f9725de17d2f94b077cf935b4e8b0a2049/temporal-workflows/activities/tasks_backup_act.py)
 

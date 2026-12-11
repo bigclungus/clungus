@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# Provisioned via SSH on a Flatcar guest. See infra/vbox/guest.md.
+set -euo pipefail
+umask 077
+data=/var/lib/clungus
+cfg=/etc/clungus
+units=/etc/systemd/system
+stage=/home/core/clungus-stage
+device=/dev/disk/by-id/ata-VBOX_HARDDISK_CLUNGUS-WORK
+release=/opt/clungus/current
+pg_image=postgres:17.9-bookworm@sha256:3a69b9de644363f30110fbaa78b9e3298ce71bb1aa9124c0b0ceb0a2602c3283
+temporal_image=temporalio/temporal:1.10.2@sha256:0e282b7ca9b5e3ba6abfae258d44285e6818a03c214806828a9db7de07247af5
+ts_image=tailscale/tailscale:v1.106.4@sha256:991a8f247d3f4c4eb21e4dfe8adfaa10636b2890b51a2ffaf7307151e20478bd
+uid_clungus=19050
+die() { echo "$*" >&2; exit 1; }
+cache_image() {
+  docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"
+}
+has_setting() {
+  "$destination/bin/node" -e '
+    const value = require("node:util").parseEnv(require("node:fs").readFileSync(process.argv[2], "utf8"))[process.argv[1]];
+    process.exit(value?.trim() ? 0 : 1);
+  ' "$1" "$2"
+}
+
+# systemd invokes these branches directly. Each container has one owner.
+start_container() {
+  mountpoint -q "$data" || die "Working disk unavailable"
+  local role=$1
+  local args=(run --rm --name "clungus-$role")
+  case $role in
+    postgres) exec docker "${args[@]}" -p 127.0.0.1:5432:5432 \
+      -v "$data/postgres:/var/lib/postgresql/data" \
+      -v "$data/private/pg-password:/run/secrets/pg-password:ro" \
+      -e POSTGRES_USER=clungus -e POSTGRES_DB=clungus \
+      -e POSTGRES_PASSWORD_FILE=/run/secrets/pg-password "$pg_image" ;;
+    temporal) exec docker "${args[@]}" --network host --user 19052:19052 \
+      -v "$data/temporal:/clungus" "$temporal_image" server start-dev \
+      --ip 127.0.0.1 --db-filename /clungus/temporal.sqlite ;;
+    tailscale) exec docker "${args[@]}" --network host --cap-add NET_ADMIN \
+      --device /dev/net/tun --tmpfs /run -v "$data/tailscale:/var/lib/tailscale" \
+      --entrypoint tailscaled "$ts_image" --state=/var/lib/tailscale/tailscaled.state ;;
+    *) die "Unknown container" ;;
+  esac
+}
+
+ready() {
+  case $1 in
+    postgres) docker exec clungus-postgres psql -h /var/run/postgresql -U clungus -d clungus -Atqc 'SELECT 1' | grep -qx 1 ;;
+    temporal) docker exec clungus-temporal temporal operator namespace describe --namespace default >/dev/null ;;
+    tailscale) docker exec clungus-tailscale tailscale status --json | grep '"BackendState"' >/dev/null ;;
+    gateway) journalctl --quiet --no-pager "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" -o cat | grep -Fx 'Discord gateway ready' >/dev/null ;;
+    worker)
+      # SDK default identity is PID@hostname. A stale poller from an old worker cannot satisfy this check.
+      "$release/bin/node" --input-type=module -e '
+        import {Connection} from "@temporalio/client";
+        import {hostname} from "node:os";
+        const conn = await Connection.connect({ address:process.env.TEMPORAL_ADDRESS, connectTimeout:"4s" });
+        try {
+          const ns = process.env.TEMPORAL_NAMESPACE || "default";
+          for (const q of ["clungus-chat","clungus-jobs"]) for (const type of [1,2]) {
+            const r = await conn.workflowService.describeTaskQueue({ namespace:ns, taskQueue:{name:q}, taskQueueType:type });
+            if (!r.pollers?.some(p => p.identity === process.env.MAINPID+"@"+hostname())) process.exitCode = 1;
+          }
+        } finally { await conn.close() }
+      ' ;;
+    *) return 1 ;;
+  esac
+}
+
+wait_ready() {
+  for ((i=0;i<60;i++)); do
+    if ready "$1" >/dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  die "Readiness check failed for $1. Inspect journalctl -u clungus-$1."
+}
+
+case ${1:-} in
+  container) start_container "$2" ;;
+  probe) wait_ready "$2"; exit ;;
+  dns)
+    resolvectl dns tailscale0 100.100.100.100
+    resolvectl domain tailscale0 '~ts.net'
+    resolvectl default-route tailscale0 no
+    exit ;;
+esac
+
+[[ $EUID == 0 ]] || die "Run guest.sh as root in the guest"
+mode=${1:-}
+uuid=${2:-}
+[[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "Invalid expected working filesystem UUID"
+[[ $mode == stop || $mode == initialize || $mode == reuse ]] || die "Expected initialize, reuse or stop"
+exec 9>/run/clungus-provision.lock
+flock -n 9 || die "Another provisioning operation is active"
+[[ -b $device ]] || die "Missing dedicated SATA disk with serial CLUNGUS-WORK"
+disk=$(readlink -f "$device")
+[[ $(lsblk -dn -o SERIAL "$disk" | xargs) == CLUNGUS-WORK ]] || die "Work disk serial mismatch"
+
+stop_stack() {
+  if [[ -e $units/clungus.target ]]; then systemctl stop clungus.target; fi
+  # Initial enrollment can leave a container running before the target starts.
+  for role in gateway worker dns temporal postgres tailscale; do
+    if [[ -e $units/clungus-$role.service ]]; then systemctl stop "clungus-$role.service"; fi
+  done
+  # Stop deployed user services too. System shutdown will also stop this manager.
+  if systemctl is-active --quiet "user@$uid_clungus.service"; then systemctl stop "user@$uid_clungus.service"; fi
+}
+
+if [[ $mode == stop ]]; then
+  [[ $(blkid -s UUID -o value "$disk") == "$uuid" ]] || die "Working disk UUID mismatch"
+  stop_stack
+  if mountpoint -q "$data"; then
+    [[ $(findmnt -n -o UUID --mountpoint "$data") == "$uuid" ]] || die "Unexpected mount"
+    sync -f "$data"
+    systemctl stop var-lib-clungus.mount
+  fi
+  exit
+fi
+
+sha=${3:-}
+[[ $sha =~ ^[0-9a-f]{64}$ ]] || die "Invalid runtime SHA-256"
+cleanup_stage() { rm -f -- "$stage/worker.env" "$stage/gateway.env" "$stage/tailscale.authkey"; }
+trap cleanup_stage EXIT
+[[ -s $stage/worker.env && -f $stage/gateway.env ]] || die "Missing role environments"
+echo "$sha  $stage/runtime.tar.gz" | sha256sum -c - >/dev/null
+current_uuid=$(blkid -s UUID -o value "$disk" || true)
+if [[ $current_uuid != "$uuid" ]]; then
+  [[ $mode == initialize && -z $current_uuid ]] || die "Refusing unexpected filesystem"
+  [[ $(lsblk -nr -o TYPE "$disk") == disk && -z $(lsblk -nr -o MOUNTPOINTS "$disk" | tr -d '[:space:]') ]] || die "Work disk is in use or partitioned"
+  [[ -z $(wipefs --no-act --noheadings --output TYPE "$disk") ]] || die "Work disk already has signatures"
+  mkfs.ext4 -L clungus-work -U "$uuid" "$disk"
+fi
+[[ $(blkid -s TYPE -o value "$disk") == ext4 ]] || die "Expected ext4"
+[[ $(blkid -s UUID -o value "$disk") == "$uuid" ]] || die "UUID check failed"
+if mountpoint -q "$data"; then
+  [[ $(findmnt -n -o MAJ:MIN --mountpoint "$data") == "$(lsblk -dn -o MAJ:MIN "$disk" | xargs)" ]] || die "Unexpected device mounted on $data"
+fi
+install -d -m 0755 "$data" "$cfg" "$units" /opt/clungus/releases
+cat >"$units/var-lib-clungus.mount" <<EOF
+[Unit]
+Description=Clungus working disk
+[Mount]
+What=/dev/disk/by-uuid/$uuid
+Where=$data
+Type=ext4
+Options=defaults
+EOF
+systemctl daemon-reload
+systemctl start var-lib-clungus.mount
+mountpoint -q "$data" || die "Mount failed"
+[[ $(findmnt -n -o UUID --mountpoint "$data") == "$uuid" ]] || die "Mounted UUID mismatch"
+
+# Extract and exercise native modules before taking down the running release.
+destination=/opt/clungus/releases/$sha
+if [[ ! -d $destination ]]; then
+  unpack=$(mktemp -d /opt/clungus/releases/.incomplete.XXXXXXXX)
+  chmod 0755 "$unpack"
+  tar -xzf "$stage/runtime.tar.gz" --no-same-owner -C "$unpack"
+  chmod -R a+rX "$unpack"
+  mv -T "$unpack" "$destination"
+fi
+(
+  cd "$destination"
+  [[ $(bin/node -v) == "$(cat NODE_VERSION)" ]] || die "Node ABI/version mismatch"
+  bin/node --input-type=module -e '
+    import {DatabaseSync} from "node:sqlite";
+    import {Runtime} from "@temporalio/worker";
+    import "pg"; import "discord.js";
+    new DatabaseSync(":memory:").close(); await Runtime.instance().shutdown();
+  '
+)
+systemctl start docker.service
+cache_image "$temporal_image"
+cache_image "$ts_image"
+if ! has_setting DATABASE_URL "$stage/worker.env"; then cache_image "$pg_image"; fi
+stop_stack
+install -m 0755 "$0" "$cfg/guest.sh"
+install -m 0600 "$stage/worker.env" "$cfg/worker.env"
+install -m 0600 "$stage/gateway.env" "$cfg/gateway.env"
+ln -sfnT "$destination" "$release"
+if ! id clungus >/dev/null 2>&1; then
+  useradd --system --user-group -u "$uid_clungus" --home-dir "$data/home" --no-create-home --shell /bin/bash clungus
+fi
+[[ $(id -u clungus) == "$uid_clungus" && $(getent passwd clungus | cut -d: -f6) == "$data/home" ]] || die "clungus account mismatch"
+install -d -o clungus -g clungus -m 0700 "$data"/{home,workspace,state,identity}
+if [[ ! -e $data/identity/persona.md ]]; then install -o clungus -g clungus -m 0600 /dev/null "$data/identity/persona.md"; fi
+install -d -m 0700 "$data"/{postgres,private,tailscale}
+install -d -m 0700 -o 19052 -g 19052 "$data/temporal"
+install -d -m 0755 "$data/config"
+if [[ ! -e $data/config/inference.json ]]; then
+  if [[ -f $stage/inference.json ]]; then
+    install -m 0644 "$stage/inference.json" "$data/config/inference.new"
+  else
+    install -m 0644 "$release/config/inference.example.json" "$data/config/inference.new"
+  fi
+  (cd "$release" && CLUNGUS_INFERENCE_CONFIG="$data/config/inference.new" bin/node --input-type=module -e 'import {readPools} from "./dist/packages/harness/src/backends.js"; readPools()')
+  mv -T "$data/config/inference.new" "$data/config/inference.json"
+fi
+install -d -m 0755 "$units/user@$uid_clungus.service.d"
+printf '[Unit]\nRequiresMountsFor=%s\n' "$data" >"$units/user@$uid_clungus.service.d/clungus.conf"
+
+unit_container() {
+  local role=$1
+  cat >"$units/clungus-$role.service" <<EOF
+[Unit]
+Description=Clungus $role
+PartOf=clungus.target
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=$data
+[Service]
+ExecStartPre=-/usr/bin/docker rm clungus-$role
+ExecStart=$cfg/guest.sh container $role
+ExecStartPost=$cfg/guest.sh probe $role
+ExecStop=/usr/bin/docker stop -t 45 clungus-$role
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=150
+TimeoutStopSec=60
+EOF
+}
+unit_container tailscale
+requires="clungus-tailscale.service"
+cat >"$cfg/local.env" <<EOF
+CLUNGUS_WORKSPACE=$data/workspace
+CLUNGUS_STATE_DIR=$data/state
+CLUNGUS_PERSONA_FILE=$data/identity/persona.md
+CLUNGUS_INFERENCE_CONFIG=$data/config/inference.json
+EOF
+if ! has_setting DATABASE_URL "$cfg/worker.env"; then
+  if [[ ! -s $data/private/pg-password ]]; then
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$data/private/password.new"
+    mv "$data/private/password.new" "$data/private/pg-password"
+  fi
+  # postgres entrypoint re-execs under its image UID for database initialization.
+  chown 999:999 "$data/private/pg-password"
+  chmod 0400 "$data/private/pg-password"
+  printf 'DATABASE_URL=postgresql://clungus:%s@127.0.0.1:5432/clungus\n' "$(cat "$data/private/pg-password")" >>"$cfg/local.env"
+  unit_container postgres
+  requires+=" clungus-postgres.service"
+fi
+if ! has_setting TEMPORAL_ADDRESS "$cfg/worker.env"; then
+  printf 'TEMPORAL_ADDRESS=127.0.0.1:7233\n' >>"$cfg/local.env"
+  unit_container temporal
+  requires+=" clungus-temporal.service"
+fi
+install -d -m 0755 /opt/clungus/tools
+if [[ ! -x /opt/clungus/tools/temporal || $(cat /opt/clungus/tools/temporal.image 2>/dev/null) != "$temporal_image" ]]; then
+  docker run --rm --entrypoint /bin/cat "$temporal_image" /usr/local/bin/temporal >/opt/clungus/tools/temporal.new
+  chmod 0755 /opt/clungus/tools/temporal.new
+  /opt/clungus/tools/temporal.new --version
+  mv -T /opt/clungus/tools/temporal.new /opt/clungus/tools/temporal
+  echo "$temporal_image" >/opt/clungus/tools/temporal.image
+fi
+cat >"$units/clungus-dns.service" <<EOF
+[Unit]
+Description=Resolve tailnet names using MagicDNS
+PartOf=clungus.target clungus-tailscale.service
+Requires=clungus-tailscale.service systemd-resolved.service
+After=clungus-tailscale.service systemd-resolved.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$cfg/guest.sh dns
+EOF
+requires+=" clungus-dns.service"
+roles=worker
+if has_setting DISCORD_TOKEN "$cfg/gateway.env"; then roles+=" gateway"; fi
+apps=""
+for role in $roles; do
+  if [[ $role == worker ]]; then
+    service_user="User=clungus
+Group=clungus
+Environment=HOME=$data/home
+Environment=XDG_RUNTIME_DIR=/run/user/$uid_clungus"
+  else
+    service_user="User=clungus-gateway
+DynamicUser=yes"
+  fi
+  cat >"$units/clungus-$role.service" <<EOF
+[Unit]
+Description=Clungus $role
+PartOf=clungus.target
+Requires=$requires user@$uid_clungus.service
+After=$requires user@$uid_clungus.service
+RequiresMountsFor=$data
+[Service]
+$service_user
+WorkingDirectory=$release
+Environment=PATH=$release/bin:/opt/clungus/tools:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=$cfg/$role.env
+EnvironmentFile=$cfg/local.env
+ExecStart=$release/bin/node dist/packages/runtime/src/$role.js
+ExecStartPost=+$cfg/guest.sh probe $role
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=150
+TimeoutStopSec=90
+EOF
+  apps+=" clungus-$role.service"
+done
+cat >"$units/clungus.target" <<EOF
+[Unit]
+Description=Clungus services
+Requires=$apps
+After=$apps
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl start clungus-tailscale.service
+ts_running() { docker exec clungus-tailscale tailscale status --json | grep -E '"BackendState":[[:space:]]*"Running"' >/dev/null; }
+if ! ts_running; then
+  if [[ -s $stage/tailscale.authkey ]]; then
+    docker exec -i clungus-tailscale sh -ec 'umask 077; trap "rm -f /run/enroll-key" EXIT; cat >/run/enroll-key; tailscale up --timeout=90s --auth-key=file:/run/enroll-key --hostname=clungus --accept-dns=false' <"$stage/tailscale.authkey" || die "Tailscale enrollment failed. Check the enrollment key and rerun deployment."
+  else
+    echo "Open the Tailscale login URL when prompted. Provisioning waits up to five minutes."
+    docker exec clungus-tailscale tailscale up --timeout=5m --hostname=clungus --accept-dns=false || die "Tailscale enrollment is pending. Rerun deployment to resume."
+  fi
+fi
+ts_running || die "Tailscale is offline. Check its status and rerun deployment."
+systemctl start clungus-dns.service
+loginctl enable-linger clungus
+systemctl enable --now clungus.target
+for role in $roles; do systemctl is-active --quiet "clungus-$role.service" || die "$role did not become ready"; done
+echo "Clungus ready ($roles) on working disk $uuid with release $sha"
+if ! (
+  cd "$release" || exit 1
+  bin/node --env-file="$cfg/worker.env" --env-file="$cfg/local.env" --input-type=module -e '
+    import {readPools} from "./dist/packages/harness/src/backends.js";
+    const pools = readPools();
+    for (const entry of new Set([...pools.chat, ...pools.job])) {
+      const url = new URL(entry.model.baseUrl);
+      if (entry.provider !== "openai-compatible" || url.protocol !== "https:" || !url.hostname.endsWith(".ts.net")) continue;
+      const key = entry.apiKeyEnv ? process.env[entry.apiKeyEnv] : undefined;
+      if (entry.apiKeyEnv && !key) throw Error("Missing key for endpoint "+entry.id);
+      const response = await fetch(url.href.replace(/\/$/, "") + "/models", {
+        headers:key ? {Authorization:"Bearer "+key} : {}, signal:AbortSignal.timeout(12000)
+      });
+      if (!response.ok) throw Error(entry.id+" returned HTTP "+response.status);
+      const models = (await response.json()).data;
+      if (!Array.isArray(models) || !models.some(m => m.id === entry.model.id)) throw Error("Configured model unavailable on "+entry.id);
+    }
+  '
+); then
+  echo "Inference route check needs attention. The worker remains available for recovery." >&2
+fi
