@@ -3,11 +3,13 @@ import {
   normalizeContext,
   validateToolCall,
   type AssistantMessage,
+  type Api,
   type Message,
   type Model,
   type Tool,
 } from "@earendil-works/pi-ai";
-import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { InferenceConfigError, type Backend } from "./backends.js";
+import { createInferenceScheduler } from "./inference.js";
 
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
@@ -23,31 +25,12 @@ export interface ModelStepResult {
   text: string;
   calls: { id: string; name: string; args: Record<string, unknown> }[];
   assistant: AssistantMessage;
+  route: { endpoint: string; provider: Backend["provider"]; model: string; api: string };
 }
 
-function localModel(): Model<"openai-completions"> {
-  const id = process.env.CLUNGUS_MODEL || "qwen3.8-27b";
-  return {
-    id,
-    name: id,
-    api: "openai-completions",
-    provider: "clungus-local",
-    baseUrl: process.env.CLUNGUS_MODEL_BASE_URL || "http://127.0.0.1:9931/v1",
-    reasoning: true,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 32768,
-    maxTokens: 4096,
-    compat: {
-      maxTokensField: "max_tokens",
-      supportsStore: false,
-      supportsReasoningEffort: false,
-      supportsDeveloperRole: false,
-    },
-  };
-}
+export class ModelOutputError extends Error {}
 
-function toPiMessage(message: HarnessMessage, model: Model<"openai-completions">): Message {
+function toPiMessage(message: HarnessMessage, model: Model<Api>): Message {
   switch (message.role) {
     case "model":
       return message.assistant;
@@ -80,41 +63,55 @@ function toPiMessage(message: HarnessMessage, model: Model<"openai-completions">
   }
 }
 
-export async function modelStep(input: ModelStepInput, signal?: AbortSignal): Promise<ModelStepResult> {
-  const model = localModel();
+const directScheduler = createInferenceScheduler();
+
+export function modelStep(input: ModelStepInput, signal = new AbortController().signal): Promise<ModelStepResult> {
+  return directScheduler("chat", signal, backend => inferOnBackend(backend, input, signal));
+}
+
+export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal): Promise<ModelStepResult> {
+  signal.throwIfAborted();
+  const model = backend.model;
+  const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
+  if (!apiKey) throw new InferenceConfigError(`Missing ${backend.apiKeyEnv} for endpoint ${backend.id}`);
   const tools = input.tools.map((tool) => ({
     ...tool,
     parameters: { type: "object", properties: {}, additionalProperties: false, ...tool.parameters },
   }));
   if (new Set(tools.map((tool) => tool.name)).size !== tools.length) {
-    throw new Error("Each tool needs a unique name");
+    throw new ModelOutputError("Each tool needs a unique name");
   }
   const context = normalizeContext({
     messages: input.messages.map((message) => toPiMessage(message, model)),
     tools,
   });
-  // The OpenAI client requires a nonempty key even for a keyless llama.cpp server.
-  const assistant = await streamSimple(model, context, {
-    apiKey: "local",
-    maxRetries: 0,
-    ...(signal && { signal }),
+  const assistant = await backend.client.streamSimple(model, context, {
+    apiKey, maxRetries: 0, transport: "sse", signal,
+    maxTokens: backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens),
+    fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
   }).result();
+  signal.throwIfAborted();
+  if (assistant.stopReason === "length") throw new ModelOutputError("Model output was truncated");
   if (assistant.stopReason !== "stop" && assistant.stopReason !== "toolUse") {
     throw new Error(assistant.errorMessage || `Model step ended with ${assistant.stopReason}`);
   }
 
-  const calls = assistant.content.filter((block) => block.type === "toolCall").map((call) => ({
-    id: call.id,
-    name: call.name,
-    args: validateToolCall(tools, call) as Record<string, unknown>,
-  }));
+  const calls = assistant.content.filter((block) => block.type === "toolCall").map((call) => {
+    try {
+      return { id: call.id, name: call.name, args: validateToolCall(tools, call) as Record<string, unknown> };
+    } catch {
+      throw new ModelOutputError(`Invalid call to tool ${call.name}`);
+    }
+  });
   const ids = new Set(calls.map((call) => call.id));
   if (ids.has("") || ids.size !== calls.length) {
-    throw new Error("Each tool call needs a unique ID within its turn");
+    throw new ModelOutputError("Each tool call needs a unique ID within its turn");
   }
   const text = contentText(assistant.content);
   if (calls.length === 0 && (assistant.stopReason === "toolUse" || !text.trim())) {
-    throw new Error("Model step ended without a reply or a tool call");
+    throw new ModelOutputError("Model step ended without a reply or a tool call");
   }
-  return { text, calls, assistant };
+  return { text, calls, assistant, route: {
+    endpoint: backend.id, provider: backend.provider, model: model.id, api: model.api,
+  } };
 }

@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises'
 import { Context } from '@temporalio/activity'
 import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
-import { modelStep as infer } from '../../harness/src/index.js'
+import { inferOnBackend, ModelOutputError } from '../../harness/src/index.js'
+import { InferenceConfigError } from '../../harness/src/backends.js'
 import { createInferenceScheduler } from '../../harness/src/inference.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { runCommand } from '../../platform/src/commands.js'
@@ -26,10 +27,14 @@ export function activitiesFor(
       try {
         const persona = process.env.CLUNGUS_PERSONA_FILE
           ? await readFile(process.env.CLUNGUS_PERSONA_FILE, 'utf8') : ''
-        return await schedule(kind, ctx.cancellationSignal, () => infer({
+        return await schedule(kind, ctx.cancellationSignal, backend => inferOnBackend(backend, {
           ...input,
           messages: [{ role: 'system', content: [identity, persona].filter(Boolean).join('\n') }, ...input.messages],
         }, ctx.cancellationSignal))
+      } catch (error) {
+        if (error instanceof ModelOutputError || error instanceof InferenceConfigError)
+          throw ApplicationFailure.nonRetryable(error.message, error.constructor.name)
+        throw error
       } finally {
         clearInterval(heartbeat)
       }

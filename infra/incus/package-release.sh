@@ -39,7 +39,9 @@ printf '%s\n' "$revision" > REVISION
 node --version > NODE_VERSION
 test -f dist/packages/runtime/src/worker.js
 test -f dist/packages/runtime/src/gateway.js
-tar -czf "$out/runtime.tar.gz" bin REVISION NODE_VERSION package.json pnpm-lock.yaml dist node_modules
+contents=(bin REVISION NODE_VERSION package.json pnpm-lock.yaml dist node_modules)
+if [[ -f config/inference.example.json ]]; then contents+=(config/inference.example.json); fi
+tar -czf "$out/runtime.tar.gz" "${contents[@]}"
 cp infra/incus/cloud-init.yaml "$out/cloud-init.yaml"
 cp REVISION NODE_VERSION "$out/"
 cd "$out"

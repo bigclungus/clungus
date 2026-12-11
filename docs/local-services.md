@@ -1,6 +1,6 @@
 # Local services
 
-Run the Node processes on the host and keep the Qwen inference server in WSL. The optional Compose stack supplies PostgreSQL for room history and the outbox, and a Temporal development server for workflows. Both have named volumes. If you already run either service, start only the other with `docker compose up -d --wait postgres` or `docker compose up -d --wait temporal`. [PostgreSQL image](https://hub.docker.com/_/postgres) · [Temporal development server](https://docs.temporal.io/cli/command-reference/server)
+For host development, run the Node processes locally. The optional Compose stack supplies PostgreSQL for room history and the outbox, and a Temporal development server for workflows. Both have named volumes. If you already run either service, start only the other with `docker compose up -d --wait postgres` or `docker compose up -d --wait temporal`. [PostgreSQL image](https://hub.docker.com/_/postgres) · [Temporal development server](https://docs.temporal.io/cli/command-reference/server)
 
 ## Start local state services
 
@@ -16,12 +16,12 @@ $env:TEMPORAL_NAMESPACE = 'default'
 
 Open [Temporal UI](http://127.0.0.1:8233) to inspect conversation and job workflows. To stop the services and keep their state, run `docker compose down`. Use the same repository and Compose project when starting them again. The Compose credentials and Temporal development mode are for loopback development. For a long-lived deployment, point the workers at your managed PostgreSQL and Temporal services. [Temporal hosting guide](https://docs.temporal.io/self-hosted-guide)
 
-## Connect to Qwen in WSL
+## Reach the WSL inference endpoint over Tailscale
 
-Windows can reach a server listening in WSL through localhost forwarding. The existing llama.cpp server on this machine advertises `qwen3.8-27b`. To inspect the model IDs from the same host as the worker, run the following in PowerShell. Set the URL and model ID to match your server if they differ. [WSL networking](https://learn.microsoft.com/windows/wsl/networking)
+The WSL node `trashcan-ai` has a tailnet-only HTTPS reverse proxy to llama.cpp on its own loopback port 9931. A guest enrolled in the tailnet can use the fully qualified hostname with its TLS certificate. Check from the same network identity as the worker. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
 ```powershell
-$env:CLUNGUS_MODEL_BASE_URL = 'http://127.0.0.1:9931/v1'
+$env:CLUNGUS_MODEL_BASE_URL = 'https://trashcan-ai.tailbf7da9.ts.net/v1'
 (Invoke-RestMethod "$env:CLUNGUS_MODEL_BASE_URL/models").data | Select-Object id
 $env:CLUNGUS_MODEL = 'qwen3.8-27b'
 ```
@@ -29,7 +29,7 @@ $env:CLUNGUS_MODEL = 'qwen3.8-27b'
 The local router reads `/etc/trashcan-ai/models.ini`. The Qwen section overrides the shared defaults with `parallel = 2`, `ctx-size = 65536`, and `cont-batching = true`. On this llama.cpp build that provides 32,768 tokens per slot. The router can keep one model loaded and serve both requests from that model. Check the effective slot sizes after changing the preset:
 
 ```powershell
-Invoke-RestMethod 'http://127.0.0.1:9931/slots?model=qwen3.8-27b' | ForEach-Object { $_ | Select-Object id, n_ctx, is_processing }
+Invoke-RestMethod 'https://trashcan-ai.tailbf7da9.ts.net/slots?model=qwen3.8-27b' | ForEach-Object { $_ | Select-Object id, n_ctx, is_processing }
 ```
 
 Set `CLUNGUS_INFERENCE_SLOTS` on the worker to match. It defaults to two. [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)

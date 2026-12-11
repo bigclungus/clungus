@@ -1,22 +1,33 @@
 # Model turns
 
-The worker calls `modelStep({ messages, tools }, signal?)` once per Temporal model activity. Each call streams one completion from the local OpenAI-compatible server through Pi. Only a completed turn returns to the workflow.
+Each Temporal model activity takes one turn through Pi on an explicitly configured backend. The activity result records the endpoint ID, provider, model and API in `route`. It also carries the native assistant message needed to continue the tool exchange. The worker resolves credentials from its environment.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `CLUNGUS_MODEL_BASE_URL` | `http://127.0.0.1:9931/v1` | API root of the WSL llama.cpp router, as seen by the worker |
-| `CLUNGUS_MODEL` | `qwen3.8-27b` | Exact model alias listed by that router's `/v1/models` |
-| `CLUNGUS_INFERENCE_SLOTS` | `2` | Maximum concurrent model turns in the worker process. Match the server's slot count. |
+| `CLUNGUS_INFERENCE_CONFIG` | unset | Path to a JSON file with named endpoints and explicit `chat` and `job` pools |
+| `CLUNGUS_MODEL_BASE_URL` | `https://trashcan-ai.tailbf7da9.ts.net/v1` | Single-endpoint API root when no config file is selected |
+| `CLUNGUS_MODEL` | `qwen3.8-27b` | Model served by the single endpoint |
+| `CLUNGUS_INFERENCE_SLOTS` | `2` | Concurrent model turns on the single endpoint |
 
-The local Qwen preset runs with a 32,768-token context. The adapter gives Pi that limit and a 4,096-token output ceiling. Pi adjusts the output allowance to fit the prompt. The client uses a fixed placeholder for the SDK's required API key. The server must support streaming Chat Completions and native function calls.
+## Switching models
 
-The worker process shares one `createInferenceScheduler()` between its chat and job activity workers. With two slots, a background model turn and a chat turn can run concurrently. Two chats can also overlap. Jobs can occupy at most one slot when capacity is two, leaving room for a new Discord message. With one slot configured, chat and jobs take turns. Each class uses FIFO order. A waiting job gets priority after four chat admissions when a job slot is available. Additional worker processes and direct router clients have independent queues.
+Every endpoint has a `provider`, `model` and positive integer `slots`. For `openai` and `openrouter`, the model ID selects the URL, protocol, context window and cost metadata in Pi's installed catalog. For an `openai-compatible` endpoint, supply a `baseUrl` supporting streaming Chat Completions and native tool calls. Its `contextWindow` and `maxTokens` default to 32,768 and 4,096 tokens. Set these to the serving configuration when changing models. The hosted adapters cap each turn's output at 4,096 tokens or the model's smaller limit. [Example configuration](../../config/inference.example.json)
+
+Cloud API keys default to `OPENAI_API_KEY` and `OPENROUTER_API_KEY`. Set `apiKeyEnv` on an endpoint to name a different environment variable. Compatible endpoints use the specified credential or a fixed placeholder for a keyless server.
+
+An endpoint in a pool may receive **the entire turn**, including room history, persona and tool results. Adding a hosted endpoint to the catalog takes no effect until its ID appears in that kind's pool. Replace the config file by atomic rename. Admission reads a fresh snapshot, and a queued turn checks for changes at least once per second while waiting. An in-flight call finishes on the selected backend. Later turns can switch, even in the middle of a job. Pi adapts tool-call IDs with their results and drops incompatible reasoning blocks on cross-model replay.
+
+Chat and job workers in one process share a scheduler. It selects the eligible endpoint with the lowest fraction of slots in use and rotates equal-load endpoints. Aliases for one API root share a slot budget. The job queue leaves one chat slot free from jobs wherever the configured capacity permits. A single shared slot serves both kinds. Each kind observes FIFO order, and a waiting job gets priority after four chat admissions when it can run. Additional worker processes and direct router clients have independent budgets.
+
+Invalid configuration and empty pools fail the affected admission. A missing key, invalid model output or truncated tool batch fails the activity without a retry. Each inference attempt sends to one endpoint and rejects HTTP redirects. A transient provider failure can lead to a new Temporal activity attempt with a fresh routing decision from the configured pool.
 
 ## Turn contract
 
 Text-only archive entries use `system`, `user` or `assistant` roles. A workflow continuing a tool turn supplies the private `{role: "model", assistant}` returned by that turn, followed by one `{role: "tool", id, name, content, isError?}` message per call in source order. This preserves the exact call IDs and provider replay data across activity boundaries. Discord receives the separate `text` field, which contains only visible text blocks.
 
-Tool definitions use JSON Schema and default to an object with no additional properties. Pi validates the whole batch and returns normalized arguments before any tool runs. A successful text turn with an empty `calls` array finishes the turn. A tool batch hands control back to the workflow to execute and record each call. Truncation, malformed calls, an empty answer, cancellation, and provider errors fail the activity. The workflow owns the turn budget, retry policy, scheduling and delivery. A crash before Temporal records completion can repeat inference.
+Tool definitions use JSON Schema and default to an object with no additional properties. Pi validates the whole batch and returns normalized arguments before any tool runs. A successful text turn with an empty `calls` array finishes the turn. A tool batch hands control back to the workflow to execute and record each call. The workflow owns the turn budget, scheduling and delivery. A crash before Temporal records completion can repeat inference.
+
+After building, run `node --test packages/harness/test/inference.test.mjs` to exercise routing, hot changes and native tool replay using a mocked transport.
 
 ## Source decisions
 
