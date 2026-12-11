@@ -66,7 +66,8 @@ async function modelStep({ messages, tools }) {
     assert.ok(history.content.includes(request), "worker can read the original Discord request");
     working.add(objective);
     await gate.promise;
-    const revised = messages.some(m => m.role === "user" && m.content === guidance);
+    const revised = messages.some(m => m.role === "user" && m.content.includes("Explicit job guidance")
+      && m.content.includes(guidance));
     return modelResult(revised ? "finished violet" : `finished ${objective}`);
   }
   const last = messages.at(-1);
