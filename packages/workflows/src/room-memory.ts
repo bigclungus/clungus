@@ -35,6 +35,7 @@ interface PromptBudget {
   maxOutputTokens: number;
   systemText?: string;
   count?: (text: string) => number;
+  memoryLimit?: number;
 }
 
 // The fallback estimates rendered text. The inference adapter can supply tokenizer
@@ -236,7 +237,7 @@ export function assembleRoomPrompt(
   if (available < 256) throw new Error("The selected model window cannot hold the current instructions and tools.");
   const exchangeLimit = Math.min(12_000, Math.floor(available * 0.65));
   const exchanges = selectExchanges(blocks, exchangeLimit, count);
-  const memoryLimit = Math.min(21_000, available - exchanges.reduce((sum, m) => sum + messageCost(m, count), 0));
+  const memoryLimit = Math.min(options.memoryLimit ?? 21_000, available - exchanges.reduce((sum, m) => sum + messageCost(m, count), 0));
   const state = clip(memory.state, Math.min(2000, Math.floor(memoryLimit * 0.15)), count);
   const allowance = Math.max(0, memoryLimit - count(state) - 32);
   let target = allowance;
@@ -257,11 +258,33 @@ export function fitRoomPrompt(input: ModelStepInput, options: PromptBudget): Mod
   const count = options.count ?? estimateTokens;
   const cost = input.messages.reduce((sum, m) => sum + messageCost(m, count), 0)
     + count(JSON.stringify(input.tools)) + count(options.systemText ?? "") + 400;
-  if (cost <= options.contextWindow - options.maxOutputTokens) return input;
   const { stateIndex, pinnedEnd } = input.roomLayout;
   const state = input.messages[stateIndex], body = input.messages[stateIndex + 1];
   if (state?.role !== "user" || body?.role !== "user") throw new Error("Invalid room prompt layout.");
+  if (cost <= options.contextWindow - options.maxOutputTokens &&
+    (!options.memoryLimit || count(state.content) + count(body.content) <= options.memoryLimit)) return input;
   const memory = JSON.parse(body.content) as VisibleMemory;
   return assembleRoomPrompt({ ...memory, state: state.content }, input.messages.slice(0, stateIndex),
     input.messages.slice(stateIndex + 2, pinnedEnd), groupExchanges(input.messages.slice(pinnedEnd)), input.tools, options);
+}
+
+// Keep the durable layout readable for old activity inputs. Only the outbound
+// representation changes. The oldest partial block moves to the suffix so a
+// sliding cutoff doesn't invalidate every later row. Every selected row is sent.
+export function roomMessagesForInference(input: ModelStepInput): HarnessMessage[] {
+  if (!input.roomLayout) return input.messages;
+  const at = input.roomLayout.stateIndex;
+  const state = input.messages[at], body = input.messages[at + 1];
+  if (state?.role !== "user" || body?.role !== "user") throw new Error("Invalid room prompt layout.");
+  const memory: VisibleMemory = JSON.parse(body.content);
+  const oldest = memory.recent[0]?.seq ?? 1;
+  const start = oldest === memory.firstSeq ? oldest : 1 + 8 * Math.ceil((oldest - 1) / 8);
+  const boundary = memory.recent.findIndex(row => row.seq >= start);
+  const split = Math.max(0, boundary);
+  const content = JSON.stringify({
+    roomId: memory.roomId, recent: memory.recent.slice(split), summaries: memory.summaries,
+    earlierRecent: memory.recent.slice(0, split), references: memory.references, evidence: memory.evidence,
+    firstSeq: memory.firstSeq, throughSeq: memory.throughSeq, missing: memory.missing,
+  });
+  return [...input.messages.slice(0, at), {role: "user", content}, state, ...input.messages.slice(at + 2)];
 }

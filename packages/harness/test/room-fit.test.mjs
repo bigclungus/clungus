@@ -3,7 +3,7 @@ import test from 'node:test';
 import { inferOnBackend } from '../../../dist/packages/harness/src/index.js';
 import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
-import { assembleRoomPrompt } from '../../../dist/packages/workflows/src/room-memory.js';
+import { assembleRoomPrompt, roomMessagesForInference } from '../../../dist/packages/workflows/src/room-memory.js';
 
 const model = {
   api: 'openai-completions', provider: 'test', id: 'fixture', name: 'fixture', baseUrl: 'https://fixture.invalid/v1',
@@ -23,6 +23,24 @@ const input = assembleRoomPrompt({
   roomId: 'thread-A', state: 'Room state', firstSeq: 1, throughSeq: 100, recent: rows, summaries: [], evidence: [],
 }, [{ role: 'system', content: 'Stable identity' }, { role: 'user', content: 'Short voice document' }],
 [{ role: 'user', content: 'Current request' }], [], [tool]);
+
+test('moving the tail by one row and changing state preserves the prefix through the shared history', () => {
+  const render = (offset) => {
+    const recent = rows.slice(2 + offset, 20 + offset);
+    const packed = assembleRoomPrompt({
+      roomId: 'thread-A', state: 'State ' + offset, firstSeq: 1, throughSeq: recent.at(-1).seq,
+      recent, summaries: [], evidence: [],
+    }, [], [{role:'user', content:'Question ' + offset}], [], []);
+    const [body, state, question] = roomMessagesForInference(packed);
+    const memory = JSON.parse(body.content);
+    assert.deepEqual([...memory.earlierRecent, ...memory.recent], recent);
+    assert.equal(state.content, 'State ' + offset);
+    assert.equal(question.content, 'Question ' + offset);
+    return body.content;
+  };
+  const old = render(0), next = render(1);
+  assert.ok(next.startsWith(old.slice(0, old.indexOf(',"summaries"') - 1)));
+});
 
 for (const native of [false, true]) {
   test(native ? 'llama.cpp exact template count repacks before generation' : 'generic context rejection gets one smaller request on the admitted endpoint', async t => {
@@ -44,7 +62,7 @@ for (const native of [false, true]) {
       assert.equal(target.pathname, '/v1/chat/completions');
       generations.push(body);
       if (!native && generations.length === 1) {
-        return Response.json({error:{message:'maximum context length is 8192 tokens', code:'context_length_exceeded'}}, {status:400});
+        return Response.json({error:{message:'request (11000 tokens) exceeds the available context size (8192 tokens), try increasing it'}}, {status:400});
       }
       const event = {choices:[{index:0, delta:{content:'ok'}, finish_reason:'stop'}]};
       return new Response('data: ' + JSON.stringify(event) + '\n\n', {headers:{'Content-Type':'text/event-stream'}});

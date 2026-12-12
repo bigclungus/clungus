@@ -43,7 +43,7 @@ export function activitiesFor(
           const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
           const layout = input.roomLayout
           return inferOnBackend(backend, {
-            ...input, messages: [...prefix, ...messages],
+            ...input, kind, messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
           }, signal, async image => {
             const { rows } = await control.query<{ mime_type: string; data: Buffer }>(

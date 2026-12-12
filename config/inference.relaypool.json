@@ -6,7 +6,7 @@
       "model": "qwen4-35b-a3b",
       "apiKeyEnv": "RELAYPOOL_API_KEY",
       "slots": 2,
-      "contextWindow": 32768,
+      "contextWindow": 16384,
       "maxTokens": 4096
     }
   },

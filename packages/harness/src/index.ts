@@ -15,7 +15,7 @@ import {
 import type { DiscordImageRef } from "../../core/src/types.js";
 import { InferenceConfigError, type Backend } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
-import { estimateTokens, fitRoomPrompt } from "../../workflows/src/room-memory.js";
+import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
 
@@ -25,6 +25,7 @@ export type HarnessMessage =
   | { role: "tool"; id: string; name: string; content: string; isError?: boolean; image?: DiscordImageRef };
 
 export interface ModelStepInput {
+  kind?: "chat" | "job";
   messages: HarnessMessage[];
   tools: Tool<Record<string, unknown>>[];
   roomLayout?: { stateIndex: number; pinnedEnd: number };
@@ -102,12 +103,22 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
   for (let attempt = 0; ; attempt++) {
     let packed: ModelStepInput;
     try {
-      packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens });
+      // Ordinary chat on a small local slot should not prefill the entire
+      // window each time. Leave room for explicit history reads and tool results.
+      const memoryLimit = input.kind && backend.provider === "openai-compatible" && model.contextWindow <= 16384
+        ? Math.min(input.kind === "chat" ? 3200 : 4800, Math.floor(window / 3)) : undefined;
+      packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens, memoryLimit });
+      // Relays generally do not expose the selected model's tokenizer. Guard
+      // small slots against dense IDs, escaped JSON and arbitrary tool output.
+      // Start from the selected memory so this pass cannot grow a short chat.
+      if (input.roomLayout && backend.provider === "openai-compatible" && !backend.tokenizer && model.contextWindow <= 16384) {
+        packed = fitRoomPrompt(packed, { contextWindow: window, maxOutputTokens: maxTokens, count: text => Buffer.byteLength(text) });
+      }
     } catch (error) {
       throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
     }
     const hasImages = packed.messages.some(message => message.role === "tool" && message.image);
-    const context = normalizeContext({ messages: await Promise.all(packed.messages.map(message => toPiMessage(message, model, loadImage))), tools });
+    const context = normalizeContext({ messages: await Promise.all(roomMessagesForInference(packed).map(message => toPiMessage(message, model, loadImage))), tools });
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
@@ -136,15 +147,17 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
       const limit = providerLimit(response, assistant.errorMessage ?? "");
       if (limit) throw limit;
     }
+    const slotOverflow = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i.exec(assistant.errorMessage ?? "");
     const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&
-      !assistant.content.some(block => block.type === "toolCall") && isContextOverflow(assistant, model.contextWindow));
+      !assistant.content.some(block => block.type === "toolCall") && (slotOverflow || isContextOverflow(assistant, model.contextWindow)));
     if (!input.roomLayout || !rejectedForSize) break;
     if (attempt > 0) throw new ModelOutputError("Room prompt still exceeds the selected model's context window after repacking");
     // Preserve pinned state and reconstruct a smaller evidence window on the
     // same endpoint. A returned tool call or successful turn is never repeated.
     const estimatedInput = packed.messages.reduce((total, m) =>
       total + 8 + estimateTokens("content" in m ? m.content : JSON.stringify(m.assistant)), 400 + estimateTokens(JSON.stringify(tools)));
-    window = Math.min(window - excess - 128, maxTokens + Math.floor(estimatedInput * 0.6));
+    const ratio = slotOverflow ? Math.max(0, (Number(slotOverflow[2]) - maxTokens - 256) / Number(slotOverflow[1])) : 1;
+    window = Math.min(window - excess - 128, maxTokens + Math.floor(estimatedInput * Math.min(0.6, ratio * 0.9)));
   }
   signal.throwIfAborted();
   if (assistant.stopReason === "length") throw new ModelOutputError("Model output was truncated");
