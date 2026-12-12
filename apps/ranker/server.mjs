@@ -6,8 +6,19 @@ const db = openDb()
 const owner = process.env.RANK_OWNER?.toLowerCase()
 const origin = process.env.RANK_ORIGIN
 if (!owner || !origin) throw Error('Configure RANK_OWNER and RANK_ORIGIN')
-const model = 'bonsai-2.5-27b'
-const endpoint = 'https://trashcan-ai.tailbf7da9.ts.net/v1/chat/completions'
+const inference = 'https://trashcan-ai.tailbf7da9.ts.net/v1'
+const endpoint = inference + '/chat/completions'
+async function candidateModel() {
+  const pin = process.env.RANK_MODEL?.trim()
+  if (pin) return pin
+  const response = await fetch(inference + '/models', {signal:AbortSignal.timeout(10_000),redirect:'error'})
+  if (!response.ok) throw Error('model discovery HTTP ' + response.status)
+  const {data} = await response.json()
+  if (!Array.isArray(data) || data.length !== 1 || typeof data[0]?.id !== 'string' || !data[0].id.trim()) {
+    throw Error('Set RANK_MODEL when trashcan does not advertise exactly one model.')
+  }
+  return data[0].id
+}
 const instruction = 'You are Clungus in a Discord group chat. Continue as Clungus, replying to the latest speaker in context. Match the pace of the room. Casual messages can get a few words or just an emoji. Be useful on real questions. Output only the reply, without a speaker label.'
 const files = new Map(await Promise.all(['index.html','style.css','app.js'].map(async name =>
   ['/'+(name==='index.html'?'':name), await readFile(new URL('./'+name,import.meta.url))])))
@@ -22,6 +33,7 @@ async function fill(background=false) {
       const r = db.prepare('SELECT id,context FROM examples WHERE generated IS NULL AND choice IS NULL ORDER BY id').all()
         .sort((a,b)=>(failedAt.get(a.id)||0)-(failedAt.get(b.id)||0))[0]
       if (!r) break
+      const model = await candidateModel()
       failedAt.set(r.id,Date.now())
       const messages = [{role:'system',content:instruction}, ...JSON.parse(r.context).map(p => ({
         role:p.self?'assistant':'user', content:p.self?p.text:p.name+': '+p.text

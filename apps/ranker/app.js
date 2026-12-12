@@ -21,7 +21,7 @@ function render(data) {
   if(!card) {
     if(data.total && data.reviewed===data.total) el('status').textContent='All done. Your ratings are saved.'
     else {
-      el('status').textContent=data.retrying?'Trashcan is busy. Retrying Bonsai…':'Bonsai is preparing the next comparison…'
+      el('status').textContent=data.retrying?'Waiting for inference on trashcan. Retrying…':'Preparing the next comparison…'
       timer=setTimeout(load,3500)
     }
     return
