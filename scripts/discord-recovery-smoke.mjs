@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
+import { initControl } from "../dist/packages/operator/src/control.js";
 import { Store } from "../dist/packages/storage/src/index.js";
 import { recoverHistory } from "../dist/packages/discord/src/history.js";
 
@@ -44,6 +45,7 @@ const archive = async route => (await pool.query(
 
 try {
   await pool.query(`CREATE SCHEMA ${schema}`);
+  await initControl(pool);
   await store.init();
   // Before first enrollment on an upgraded instance, the child may already
   // contain a newer caret. Its own oldest ID would jump over the entire gap.
