@@ -361,10 +361,22 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
   throw new Error("Room tool budget exhausted.");
 }
 
+interface WakeWindow {
+  firstAt: number;
+  lastAt: number;
+}
+
 export async function ConversationWorkflow(input: RoomInput, paused = false,
-  checkpoint?: { turn: WaitingTurn; failures: number }): Promise<void> {
+  checkpoint?: { turn?: WaitingTurn; failures: number; window?: WakeWindow }): Promise<void> {
   let dirty = true;
-  setHandler(wake, () => { dirty = true; });
+  let window = checkpoint?.window;
+  setHandler(wake, () => {
+    dirty = true;
+    if (input.roomId.startsWith("discord:") && patched("discord-wake-batching-v1")) {
+      const now = Date.now();
+      window = { firstAt: window?.firstAt ?? now, lastAt: now };
+    }
+  });
   const receipts = new Map<string, Receipt | undefined>();
   setHandler(steerReceipt, ({ id, result }) => {
     if (receipts.has(id)) receipts.set(id, result);
@@ -391,7 +403,7 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
   let capacityWaits = 0;
   for (;;) {
     if (reads >= 64 || capacityWaits >= 32 || workflowInfo().continueAsNewSuggested) {
-      if (turn) await continueAsNew<typeof ConversationWorkflow>(input, gate.paused(), { turn, failures });
+      if (turn || window) await continueAsNew<typeof ConversationWorkflow>(input, gate.paused(), { turn, failures, window });
       await continueAsNew<typeof ConversationWorkflow>(input, gate.paused());
     }
     await condition(() => ((dirty || !!turn) && !gate.paused()) || workflowInfo().continueAsNewSuggested);
@@ -399,6 +411,18 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
     // New messages can join the first unanswered prompt. Once tools have run,
     // freeze both the batch/call IDs and the receipt-bearing native exchanges.
     if (!turn || (dirty && !turn.exchanges.length)) {
+      if (window) {
+        // The cap runs from the first wake, including time spent on an earlier
+        // turn. At each timer expiry, check if the latest wake extended the wait.
+        const interrupted = () => gate.paused() || workflowInfo().continueAsNewSuggested;
+        while (!interrupted()) {
+          const remaining = Math.min(window.lastAt + 750, window.firstAt + 1_500) - Date.now();
+          if (remaining <= 0) break;
+          await condition(interrupted, remaining);
+        }
+        if (interrupted()) continue;
+        window = undefined;
+      }
       dirty = false;
       const room = await db.loadRoom(input.roomId);
       reads++;
