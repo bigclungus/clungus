@@ -7,6 +7,10 @@ install -m 0755 "$src/clungus-app" "$base/clungus-app"
 install -m 0644 "$src/router.mjs" "$base/router.mjs"
 ln -sfn "$base/clungus-app" /opt/clungus/tools/clungus-app
 install -d -o clungus -g clungus -m 0700 /var/lib/clungus/apps /var/lib/clungus/apps/routes
+# Applies to existing app units as well as newly published releases.
+install -d -m 0755 /etc/systemd/user/clungus-app-.service.d
+printf '[Service]\nTimeoutStopSec=5s\n' >/etc/systemd/user/clungus-app-.service.d/stop.conf
+runuser -u clungus -- env XDG_RUNTIME_DIR="/run/user/$(id -u clungus)" systemctl --user daemon-reload
 cat >/etc/systemd/system/clungus-app-router.service <<'EOF'
 [Unit]
 Description=Clungus public app router
