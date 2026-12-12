@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
+import { legacyBucketSql } from './legacy.js'
 
 // minishlab/potion-base-8M, pinned by the Linux release packager. Rows use
 // normalized mean WordPiece embeddings. Changing the encoder requires a new key.
@@ -84,8 +85,10 @@ export async function semanticMatches(db: PoolClient, roomIds: string[], query: 
   const q = embed(model, query)
   if (!q.some(Boolean)) return []
   const { rows } = await db.query<{room_id:string; seq:number; vector:Buffer}>(`
-    SELECT room_id, seq, vector FROM clungus_recall_vectors
+    SELECT v.room_id, v.seq, v.vector FROM clungus_recall_vectors v
     WHERE encoder=$1 AND room_id=ANY($2::text[]) AND (room_id IS DISTINCT FROM $3 OR seq < $4)
+      AND (v.room_id NOT LIKE 'archive:%' OR EXISTS (SELECT 1 FROM clungus_archive_sources m
+        WHERE m.seq=v.seq AND v.room_id='archive:'||${legacyBucketSql("m")}))
     ORDER BY bit_count(signature # $5::bit(256)), room_id, seq DESC LIMIT $6`,
     [encoderId, roomIds, before?.roomId ?? null, before?.seq ?? null, signature(q), Math.max(48, limit * 8)])
   return rows.map(({room_id, seq, vector}) => {
@@ -103,7 +106,7 @@ export async function indexSemanticBatch(pool: Pool, archive = false): Promise<n
   const model = await loadModel()
   if (!model) return 0
   const source = archive
-    ? "SELECT 'archive:'||coalesce(nullif(channel_id,''),'unattributed') AS room_id, seq, content FROM clungus_legacy_messages"
+    ? `SELECT 'archive:'||${legacyBucketSql()} AS room_id, seq, content FROM clungus_archive_sources`
     : 'SELECT room_id, seq, content FROM clungus_events'
   const { rows } = await pool.query<{room_id:string;seq:number;content:string}>(`
     SELECT s.room_id,s.seq,left(s.content,8192) AS content FROM (${source}) s

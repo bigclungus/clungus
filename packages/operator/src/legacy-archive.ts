@@ -90,12 +90,15 @@ async function importSnapshot(file: string, db?: PoolClient) {
       const added = await db.query(`INSERT INTO clungus_legacy_messages
         (seq,message_id,channel_id,author_name,source_ts,content,created_at,provenance)
         SELECT seq,message_id,channel_id,author_name,source_ts,content,source_ts::timestamptz,provenance
-        FROM imported WHERE seq<1000000000 ON CONFLICT(seq) DO NOTHING`);
+        FROM imported i WHERE seq<1000000000 AND NOT EXISTS
+          (SELECT 1 FROM clungus_discord_history h WHERE h.message_id=i.message_id)
+        ON CONFLICT(seq) DO NOTHING`);
       const replies = await db.query(`INSERT INTO clungus_legacy_messages
         (seq,message_id,channel_id,author_name,source_ts,content,created_at,provenance)
         SELECT nextval('clungus_legacy_reply_seq'),i.message_id,i.channel_id,i.author_name,i.source_ts,
           i.content,i.source_ts::timestamptz,i.provenance FROM imported i
         WHERE i.seq>=1000000000 AND NOT EXISTS (SELECT 1 FROM clungus_legacy_messages m WHERE m.message_id=i.message_id)
+          AND NOT EXISTS (SELECT 1 FROM clungus_discord_history h WHERE h.message_id=i.message_id)
         ORDER BY i.seq`);
       inserted = (added.rowCount ?? 0)+(replies.rowCount ?? 0);
     }

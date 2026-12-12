@@ -128,7 +128,8 @@ async function rankQuery(db: PoolClient, rooms: Room[], query: string, archiveRo
     vote(dreams.rows,0.55);
   }
   if (archiveRooms.length) {
-    const originals = await selectLegacyEvidence(db,roomIds[0]!,query,12,archiveGrants(rooms));
+    const directOnly = archiveRooms.length===1 && archiveRooms[0]===`archive:${roomIds[0]}`;
+    const originals = await selectLegacyEvidence(db,roomIds[0]!,query,12,archiveGrants(rooms),directOnly);
     vote(originals.filter(row=>!cutoff?.asOf || !row.createdAt || Date.parse(row.createdAt) <= cutoff.asOf.getTime())
       .map(row=>({room_id:row.roomId,seq:row.seq})),1);
   }
@@ -137,7 +138,7 @@ async function rankQuery(db: PoolClient, rooms: Room[], query: string, archiveRo
 }
 
 async function hits(db: PoolClient, rooms: Room[], cues: RecallQuery, archives: boolean, cutoff?: Cutoff): Promise<Hit[]> {
-  const archiveRooms = archives ? await authorizedLegacyRoomIds(db,rooms[0]!.room_id,archiveGrants(rooms)) : [];
+  const archiveRooms = archives ? await authorizedLegacyRoomIds(db,rooms[0]!.room_id,archiveGrants(rooms)) : [`archive:${rooms[0]!.room_id}`];
   const focus = await rankQuery(db,rooms,cues.current,archiveRooms,cutoff);
   if (!cues.context.trim()) return focus;
   const discourse = await rankQuery(db,rooms,cues.context,archiveRooms,cutoff);
