@@ -25,6 +25,48 @@ has_setting() {
   ' "$1" "$2"
 }
 
+# The optional RelayPool installation and its team enrollment live on the work disk.
+configure_relaypool() {
+  local root=$data/relaypool
+  mountpoint -q "$data" || die "RelayPool needs the working disk"
+  [[ -x $root/bin/relaypool ]] || die "Missing RelayPool executable"
+  if ! id clungus-relay >/dev/null 2>&1; then
+    useradd --system --uid 19053 --user-group --home-dir "$root/state" --no-create-home --shell /sbin/nologin clungus-relay
+  fi
+  [[ $(id -u clungus-relay) == 19053 ]] || die "RelayPool account mismatch"
+  install -d -m 0700 -o clungus-relay -g clungus-relay "$root/state"
+  local envfile=$data/private/relaypool.env key
+  if [[ ! -s $envfile ]]; then
+    key=$(openssl rand -hex 32)
+    printf 'RELAYPOOL_API_KEY=%s\n' "$key" >"$envfile.new"
+    mv -T "$envfile.new" "$envfile"
+  fi
+  cat >"$units/clungus-relaypool.service" <<EOF
+[Unit]
+Description=RelayPool team inference router
+PartOf=clungus.target
+After=clungus-dns.service network-online.target
+Wants=clungus-dns.service network-online.target
+RequiresMountsFor=$root
+[Service]
+User=clungus-relay
+Group=clungus-relay
+Environment=RELAYPOOL_HOME=$root/state
+Environment=RELAYPOOL_LISTEN=127.0.0.1:11458
+EnvironmentFile=$envfile
+ExecStart=$root/bin/relaypool serve
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=clungus.target
+EOF
+  install -d -m 0755 "$units/clungus-worker.service.d"
+  printf '[Unit]\nWants=clungus-relaypool.service\nAfter=clungus-relaypool.service\n[Service]\nEnvironmentFile=%s\n' "$envfile" >"$units/clungus-worker.service.d/relaypool.conf"
+  systemctl daemon-reload
+  systemctl enable clungus-relaypool.service
+}
+
 # systemd invokes these branches directly. Each container has one owner.
 start_container() {
   mountpoint -q "$data" || die "Working disk unavailable"
@@ -80,6 +122,7 @@ wait_ready() {
 }
 
 case ${1:-} in
+  relaypool) configure_relaypool; exit ;;
   container) start_container "$2" ;;
   probe) wait_ready "$2"; exit ;;
   dns)
@@ -101,9 +144,8 @@ case ${1:-} in
     else
       rm "$dropin.new"
     fi
-    resolvectl dns tailscale0 100.100.100.100
-    resolvectl domain tailscale0 '~ts.net'
-    resolvectl default-route tailscale0 no
+    # The native daemon restores split DNS when tailscale0 is recreated.
+    "$ts" set --accept-dns=true
     exit ;;
 esac
 
@@ -368,6 +410,7 @@ fi
 ts_running || die "Tailscale is offline. Check its status and rerun deployment."
 "$ts" set --ssh
 systemctl start clungus-dns.service
+if [[ -x $data/relaypool/bin/relaypool ]]; then configure_relaypool; fi
 loginctl enable-linger clungus
 systemctl enable --now clungus.target
 for role in $roles; do systemctl is-active --quiet "clungus-$role.service" || die "$role did not become ready"; done
