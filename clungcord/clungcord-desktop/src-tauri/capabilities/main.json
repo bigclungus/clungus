@@ -1,5 +1,0 @@
-{
-  "identifier": "main",
-  "description": "Main capabilities including shell",
-  "permissions": ["core:default", "shell:allow-execute"]
-}

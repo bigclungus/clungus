@@ -1,0 +1,19 @@
+# Persistent agent harnesses
+
+Grok Bot, ChatGPT dots and Meta Muse all document ways to keep talking to an agent while it works. Their public materials describe the user experience and selected implementation details. Temporal workflows, room IDs and the choice of database below are Clungus design decisions.
+
+| Product | What the developer documents | How Clungus handles the same problem |
+| --- | --- | --- |
+| Grok Bot | A primary Bot can delegate a request to a specialist. Each Bot can keep a dated work log, and the Bots share a persistent computer. Bots can also hand work to a coding agent and attach its results to a reply. [How Grok Bot works](https://docs.grok.com/grok-bot/how-grok-bot-works) | A job gets an objective, an ID and a workspace. Its result becomes an event in its originating Discord room. The room workflow speaks for Clungus. Users can refer to jobs in ordinary conversation. |
+| ChatGPT dots | A dot can delegate several background tasks while the user keeps talking. The user can inspect a task and redirect it. OpenAI describes the dot's context as a combination of conversation, saved notes and relevant ChatGPT memory. [Meet dots](https://learn.chatgpt.com/docs/dots) | The chat turn sees active jobs and recent messages. It resolves a follow-up against those jobs, asks when the target is ambiguous, and signals a job only when someone is directing it. A Discord reply to a particular acknowledgement is optional. |
+| Meta Muse | Muse supports a continuing main conversation, side chats for separate topics and multiple outstanding requests. Its design includes an activity log and editable memory files. Muse Spark is the model powering the personal agent. [How Meta designed Muse](https://muse.ai/blog/how-we-designed-muse), [Meta's introduction](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/) | A Discord channel and each of its threads have distinct room IDs. Every room receives the same identity prompt. Delivery uses the originating room ID, so parallel conversations can share a voice and keep their own destinations. |
+
+## What to remember
+
+Hatchery gave an agent SQL and full-text search over raw event logs. On its 600-task DolphinBench run, search beat putting a 500K-token history directly into context at each of the three model tiers tested. On a separate database-learning task, background wiki consolidation helped some smaller models and provided little or no gain for the strongest ones. Qwen's recall on Clungus conversations remains unmeasured. [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
+
+Clungus stores the original captured Discord events in Postgres. Both the conversation and its jobs can search the room's archive, then page through the original messages around a match. A worker trying to understand “the version we joked about yesterday” can recover the joke, the preceding proposal and the subsequent correction. Its initial context can stay short because that source remains accessible. Recall across separate rooms remains limited to context explicitly shared with them. [History tools](../packages/workflows/src/tools.ts), [archive queries](../packages/storage/src/index.ts)
+
+## Recovery
+
+Meta describes a control outside the agent's execution environment that decides whether requested actions may proceed. Clungus takes a narrower approach to its self-modifying worker. An operator can record a hold or stop a job without contacting the bot or model. An independent VM management account and retained worker artifact are needed to recover if the worker alters its own checks or the VM fails. [Muse security design](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse), [Clungus recovery procedure](../packages/operator/README.md)

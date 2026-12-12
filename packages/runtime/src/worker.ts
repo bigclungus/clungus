@@ -1,0 +1,74 @@
+import { fileURLToPath } from 'node:url'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { NativeConnection, Worker, bundleWorkflowCode } from '@temporalio/worker'
+import { Client, Connection } from '@temporalio/client'
+import { dreamActivities } from '../../dreaming/src/activities.js'
+import { ensureDreamSchedule } from '../../dreaming/src/schedule.js'
+import { createCompactionActivities, startRoomCompaction } from './compaction.js'
+import { runEmbeddingIndex } from './embedding-index.js'
+import { createInferenceScheduler } from '../../harness/src/inference.js'
+import { assertAllowed } from '../../operator/src/control.js'
+import { workerDeployment } from '../../operator/src/deployment.js'
+import { runCommand, type CommandRequest } from '../../platform/src/commands.js'
+import { activitiesFor } from './activities.js'
+import { address, ids, namespace, openServices } from './services.js'
+
+async function registerBackgroundWork(name: string, connection: Connection, signal: AbortSignal, register: () => Promise<unknown>) {
+  let delay = 2_000
+  while (!signal.aborted) {
+    try {
+      await connection.withAbortSignal(signal, () => connection.withDeadline(Date.now() + 15_000, register))
+      return
+    } catch (error) {
+      if (signal.aborted) return
+      console.warn(`Retrying ${name} registration in ${delay / 1000}s.`, error instanceof Error ? error.message : error)
+      await sleep(delay, undefined, { signal }).catch(() => {})
+      delay = Math.min(delay * 2, 60_000)
+    }
+  }
+}
+
+async function main() {
+  const workflowBundle = await bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL('./workflows.js', import.meta.url)) })
+  const services = await openServices()
+  let connection: NativeConnection | undefined
+  let clientConnection: Connection | undefined
+  const shutdown = new AbortController()
+  const background: Promise<void>[] = []
+  try {
+    connection = await NativeConnection.connect({ address })
+    clientConnection = Connection.lazy({address})
+    const client = new Client({connection:clientConnection, namespace})
+    const common = { connection, namespace, workflowBundle, ...workerDeployment() }
+    const schedule = createInferenceScheduler()
+    const bind = (kind: 'chat' | 'job') =>
+      activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS'))
+    const chat = await Worker.create({ ...common, taskQueue: 'clungus-chat', activities: bind('chat') })
+    const jobs = await Worker.create({
+      ...common, taskQueue: 'clungus-jobs',
+      activities: {
+        ...bind('job'),
+        ...createCompactionActivities(services.store, schedule),
+        ...dreamActivities(services.control, ids('CLUNGUS_DISCORD_CHANNEL_IDS'), schedule),
+        runCommand: async (request: CommandRequest) => {
+          await assertAllowed(services.control, 'scheduled')
+          return runCommand(request)
+        },
+      },
+    })
+    background.push(
+      registerBackgroundWork('dream schedule', clientConnection, shutdown.signal, () => ensureDreamSchedule(client)),
+      registerBackgroundWork('conversation compaction', clientConnection, shutdown.signal, () => startRoomCompaction(client)),
+      runEmbeddingIndex(services.control, shutdown.signal),
+    )
+    await Promise.all([chat.run(), jobs.run()])
+  } finally {
+    shutdown.abort()
+    await Promise.allSettled(background)
+    try { await clientConnection?.close() } finally {
+      try { await connection?.close() } finally { await services.close() }
+    }
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1 })

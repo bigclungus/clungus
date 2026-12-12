@@ -1,0 +1,87 @@
+export const schema = `
+CREATE TABLE IF NOT EXISTS clungus_rooms (
+    room_id text PRIMARY KEY,
+    route jsonb NOT NULL,
+    last_seq integer NOT NULL DEFAULT 0,
+    cursor integer NOT NULL DEFAULT 0 CHECK (cursor >= 0 AND cursor <= last_seq)
+);
+
+CREATE TABLE IF NOT EXISTS clungus_events (
+    room_id text NOT NULL REFERENCES clungus_rooms,
+    seq integer NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('inbound', 'delivered', 'job_result')),
+    source_id text NOT NULL,
+    author_name text NOT NULL,
+    content text NOT NULL,
+    metadata jsonb NOT NULL,
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (room_id, seq),
+    UNIQUE (room_id, kind, source_id)
+);
+CREATE INDEX IF NOT EXISTS clungus_history_search ON clungus_events
+    USING gin (to_tsvector('simple', content));
+CREATE INDEX IF NOT EXISTS clungus_discord_receipts ON clungus_events
+    (room_id, (metadata->>'messageId')) WHERE kind='delivered';
+CREATE INDEX IF NOT EXISTS clungus_parent_rooms ON clungus_rooms ((route->>'parentId'));
+
+CREATE TABLE IF NOT EXISTS clungus_discord_images (
+    room_id text NOT NULL,
+    seq integer NOT NULL,
+    attachment_id text NOT NULL,
+    mime_type text NOT NULL,
+    data bytea NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 8388608),
+    PRIMARY KEY (room_id, seq, attachment_id),
+    FOREIGN KEY (room_id, seq) REFERENCES clungus_events (room_id, seq) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS clungus_discord_admissions (
+    admitted_id text PRIMARY KEY,
+    baseline numeric(20,0) NOT NULL CHECK (baseline BETWEEN 0 AND 18446744073709551615)
+);
+CREATE TABLE IF NOT EXISTS clungus_discord_recovery (
+    channel_id text PRIMARY KEY,
+    through_id numeric(20,0) NOT NULL CHECK (through_id BETWEEN 0 AND 18446744073709551615)
+);
+
+CREATE TABLE IF NOT EXISTS clungus_compactions (
+    room_id text NOT NULL,
+    from_seq integer NOT NULL CHECK (from_seq > 0),
+    through_seq integer NOT NULL CHECK (through_seq >= from_seq),
+    summary text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id,from_seq),
+    UNIQUE (room_id,through_seq),
+    FOREIGN KEY (room_id,from_seq) REFERENCES clungus_events (room_id,seq),
+    FOREIGN KEY (room_id,through_seq) REFERENCES clungus_events (room_id,seq)
+);
+
+CREATE TABLE IF NOT EXISTS clungus_jobs (
+    room_id text NOT NULL REFERENCES clungus_rooms,
+    job_id text NOT NULL,
+    objective text NOT NULL,
+    status text NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'cancelled', 'needs_attention')),
+    detail text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id, job_id)
+);
+
+CREATE TABLE IF NOT EXISTS clungus_outbox (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_id text NOT NULL REFERENCES clungus_rooms,
+    kind text NOT NULL CHECK (kind IN ('send', 'wake')),
+    text text NOT NULL,
+    turn_cursor integer,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'leased', 'done', 'parked')),
+    available_at timestamptz NOT NULL DEFAULT now(),
+    lease_token uuid,
+    lease_until timestamptz,
+    attempts integer NOT NULL DEFAULT 0,
+    last_error text,
+    receipt text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS clungus_outbox_pending ON clungus_outbox (available_at, id) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS clungus_outbox_leases ON clungus_outbox (lease_until) WHERE state = 'leased';
+CREATE INDEX IF NOT EXISTS clungus_outbox_sends ON clungus_outbox (room_id, id)
+    WHERE kind = 'send' AND state IN ('pending', 'leased');
+`

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run on a Linux builder matching the guest architecture and distribution.
+set -euo pipefail
+
+if [[ $# != 2 || $(uname -s) != Linux ]]; then
+  echo 'Usage on Linux: bash infra/incus/package-release.sh REVISION NEW_OUTPUT_DIRECTORY' >&2
+  exit 2
+fi
+
+repo=$(git rev-parse --show-toplevel)
+revision=$(git -C "$repo" rev-parse --verify --end-of-options "$1^{commit}")
+mkdir -- "$2"
+out=$(realpath "$2")
+build=$(mktemp -d)
+trap 'rm -rf -- "$build"' EXIT
+git -C "$repo" archive "$revision" | tar -x -C "$build"
+cd "$build"
+expected_pnpm=$(node -p "require('./package.json').packageManager.split('@')[1]")
+expected_node=$(cat .node-version)
+if [[ $(node -p 'process.platform') != linux || $(node --version) != "v$expected_node" || $(pnpm --version) != "$expected_pnpm" ]]; then
+  echo "Install Linux Node $expected_node and pnpm $expected_pnpm on this builder." >&2
+  exit 1
+fi
+
+pnpm install --frozen-lockfile
+pnpm build
+bash infra/incus/fetch-embeddings.sh config/embeddings
+mkdir -p bin
+install -m 0755 "$(node -p 'process.execPath')" bin/node
+# pnpm links must resolve inside the release when it moves to another host.
+while IFS= read -r -d '' link; do
+  target=$(readlink -- "$link")
+  if [[ $target = /* || $(realpath -e -- "$link") != "$build/node_modules/"* ]]; then
+    echo "Nonportable dependency link: $link" >&2
+    exit 1
+  fi
+done < <(find node_modules -type l -print0)
+
+printf '%s\n' "$revision" > REVISION
+node --version > NODE_VERSION
+test -f dist/packages/runtime/src/worker.js
+test -f dist/packages/runtime/src/gateway.js
+contents=(bin REVISION NODE_VERSION package.json pnpm-lock.yaml dist node_modules)
+contents+=(config/embeddings)
+if [[ -f config/inference.example.json ]]; then contents+=(config/inference.example.json); fi
+tar -czf "$out/runtime.tar.gz" "${contents[@]}"
+cp infra/incus/cloud-init.yaml "$out/cloud-init.yaml"
+cp REVISION NODE_VERSION "$out/"
+cd "$out"
+sha256sum runtime.tar.gz cloud-init.yaml REVISION NODE_VERSION > SHA256SUMS

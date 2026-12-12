@@ -1,0 +1,40 @@
+#cloud-config
+users:
+  - default
+  - name: clungus
+    uid: 19050
+    shell: /bin/bash
+    lock_passwd: true
+
+mounts:
+  - ["LABEL=clungus-data", /var/lib/clungus, ext4, "defaults,nofail,x-systemd.device-timeout=20s", "0", "2"]
+
+write_files:
+  - path: /etc/systemd/system/clungus@.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Clungus %i
+      Wants=network-online.target
+      After=network-online.target
+      RequiresMountsFor=/var/lib/clungus
+      ConditionPathIsMountPoint=/var/lib/clungus
+      ConditionPathExists=/etc/clungus/%i.env
+
+      [Service]
+      Type=simple
+      User=clungus
+      Group=clungus
+      WorkingDirectory=/opt/clungus
+      EnvironmentFile=/etc/clungus/%i.env
+      ExecStart=/opt/clungus/bin/node /opt/clungus/dist/packages/runtime/src/%i.js
+      Restart=on-failure
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - [install, -d, -m, '0755', /opt/clungus]
+  - [install, -d, -m, '0700', /etc/clungus]
+  - [systemctl, daemon-reload]

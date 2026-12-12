@@ -1,0 +1,283 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
+import type { InboundMessage, Route } from '../../core/src/types.js';
+import { discoverHistoryRooms } from './discover.js';
+import { applyDiscordAction, type DiscordAction } from './actions.js';
+import { discordImage } from './images.js';
+import { recoverHistory, type RecoveryStore } from './history.js';
+
+export interface DiscordOptions {
+  token: string;
+  channelIds: string[];
+  onMessage: (message: InboundMessage) => Promise<void>;
+  recovery?: RecoveryStore;
+}
+
+export interface PresenceActivity {
+  chat: boolean;
+  job: boolean;
+  dream: boolean;
+}
+
+function activityLabel({ chat, job, dream }: PresenceActivity): string {
+  const labels = [];
+  if (chat) labels.push('Chatting');
+  if (job) labels.push('Working on a job');
+  if (dream) labels.push('Dreaming');
+  return labels.join(' · ');
+}
+
+export class DiscordDeliveryError extends Error {
+  constructor(message: string, readonly ambiguous: boolean, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'DiscordDeliveryError';
+  }
+}
+
+function isAllowed(route: Route, allowed: Set<string>): boolean {
+  return allowed.has(route.channelId) || (route.parentId !== null && allowed.has(route.parentId));
+}
+
+function incoming(message: Message, allowed: Set<string>, botId: string | undefined): InboundMessage | undefined {
+  if (message.author.bot || message.webhookId || message.system) return;
+  const channel = message.channel;
+  const parentId = channel.isThread() ? channel.parentId : null;
+  // Only public threads under explicitly admitted parents share the parent audience.
+  // An individually admitted thread provides no evidence of access to its siblings.
+  const publicThread = channel.type === ChannelType.PublicThread || channel.type === ChannelType.AnnouncementThread;
+  const sharedRoot = channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildAnnouncement;
+  const shared = message.guildId !== null && (channel.isThread()
+    ? publicThread && parentId !== null && allowed.has(parentId)
+    : sharedRoot && allowed.has(message.channelId));
+  const route: Route = {
+    guildId: message.guildId,
+    channelId: message.channelId,
+    parentId,
+    visibility: shared ? 'public' : 'private',
+    ...(message.guildId && 'name' in channel && channel.name && { displayName: channel.name }),
+  };
+  if (!isAllowed(route, allowed)) return;
+
+  const attachments = message.attachments.map(file => ({
+    id: file.id, name: file.name, ...(file.contentType && { contentType: file.contentType }),
+  }));
+  const replyToId = message.type === MessageType.Reply ? message.reference?.messageId : undefined;
+  const addressedToClungus = botId && (message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId);
+  return {
+    id: message.id,
+    route,
+    authorId: message.author.id,
+    authorName: message.member?.displayName ?? message.author.displayName,
+    content: message.content,
+    createdAt: message.createdAt.toISOString(),
+    ...(replyToId && { replyToId }),
+    ...(addressedToClungus && { addressedToClungus: true }),
+    ...(attachments.length > 0 && { attachments }),
+  };
+}
+
+export async function startDiscord({ token, channelIds, onMessage, recovery }: DiscordOptions) {
+  const allowed = new Set(channelIds);
+  const client = new Client({
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
+      GatewayIntentBits.DirectMessages],
+    partials: [Partials.Channel],
+    presence: { status: 'idle', activities: [] },
+    rest: { retries: 0 },
+  });
+  const queues = new Map<string, Promise<void>>();
+  const stopping = new AbortController();
+  const drainFailures: unknown[] = [];
+  const startedAt = new Date().toISOString();
+  const verified = new Map<string, number>();
+  const scheduled = new Map<string, number>();
+  let epoch = 0;
+  let discoverAgain = false;
+  let discovery: Promise<void> | undefined;
+  let lastDiscovery: Date | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let publishedActivity: string | undefined;
+  client.on(Events.ShardReady, () => { publishedActivity = undefined; });
+
+  async function retry(channelId: string, work: () => Promise<void>): Promise<void> {
+    let backoffMs = 250;
+    for (;;) {
+      try {
+        await work();
+        return;
+      } catch (cause) {
+        if (!stopping.signal.aborted) console.error(`Discord ingress failed for channel ${channelId}`, cause);
+        if (stopping.signal.aborted) {
+          drainFailures.push(cause);
+          return;
+        }
+        await delay(backoffMs, undefined, { signal: stopping.signal }).catch(() => {});
+        backoffMs = Math.min(backoffMs * 2, 30_000);
+      }
+    }
+  }
+
+  function enqueue(key: string, work: () => Promise<void>): void {
+    if (stopping.signal.aborted) return;
+    const previous = queues.get(key) ?? Promise.resolve();
+    const pending = previous.then(() => retry(key, work));
+    queues.set(key, pending);
+    const clear = () => {
+      if (queues.get(key) === pending) queues.delete(key);
+    };
+    void pending.then(clear, clear);
+  }
+
+  async function reconcile(id: string, generation: number) {
+    if (!recovery || stopping.signal.aborted) return;
+    try {
+      const channel = await client.channels.fetch(id);
+      if (!channel || !channel.isTextBased() || !('messages' in channel)) return;
+      const parent = channel.isThread() ? channel.parentId : null;
+      const admission = parent && allowed.has(parent) ? parent : id;
+      if (!allowed.has(admission)) return;
+      const lower = await recovery.discordRecoveryStart(id, admission, startedAt);
+      const last = (await channel.messages.fetch({ limit: 1, cache: false })).first();
+      if (last) {
+        await recoverHistory(lower, last.id, async after => {
+          const page = await channel.messages.fetch({ after, limit: 100, cache: false });
+          return page.map(raw => ({ id: raw.id, message: incoming(raw, allowed, client.user?.id) }));
+        }, (through, messages, contextOnly) => recovery.ingestDiscordRecovery(id, through, messages, contextOnly),
+        stopping.signal);
+      }
+      if (epoch === generation) verified.set(id, generation);
+    } catch (error) {
+      if (stopping.signal.aborted) return;
+      // A deleted thread or revoked history permission must not strand messages
+      // the gateway still receives. No checkpoint advances on a failed read.
+      if (!(error instanceof DiscordAPIError) || ![403,404].includes(error.status)) throw error;
+      console.warn('Discord history unavailable', id, error.code);
+    }
+  }
+
+  function receive(raw: Message): void {
+    const message = incoming(raw, allowed, client.user?.id);
+    if (!message) return;
+    const id = message.route.channelId;
+    enqueue(id, async () => {
+      if (recovery && verified.get(id) !== epoch) await reconcile(id, epoch);
+      await onMessage(message); // overlapping REST and gateway delivery deduplicate by Discord ID
+    });
+  }
+
+  function scanRoom(id: string) {
+    const generation = epoch;
+    if (scheduled.get(id) === generation) return;
+    scheduled.set(id, generation);
+    enqueue(id, async () => {
+      await reconcile(id, generation);
+      if (scheduled.get(id) === generation) scheduled.delete(id);
+    });
+  }
+
+  function scan() {
+    if (!recovery || stopping.signal.aborted || !client.isReady()) return;
+    if (discovery) { discoverAgain = true; return; }
+    const began = new Date();
+    for (const id of allowed) scanRoom(id);
+    discovery = (async () => {
+      const since = lastDiscovery ?? await recovery.discordRecoverySince(channelIds, startedAt);
+      await discoverHistoryRooms(client, channelIds, since, scanRoom, stopping.signal);
+      lastDiscovery = began;
+    })().catch(error => {
+      if (!stopping.signal.aborted) console.warn('Discord thread discovery incomplete', error);
+    }).finally(() => {
+      discovery = undefined;
+      if (discoverAgain) { discoverAgain = false; scan(); }
+    });
+  }
+
+  const invalidate = () => { epoch++; verified.clear(); };
+  client.on(Events.ShardDisconnect, invalidate);
+  client.on(Events.ShardReconnecting, invalidate);
+  client.on(Events.ShardReady, () => { invalidate(); scan(); });
+  client.on(Events.ShardResume, () => { invalidate(); scan(); });
+  client.on(Events.ClientReady, scan);
+  client.on(Events.Error, error => console.error('Discord client error', error));
+  client.on(Events.MessageCreate, receive);
+  try {
+    await client.login(token);
+    if (recovery) {
+      scan();
+      timer = setInterval(scan, 5 * 60_000);
+      timer.unref();
+    }
+  } catch (error) {
+    await client.destroy();
+    throw error;
+  }
+
+  async function verifyRoute(route: Route) {
+    if (!isAllowed(route, allowed)) throw new Error('Room is not enabled.');
+    const channel = await client.channels.fetch(route.channelId, { force: true });
+    if (!channel || ('guildId' in channel ? channel.guildId : null) !== route.guildId ||
+        (channel.isThread() ? channel.parentId : null) !== route.parentId) {
+      throw new Error('Discord room no longer matches the recorded route.');
+    }
+  }
+  return {
+    async performAction(route: Route, action: DiscordAction, resolveMessage: (seq: number) => Promise<string | undefined>,
+      check: () => Promise<void>, signal: AbortSignal): Promise<string> {
+      if (action.roomId !== 'discord:' + route.channelId) throw new Error('Room is not enabled.');
+      await verifyRoute(route);
+      return applyDiscordAction(client.rest, route, action, resolveMessage, check, signal);
+    },
+    async findImage(route: Route, messageId: string, name: string | undefined, signal: AbortSignal) {
+      await verifyRoute(route);
+      return discordImage(client.rest, route.channelId, messageId, name, signal);
+    },
+    updatePresence(activity: PresenceActivity): void {
+      if (!client.isReady()) return;
+      const label = activityLabel(activity);
+      if (label === publishedActivity) return;
+      client.user.setPresence({
+        status: label ? 'online' : 'idle',
+        activities: label ? [{ type: ActivityType.Custom, name: 'Custom Status', state: label }] : [],
+      });
+      publishedActivity = label;
+    },
+    async showTyping(route: Route): Promise<void> {
+      if (isAllowed(route, allowed)) {
+        await client.rest.post(Routes.channelTyping(route.channelId), { signal: AbortSignal.timeout(3000) });
+      }
+    },
+    async send(route: Route, text: string, deliveryId: string): Promise<string> {
+      if (!isAllowed(route, allowed) || !deliveryId || !text.trim() || text.length > 2000) {
+        throw new DiscordDeliveryError('Invalid Discord route, delivery ID, or message length', false);
+      }
+      // Only this snowflake can receive this outbox item, including when a thread is unavailable.
+      const channel = await client.channels.fetch(route.channelId).catch(cause => {
+        throw new DiscordDeliveryError(`Could not fetch Discord channel ${route.channelId}`, false, { cause });
+      });
+      if (!channel?.isSendable()) throw new DiscordDeliveryError('Discord destination is unavailable', false);
+      const guildId = 'guildId' in channel ? channel.guildId : null;
+      const parentId = channel.isThread() ? channel.parentId : null;
+      if (guildId !== route.guildId || parentId !== route.parentId) {
+        throw new DiscordDeliveryError('Discord destination differs from the recorded route', false);
+      }
+      const nonce = createHash('sha256').update(`${route.channelId}/${deliveryId}`).digest('hex').slice(0, 25);
+      try {
+        const sent = await channel.send({ content: text, nonce, enforceNonce: true, allowedMentions: { parse: [] } });
+        return sent.id;
+      } catch (cause) {
+        const rejected = cause instanceof DiscordAPIError && cause.status >= 400 && cause.status < 500 && cause.status !== 408;
+        throw new DiscordDeliveryError(`Discord delivery ${deliveryId} failed`, !rejected, { cause });
+      }
+    },
+    async close(): Promise<void> {
+      client.off(Events.MessageCreate, receive);
+      clearInterval(timer);
+      stopping.abort();
+      await discovery;
+      await Promise.all(queues.values());
+      await client.destroy();
+      if (drainFailures.length) throw new AggregateError(drainFailures, 'Discord ingress failed while shutting down');
+    },
+  };
+}

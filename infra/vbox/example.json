@@ -1,0 +1,18 @@
+{
+  "stateDir": ".clungus/vbox",
+  "sshPort": 2227,
+  "cpus": 2,
+  "memoryMiB": 4096,
+  "workDiskMiB": 30720,
+  "imageDir": ".clungus/flatcar/4757.2.4",
+  "imageVersion": "4757.2.4",
+  "compressedSha512": "d6145f592fc822ce3311a0173f781f519b1e357b0320710135d80a32f04c6efb27a833ef03aa0905b57279899abc9b2aa789425467e2e0ad8e8e7fcb1e47eb06",
+  "ovfSha256": "00f4e86987403eb4bd0d529193399a59a083efc9d32856e713a8c298b30a3780",
+  "vmdkSha256": "341e911ba27f29392d3b6baa0db7e3a14897c7f164c70acc19c55f498602ad2c",
+  "releaseFile": ".clungus/releases/5640d9360f2c2c2d682f18b40bcb5952691759ae/runtime.tar.gz",
+  "releaseSha256": "2419dd98a19fc014032339f7cd22e3ec486a47f0ab7242ffe1e1a7a921ed59e4",
+  "workerEnv": ".clungus/vbox-inputs/worker.env",
+  "gatewayEnv": ".clungus/vbox-inputs/gateway.env",
+  "inferenceConfigFile": "config/inference.example.json",
+  "tailscaleAuthKeyFile": ""
+}

@@ -1,0 +1,120 @@
+import { Context } from '@temporalio/activity'
+import { ApplicationFailure } from '@temporalio/common'
+import type { Pool } from 'pg'
+import { inferOnBackend, ModelOutputError, type HarnessMessage } from '../../harness/src/index.js'
+import { InferenceConfigError } from '../../harness/src/backends.js'
+import { createInferenceScheduler } from '../../harness/src/inference.js'
+import { InferenceCapacityError, InferenceQuotaError } from '../../harness/src/provider-limits.js'
+import { assertAllowed, ControlHold } from '../../operator/src/control.js'
+import { runCommand } from '../../platform/src/commands.js'
+import type { Store } from '../../storage/src/index.js'
+import type { Activities } from '../../workflows/src/activities.js'
+import { editPersona, PersonaInputError, personaMessages, readPersona } from './persona.js'
+
+function recentImages(messages: HarnessMessage[]) {
+  const seen = new Set<string>()
+  const selected = [...messages].reverse().map(message => {
+    if (message.role !== 'tool' || !message.image) return message
+    const { image, ...text } = message
+    const key = JSON.stringify(image)
+    if (seen.size >= 3 || seen.has(key)) return { ...text, content: text.content + ' (Pixels omitted from this earlier tool result.)' }
+    seen.add(key)
+    return message
+  })
+  return { messages: selected.reverse(), images: seen.size > 0 }
+}
+
+export function activitiesFor(
+  kind: 'chat' | 'job', store: Store, control: Pool,
+  schedule: ReturnType<typeof createInferenceScheduler>, shellChannels: string[],
+): Activities {
+  return {
+    loadRoom: roomId => store.loadRoom(roomId),
+    finishTurn: input => store.finishTurn(input),
+    jobState: input => store.jobState(input),
+    loadJobContext: (roomId, jobId) => store.loadJobContext(roomId, jobId),
+    loadJobMemory: (roomId, jobId) => store.loadJobMemory(roomId, jobId),
+    async modelStep(input) {
+      const ctx = Context.current()
+      const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
+      try {
+        const { messages, images } = recentImages(input.messages)
+        return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
+          const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
+          const layout = input.roomLayout
+          return inferOnBackend(backend, {
+            ...input, messages: [...prefix, ...messages],
+            ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
+          }, signal, async image => {
+            const { rows } = await control.query<{ mime_type: string; data: Buffer }>(
+              'SELECT mime_type,data FROM clungus_discord_images WHERE room_id=$1 AND seq=$2 AND attachment_id=$3',
+              [image.roomId, image.seq, image.attachmentId])
+            if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
+            return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
+          })
+        }, images)
+      } catch (error) {
+        if (error instanceof InferenceCapacityError)
+          throw ApplicationFailure.nonRetryable(error.message, 'InferenceCapacity', {retryAfterMs: error.retryAfterMs, reason: error.reason})
+        if (error instanceof InferenceQuotaError)
+          throw ApplicationFailure.nonRetryable(error.message, 'InferenceQuota')
+        if (error instanceof ModelOutputError || error instanceof InferenceConfigError)
+          throw ApplicationFailure.nonRetryable(error.message, error.constructor.name)
+        throw error
+      } finally {
+        clearInterval(heartbeat)
+      }
+    },
+    async toolStep({ roomId, jobId, operationId, name, args }) {
+      const sourceRoom = typeof args.roomId === 'string' ? args.roomId : undefined
+      if (name === 'edit_persona' && kind === 'chat' && !jobId) {
+        if (typeof args.expectedRevision !== 'string' || typeof args.text !== 'string') return 'Supply expectedRevision and text.'
+        if (!await store.isSharedPersonaSource(roomId)) return 'Shared voice edits require an admitted public Discord channel or its public thread. Keep this conversation local.'
+        await assertAllowed(control, roomId)
+        try {
+          return JSON.stringify(await editPersona({operationId, expectedRevision: args.expectedRevision, text: args.text}))
+        } catch (error) {
+          if (error instanceof PersonaInputError) return error.message
+          throw error
+        }
+      }
+      if (name === 'read_around') {
+        const {seq,radius} = args
+        if (!Number.isSafeInteger(seq) || Number(seq) < 1 || (radius !== undefined && (!Number.isSafeInteger(radius) || Number(radius) < 0))) return 'Supply a positive event sequence and an optional nonnegative radius.'
+        return store.readAround(roomId, Number(seq), radius as number | undefined, sourceRoom)
+      }
+      if (name === 'read_history') {
+        const before = args.before
+        const offset = args.offset
+        if (before !== undefined && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1))
+          return 'Supply a positive integer history cursor.'
+        if (offset !== undefined && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0))
+          return 'Supply a nonnegative page offset.'
+        return store.readHistory(roomId, before as number | undefined, offset as number | undefined, sourceRoom)
+      }
+      if (name === 'search_history' && typeof args.query === 'string')
+        return store.searchHistory(roomId, args.query, args.scope === 'group' ? 'group' : 'room')
+      if (name !== 'shell' || kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
+      if (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string'))
+        return 'Supply command text and an optional working directory.'
+      if (process.env.CLUNGUS_ENABLE_SHELL !== 'true') return 'Shell execution is disabled on this worker.'
+      // Opt in trusted rooms explicitly. The persisted Discord route, never
+      // model-generated arguments, determines whether child threads inherit it.
+      const route = await control.query(
+        "SELECT 1 FROM clungus_rooms WHERE room_id=$1 AND (route->>'channelId'=ANY($2) OR route->>'parentId'=ANY($2))",
+        [roomId, shellChannels],
+      )
+      if (!route.rowCount) return 'Shell execution is disabled for this room.'
+      try {
+        await assertAllowed(control, roomId, jobId)
+      } catch (error) {
+        if (error instanceof ControlHold)
+          throw ApplicationFailure.nonRetryable(error.message, error.state === 'paused' ? 'ControlPaused' : 'ControlStopped')
+        throw error
+      }
+      const result = await runCommand({ operationId, command: args.command, cwd: args.cwd as string | undefined })
+      if (result.status === 'unknown') throw new Error(result.output)
+      return JSON.stringify(result)
+    },
+  }
+}

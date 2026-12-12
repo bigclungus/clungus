@@ -1,0 +1,54 @@
+# Model turns
+
+Each Temporal model activity takes one turn through Pi on an explicitly configured backend. The activity result records the endpoint ID, provider, model and API in `route`. It also carries the native assistant message needed to continue the tool exchange. The worker resolves credentials from its environment.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `CLUNGUS_INFERENCE_CONFIG` | unset | Path to a JSON file with named endpoints and explicit `chat` and `job` pools |
+| `CLUNGUS_MODEL_BASE_URL` | `https://trashcan-ai.tailbf7da9.ts.net/v1` | Single-endpoint API root when no config file is selected |
+| `CLUNGUS_MODEL` | `qwen3.8-27b` | Model served by the single endpoint |
+| `CLUNGUS_INFERENCE_SLOTS` | `2` | Concurrent model turns on the single endpoint |
+
+## Switching models
+
+Every endpoint has a `provider`, `model` and positive integer `slots`. For `openai` and `openrouter`, the model ID selects the URL, protocol, context window and cost metadata in Pi's installed catalog. For an `openai-compatible` endpoint, supply a `baseUrl` supporting streaming Chat Completions and native tool calls. Its `contextWindow` and `maxTokens` default to 32,768 and 4,096 tokens. Set these to the serving configuration when changing models. The hosted adapters cap each turn's output at 4,096 tokens or the model's smaller limit. [Example configuration](../../config/inference.example.json)
+
+Cloud API keys default to `OPENAI_API_KEY` and `OPENROUTER_API_KEY`. Set `apiKeyEnv` on an endpoint to name a different environment variable. Compatible endpoints use the specified credential or a fixed placeholder for a keyless server.
+
+## Discord images
+
+`open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. For WebP, it requests a PNG rendition from Discord's media proxy. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
+
+Configure an optional `pools.vision` list of endpoint IDs for turns containing image tool results. OpenAI-compatible vision endpoints need `"images": true` and a fixed model that accepts image content parts with tools. On trashcan-ai, `qwen4-35b-a3b` uses the matching Qwen4 projector and a 1024-token per-image limit. Send this route directly to the Tailscale API. Ordinary chat and jobs can continue using RelayPool.
+
+## Inference scheduling
+
+An endpoint in a pool may receive **the entire turn**, including room history, persona and tool results. Adding a hosted endpoint to the catalog takes no effect until its ID appears in that kind's pool. Replace the config file by atomic rename. Admission reads a fresh snapshot, and a queued turn checks for changes at least once per second while waiting. An in-flight call finishes on the selected backend. Later turns can switch, even in the middle of a job. Pi adapts tool-call IDs with their results and drops incompatible reasoning blocks on cross-model replay.
+
+Chat and job workers in one process share a scheduler. It selects the eligible endpoint with the lowest fraction of slots in use and rotates equal-load endpoints. Aliases for one API root share a slot budget. The job queue leaves one chat slot free from jobs wherever the configured capacity permits. A single shared slot serves both kinds. The scheduler considers the oldest eligible request in each queue, and a waiting job gets priority after four chat admissions when it can run. Additional worker processes and direct router clients have independent budgets.
+
+Conversation compaction runs as a separate Temporal workflow. It uses spare job-pool capacity and yields an occupied endpoint when a chat or job needs that slot. An interrupted summary leaves its source range available for the next scan. A completed summary cites the original room sequence numbers, and the archive retains every original message.
+
+An HTTP 429 returns the slot to the scheduler. Foreground workflows wait durably, retain the current model step and retry after the provider's `Retry-After` or the workflow backoff. This applies to empty 429 responses, rate limits and quota limits. A RelayPool capacity response can also interrupt maintenance running on the same endpoint. Maintenance stays behind the next foreground attempt. An HTTP 402 follows the billing-error path. RelayPool measures shared resource occupancy independently of the worker, so an available worker slot can still meet a busy contributor. [RelayPool slot accounting](https://github.com/jhead/relaypool/blob/7f0c495782af41b069b97b08951a076b630e9a2e/agent/README.md)
+
+Invalid configuration and empty pools fail the affected admission. A missing key, invalid model output or truncated tool batch fails the activity without a retry. Each inference attempt sends to one endpoint and rejects HTTP redirects. A transient provider failure can lead to a new Temporal activity attempt with a fresh routing decision from the configured pool.
+
+## Turn contract
+
+Each Discord room turn fits its evidence, tool exchanges, identity and current request against the selected backend's context window and output allowance. The default count is a local estimate. On an explicit context-length rejection the harness makes one smaller request on the same endpoint. For a directly served llama.cpp backend, setting `"tokenizer": "llama.cpp"` measures Pi's final wire payload through that endpoint's `/apply-template` and `/tokenize` before sending a completion. Counting has a shared 1.5-second deadline and falls back to the estimate. RelayPool's `qwen4` route returns 404 for both counting operations.
+
+Every interactive model turn rereads the shared plain-text voice file. Its content is passed as quoted data in a user message. The worker keeps the identity and rules for applying that voice in a fixed system message. `CLUNGUS_PERSONA_FILE` selects the file, defaulting to `persona.md` under `CLUNGUS_STATE_DIR` or `.clungus`. Automated edits compare the current SHA-256 revision, atomically replace up to 1,200 UTF-8 bytes and record a receipt beside the file. Keep the adjacent `.edits.sqlite` journal with the document when restoring a worker. Manual saves are visible on the next turn.
+
+Text-only archive entries use `system`, `user` or `assistant` roles. A workflow continuing a tool turn supplies the private `{role: "model", assistant}` returned by that turn, followed by one `{role: "tool", id, name, content, isError?}` message per call in source order. This preserves the exact call IDs and provider replay data across activity boundaries. Discord receives the separate `text` field, which contains only visible text blocks.
+
+Tool definitions use JSON Schema and default to an object with no additional properties. Pi validates the whole batch and returns normalized arguments before any tool runs. A successful text turn with an empty `calls` array finishes the turn. A tool batch hands control back to the workflow to execute and record each call. The workflow owns the turn budget, scheduling and delivery. A crash before Temporal records completion can repeat inference.
+
+After building, run `node --test packages/harness/test/inference.test.mjs` to exercise routing, hot changes and native tool replay using a mocked transport.
+
+## Source decisions
+
+| Source inspected | Code and decision |
+| --- | --- |
+| [Pi, commit 545060c](https://github.com/earendil-works/pi/tree/545060c53ff0276f18e1a62da286643aa70cac86), [MIT](https://github.com/earendil-works/pi/blob/545060c53ff0276f18e1a62da286643aa70cac86/LICENSE) | Runtime dependency `@earendil-works/pi-ai@1.9.1`. Reuses its [streaming Chat Completions adapter](https://github.com/earendil-works/pi/blob/545060c53ff0276f18e1a62da286643aa70cac86/packages/ai/src/api/openai-completions.ts), transcript normalization, text extraction and [argument validation](https://github.com/earendil-works/pi/blob/545060c53ff0276f18e1a62da286643aa70cac86/packages/ai/src/utils/validation.ts). The [agent loop](https://github.com/earendil-works/pi/blob/545060c53ff0276f18e1a62da286643aa70cac86/packages/agent/src/agent-loop.ts) owns tool execution inside a process. Clungus schedules those steps as Temporal activities. |
+| [jhead/pi-rs, commit 0a548a6](https://github.com/jhead/pi-rs/tree/0a548a61ea2ed3e8fcbb90cd2cfbea4d7909d7f0), [MIT](https://github.com/jhead/pi-rs/blob/0a548a61ea2ed3e8fcbb90cd2cfbea4d7909d7f0/LICENSE) | Its [Rust agent loop](https://github.com/jhead/pi-rs/blob/0a548a61ea2ed3e8fcbb90cd2cfbea4d7909d7f0/crates/pi-agent/src/agent_loop.rs) documents why tool-result messages follow the model's call order and why token-limit stops invalidate apparently complete tool calls. The adapter rejects a truncated batch, and the workflow appends results in call order. |
+| [BigClungus/gemini-cli, commit 4d51f03](https://github.com/BigClungus/gemini-cli/blob/4d51f03cbee5eb3d75b3693524fcbe8c3748de92/packages/core/src/core/turn.ts), [Apache-2.0](https://github.com/BigClungus/gemini-cli/blob/4d51f03cbee5eb3d75b3693524fcbe8c3748de92/LICENSE) | The existing fork's `Turn.run` emits separate text, function-call and finish events from a Gemini stream. Pi already provides these boundaries for the local inference protocol. |

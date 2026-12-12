@@ -1,0 +1,588 @@
+import { ActivityFailure, CancelledFailure, WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
+import {
+  ApplicationFailure,
+  CancellationScope,
+  ParentClosePolicy,
+  allHandlersFinished,
+  condition,
+  continueAsNew,
+  defineSignal,
+  getExternalWorkflowHandle,
+  isCancellation,
+  patched,
+  proxyActivities,
+  setHandler,
+  sleep,
+  startChild,
+  workflowInfo,
+} from "@temporalio/workflow";
+import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
+import type { Activities, JobStatus } from "./activities.js";
+import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
+import { bytes, excerpt, pack } from "./context.js";
+import { assembleRoomPrompt } from "./room-memory.js";
+import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
+import { attachmentTool, chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools, staySilentTool } from "./tools.js";
+
+export const wake = defineSignal("wake");
+export const steer = defineSignal<[Steering]>("steer");
+type Receipt = "accepted" | "closing" | "full";
+const steerReceipt = defineSignal<[{ id: string; result: Receipt }]>("steerReceipt");
+export const pauseJob = defineSignal("pauseJob");
+export const resumeJob = defineSignal("resumeJob");
+export const pauseRoom = defineSignal("pauseRoom");
+export const resumeRoom = defineSignal("resumeRoom");
+
+const db = proxyActivities<Pick<Activities, "loadRoom" | "finishTurn" | "loadJobContext" | "loadJobMemory" | "jobState">>({
+  startToCloseTimeout: "30 seconds",
+  retry: { maximumInterval: "30 seconds" },
+});
+const model = proxyActivities<Pick<Activities, "modelStep">>({
+  startToCloseTimeout: "10 minutes",
+  heartbeatTimeout: "30 seconds",
+  retry: { maximumAttempts: 3 },
+});
+const history = proxyActivities<Pick<Activities, "toolStep">>({
+  startToCloseTimeout: "30 seconds",
+  retry: { maximumAttempts: 3 },
+});
+const effects = proxyActivities<Pick<Activities, "toolStep">>({
+  startToCloseTimeout: "7 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+type Call = ModelStepResult["calls"][number];
+type ToolOutput = string | Awaited<ReturnType<DiscordActionActivities["openDiscordImage"]>>;
+type BoundCall = (call: Call, index: number) => Promise<ToolOutput>;
+type Gate = () => Promise<void>;
+
+const discord = proxyActivities<DiscordActionActivities>({
+  taskQueue: "clungus-discord", startToCloseTimeout: "50 seconds", scheduleToCloseTimeout: "65 seconds",
+  retry: { maximumAttempts: 1 },
+});
+
+function isDiscordAction(name: string): name is DiscordAction["name"] {
+  return name === "set_nickname" || name === "add_reaction";
+}
+
+async function actOnDiscord(action: DiscordAction) {
+  try {
+    return await discord.performDiscordAction(action);
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    const reason = modelFailure(error)?.message;
+    throw new Error(reason || "Could not confirm the Discord action.");
+  }
+}
+
+async function openAttachment(input: RoomInput & { jobId?: string }, args: Call["args"]) {
+  const { seq, name } = args;
+  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1 || seq > 2_147_483_647 ||
+      (name !== undefined && (typeof name !== "string" || !name || name.length > 256))) {
+    throw new Error("Supply a positive room seq and an optional exact attachment name or ID.");
+  }
+  try {
+    return await discord.openDiscordImage({ roomId: input.roomId, jobId: input.jobId, seq, name });
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    throw new Error(modelFailure(error)?.message || "Could not open the Discord attachment.");
+  }
+}
+
+class UncertainEffect extends Error {}
+
+function modelFailure(error: unknown): ApplicationFailure | undefined {
+  return error instanceof ActivityFailure && error.cause instanceof ApplicationFailure ? error.cause : undefined;
+}
+
+function capacityDelay(error: unknown, failures: number): number | undefined {
+  const failure = modelFailure(error);
+  if (failure?.type !== "InferenceCapacity" || !failure.nonRetryable) return;
+  if (!patched("durable-inference-capacity-v1")) return;
+  const hint = (failure.details?.[0] as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
+  const backoff = Math.min(120_000, 2_000 * 2 ** Math.min(failures, 6));
+  // Respect long provider reset windows. Bound implausible dates at one year.
+  const retryAfter = typeof hint === "number" && Number.isFinite(hint) ? Math.min(365 * 86_400_000, hint) : 0;
+  // Temporal seeds workflow randomness per run. Spread competing rooms across the retry window.
+  return Math.max(backoff, retryAfter) + Math.floor(Math.random() * backoff / 5);
+}
+
+function failureReply(error: unknown): string {
+  switch (modelFailure(error)?.type) {
+    case "InferenceQuota": return "I couldn't answer because the model provider's quota is exhausted.";
+    case "InferenceRateLimit": return "The model provider rate-limited this request, so I couldn't finish my reply.";
+    case "InferenceConfigError": return "I couldn't reach a configured model to answer this.";
+    case "ModelOutputError": return "The model returned an incomplete or invalid response, so I couldn't finish my reply.";
+    default: return "I couldn't finish this reply.";
+  }
+}
+
+function gateFor(kind: "room" | "job", initial: boolean) {
+  let paused = initial;
+  setHandler(kind === "room" ? pauseRoom : pauseJob, () => { paused = true; });
+  setHandler(kind === "room" ? resumeRoom : resumeJob, () => { paused = false; });
+  return { wait: () => condition(() => !paused), paused: () => paused };
+}
+
+function requiredText(args: Record<string, unknown>, key: string): string {
+  const value = args[key];
+  if (typeof value !== "string" || !value.trim()) throw new Error(`Missing ${key}.`);
+  return value;
+}
+
+function readHistory(scope: RoomInput & { jobId?: string }, operationId: string, call: Call) {
+  if (!["read_history", "search_history", "read_around"].includes(call.name)) throw new Error("Unknown tool.");
+  return history.toolStep({ roomId: scope.roomId, ...(scope.jobId ? { jobId: scope.jobId } : {}),
+    operationId, name: call.name, args: call.args });
+}
+
+async function dispatchShell(
+  input: Parameters<Activities["toolStep"]>[0],
+  gate: Gate,
+  superseded: () => boolean,
+  markInFlight: (value: boolean) => void,
+) {
+  let delay = 2_000;
+  for (;;) {
+    await gate();
+    if (superseded()) return "Skipped before dispatch because new steering arrived.";
+    markInFlight(true);
+    try {
+      const output = await effects.toolStep(input);
+      markInFlight(false);
+      return output;
+    } catch (error) {
+      const failure = error instanceof ActivityFailure ? error.cause : undefined;
+      if (failure instanceof ApplicationFailure && failure.nonRetryable) {
+        // The worker emits these exact types only before dispatching the command.
+        if (failure.type === "ControlStopped") {
+          markInFlight(false);
+          throw new CancelledFailure("Stopped before shell dispatch.");
+        }
+        if (failure.type === "ControlPaused") {
+          markInFlight(false);
+          await sleep(delay);
+          delay = Math.min(60_000, delay * 2);
+          continue;
+        }
+      }
+      throw error;
+    }
+  }
+}
+
+// Keep Pi's assistant/tool associations and put every result in call order.
+async function toolRound(step: ModelStepResult, invoke: BoundCall): Promise<HarnessMessage[]> {
+  const messages: HarnessMessage[] = [{ role: "model", assistant: step.assistant }];
+  for (const [index, call] of step.calls.entries()) {
+    let output: ToolOutput;
+    let isError = false;
+    try {
+      output = await invoke(call, index);
+    } catch (error) {
+      if (isCancellation(error) || error instanceof UncertainEffect) throw error;
+      output = error instanceof Error ? error.message : "Tool failed.";
+      isError = true;
+    }
+    messages.push({ role: "tool", id: call.id, name: call.name, isError,
+      ...(typeof output === "string" ? { content: output } : output) });
+  }
+  return messages;
+}
+
+type Forward = (jobId: string, update: Steering) => Promise<string>;
+
+type PendingEvent = Awaited<ReturnType<Activities["loadRoom"]>>["events"][number] & {
+  sourceId?: string; createdAt?: string; kind?: string; repliesToClungus?: boolean;
+  metadata?: { recoveryBatch?: string; recoveredFromDiscord?: boolean; replyToId?: string; attachments?: unknown[];
+    addressedToClungus?: boolean };
+};
+
+function recoveryRows(rows: PendingEvent[]): string {
+  const encoded = rows.map(row => JSON.stringify(row));
+  // Reserve a share for every row, then redistribute the space unused by short messages.
+  const sizes = encoded.map(bytes).sort((a, b) => a - b);
+  let available = 7_000 - (rows.length - 1);
+  let perRow = available;
+  for (const [i, size] of sizes.entries()) {
+    perRow = Math.floor(available / (rows.length - i));
+    if (size > perRow) break;
+    available -= size;
+  }
+  return rows.map((row, i) => {
+    if (bytes(encoded[i]!) <= perRow) return encoded[i]!;
+    const reference = {
+      seq: row.seq, kind: row.kind, sourceId: row.sourceId, createdAt: row.createdAt,
+      authorName: excerpt(row.authorName, 100), replyToId: row.metadata?.replyToId,
+      attachmentCount: row.metadata?.attachments?.length, truncated: true,
+    };
+    // Measure escaped JSON as sent. Retain both ends of long messages so a closing
+    // correction stays visible; seq is a permanent anchor to the complete original.
+    const chars = Array.from(row.content);
+    const render = (length: number) => JSON.stringify({ ...reference,
+      content: length >= chars.length ? row.content :
+        chars.slice(0, Math.ceil(length / 2)).join("") + " […] " +
+          chars.slice(chars.length - Math.floor(length / 2)).join(""),
+    });
+    let low = 0, high = chars.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (bytes(render(mid)) <= perRow) low = mid;
+      else high = mid - 1;
+    }
+    return render(low);
+  }).join("\n");
+}
+
+function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
+  const rows: PendingEvent[] = room.events;
+  const recoveryId = rows[0]?.metadata?.recoveryBatch;
+  if (typeof recoveryId === "string" && recoveryId.length && rows.every(row =>
+    row.metadata?.recoveredFromDiscord === true && row.metadata.recoveryBatch === recoveryId
+  ) && patched("coherent-discord-recovery-v1")) {
+    return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
+      events: recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false };
+  }
+  const events: string[] = [];
+  let cursor = room.cursor;
+  let remaining = 7_000;
+  let canStaySilent = room.isGuild === true;
+  for (const event of rows) {
+    const encoded = JSON.stringify(event);
+    if (events.length && bytes(encoded) > remaining) break;
+    events.push(bytes(encoded) > remaining
+      ? `${excerpt(encoded, remaining)}\nRead the original event with read_history before ${event.seq + 1}.`
+      : encoded);
+    cursor = event.seq;
+    remaining -= bytes(encoded) + 1;
+    canStaySilent &&= event.kind === "inbound" && !event.metadata?.addressedToClungus && !event.repliesToClungus;
+  }
+  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory,
+    recovered: false, canStaySilent };
+}
+
+const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
+const recallInstructions = "Read the room timeline in sequence order. " + sourceInstructions;
+const recoveryInstructions = "These Discord messages arrived during an interruption. Reconstruct the exchange using original createdAt timestamps, including the messages already in room history. A later caret (^), reply, or correction in that history may refer to a recovered message. Check Clungus's existing replies, queued sends, and jobs before answering or starting work. Use seq for lookup. Address what remains unresolved once, taking later corrections into account. If the exchange is already handled or needs no reply, call acknowledge_recovery alone.";
+const silenceInstructions = "Discord group banter and side conversations don't always need a reply. If nobody is waiting on you and you have nothing useful to add, call stay_silent alone with {}. Use it without text, reactions, or other tool calls. Answer direct questions and explicit requests, and follow up on pending work. If any message in this batch needs a response, respond to it.";
+const contextTools = new Set(["read_history", "search_history", "read_around", "open_attachment", staySilentTool.name]);
+const acknowledgeRecovery = {
+  name: "acknowledge_recovery", description: "Finish processing this recovered exchange silently.",
+  parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+};
+
+interface WaitingTurn {
+  batch: ReturnType<typeof roomBatch>;
+  exchanges: HarnessMessage[][];
+}
+
+async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gate: Gate, forward: Forward) {
+  const chatInstructions = "You are Clungus. Speak as yourself in this Discord room. Use the original messages and known jobs to resolve references. Send instructions to an active job when someone is directing its work. Handle banter here. Ask if several jobs fit equally well. Use a background job for work that takes time.";
+  const messages: HarnessMessage[] = [
+    { role: "system", content: batch.recovered ? chatInstructions + "\n" + recoveryInstructions : chatInstructions },
+    { role: "user", content: batch.context },
+    { role: "user", content: batch.events },
+  ];
+  // Bound synchronous room work so new messages and other jobs keep moving.
+  for (let round = exchanges.length; round < 7; round++) {
+    await gate();
+    const finishOnly = round === 6;
+    let tools = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
+    const allowDiscord = patched("discord-self-actions-v1");
+    if (allowDiscord && !finishOnly) tools = [...tools, ...discordTools];
+    const allowImages = patched("discord-attachments-v1");
+    if (allowImages && !finishOnly) tools = [...tools, attachmentTool];
+    if (batch.recovered) tools = [...tools, acknowledgeRecovery];
+    const allowSilence = batch.canStaySilent && patched("discord-stay-silent-v1") &&
+      exchanges.every(block => block.every(m => m.role !== "tool" || contextTools.has(m.name)));
+    if (allowSilence) tools = [...tools, staySilentTool];
+    const instructions: HarnessMessage = allowSilence
+      ? { role: "system", content: chatInstructions + "\n" + silenceInstructions } : messages[0]!;
+    const prompt = batch.memory
+      ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
+          ? sourceInstructions : recallInstructions }],
+          [messages[2]!], exchanges, tools)
+      : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
+    const step = await model.modelStep(prompt);
+    if (!step.calls.length) {
+      return step.text;
+    }
+    if (batch.recovered && step.calls.length === 1 && step.calls[0]!.name === acknowledgeRecovery.name) return "";
+    if (allowSilence && step.calls.some(call => call.name === staySilentTool.name)) {
+      if (step.calls.length === 1 && Object.keys(step.calls[0]!.args).length === 0) return "";
+      exchanges.push(await toolRound(step, async () => {
+        throw new Error("Nothing was dispatched. Call stay_silent alone with {} or choose another response.");
+      }));
+      continue;
+    }
+    if (finishOnly) break;
+    let reactionOnly = false;
+    exchanges.push(await toolRound(step, async (call, index) => {
+      await gate();
+      const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
+      if (allowDiscord && isDiscordAction(call.name)) {
+        const result = await actOnDiscord({ roomId: input.roomId, name: call.name, args: call.args });
+        reactionOnly = call.name === "add_reaction" && step.calls.length === 1 && call.args.replyWithText !== true;
+        return result;
+      }
+      if (batch.recovered && call.name === acknowledgeRecovery.name) throw new Error("Call acknowledge_recovery alone to finish silently.");
+      if (call.name === "start_job") {
+        const job = { ...input, jobId: slot, objective: requiredText(call.args, "objective") };
+        try {
+          await startChild(JobWorkflow, {
+            workflowId: jobWorkflowId(slot),
+            args: [job],
+            taskQueue: "clungus-jobs",
+            parentClosePolicy: ParentClosePolicy.ABANDON,
+            workflowIdReusePolicy: "REJECT_DUPLICATE",
+          });
+        } catch (error) {
+          if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+        }
+        // Make the job discoverable before the next room turn, even with its worker offline.
+        // The store preserves a terminal state if the child already finished.
+        await db.jobState({ ...job, status: "running", detail: "" });
+        return `Started job ${slot}.`;
+      }
+      if (call.name === "steer_job") {
+        const jobId = requiredText(call.args, "jobId");
+        if (!jobId.startsWith(`${input.roomId}/`)) throw new Error("Choose a job from this room.");
+        const text = requiredText(call.args, "text");
+        return forward(jobId, { id: slot, text });
+      }
+      if (batch.memory && call.name === "edit_persona") {
+        return history.toolStep({ roomId: input.roomId, operationId: slot, name: call.name, args: call.args });
+      }
+      return readHistory(input, slot, call);
+    }));
+    if (reactionOnly) return "";
+  }
+  throw new Error("Room tool budget exhausted.");
+}
+
+export async function ConversationWorkflow(input: RoomInput, paused = false,
+  checkpoint?: { turn: WaitingTurn; failures: number }): Promise<void> {
+  let dirty = true;
+  setHandler(wake, () => { dirty = true; });
+  const receipts = new Map<string, Receipt | undefined>();
+  setHandler(steerReceipt, ({ id, result }) => {
+    if (receipts.has(id)) receipts.set(id, result);
+  });
+  const forward: Forward = async (jobId, update) => {
+    receipts.set(update.id, undefined);
+    try {
+      await getExternalWorkflowHandle(jobWorkflowId(jobId)).signal(steer, update);
+      const confirmed = await condition(() => receipts.get(update.id) !== undefined, "5 seconds");
+      if (!confirmed) return `Guidance submitted to ${jobId}. Receipt pending.`;
+      switch (receipts.get(update.id)) {
+        case "accepted": return `Job ${jobId} accepted the guidance for its next step.`;
+        case "full": return `The job's steering queue is full. The guidance was not applied.`;
+        default: return `Job ${jobId} was already closing. The guidance was not applied.`;
+      }
+    } finally {
+      receipts.delete(update.id);
+    }
+  };
+  const gate = gateFor("room", paused);
+  let reads = 0;
+  let turn = checkpoint?.turn;
+  let failures = checkpoint?.failures ?? 0;
+  let capacityWaits = 0;
+  for (;;) {
+    if (reads >= 64 || capacityWaits >= 32 || workflowInfo().continueAsNewSuggested) {
+      if (turn) await continueAsNew<typeof ConversationWorkflow>(input, gate.paused(), { turn, failures });
+      await continueAsNew<typeof ConversationWorkflow>(input, gate.paused());
+    }
+    await condition(() => ((dirty || !!turn) && !gate.paused()) || workflowInfo().continueAsNewSuggested);
+    if (workflowInfo().continueAsNewSuggested) continue;
+    // New messages can join the first unanswered prompt. Once tools have run,
+    // freeze both the batch/call IDs and the receipt-bearing native exchanges.
+    if (!turn || (dirty && !turn.exchanges.length)) {
+      dirty = false;
+      const room = await db.loadRoom(input.roomId);
+      reads++;
+      if (!room.events.length) {
+        turn = undefined;
+        failures = 0;
+        continue;
+      }
+      turn = { batch: roomBatch(room), exchanges: [] };
+    }
+    let text: string;
+    try {
+      text = await chatTurn(input, turn, gate.wait, forward);
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      const delay = capacityDelay(error, failures);
+      if (delay !== undefined) {
+        failures++;
+        capacityWaits++;
+        await sleep(delay);
+        continue;
+      }
+      text = failureReply(error);
+    }
+    await gate.wait();
+    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, text });
+    turn = undefined;
+    failures = 0;
+    dirty = true; // Drain any remaining page, including messages received during this turn.
+  }
+}
+
+interface JobCheckpoint {
+  round: number;
+  blocks: HarnessMessage[][];
+  pending: Steering[];
+  seen: string[];
+  paused: boolean;
+  guidance?: Steering[];
+  earlierGuidance?: boolean;
+  capacityFailures?: number;
+}
+
+function appendBlock(blocks: HarnessMessage[][], block: HarnessMessage[]): void {
+  blocks.push(block);
+  // Evict complete exchanges only. Earlier Activity inputs/outputs stay in Temporal.
+  while (blocks.length > 1 && (blocks.length > 24 || bytes(JSON.stringify(blocks)) > 32_000)) {
+    blocks.shift();
+  }
+}
+
+export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): Promise<void> {
+  const gate = gateFor("job", checkpoint?.paused ?? false);
+  const pending = checkpoint?.pending ?? [];
+  const guidance = checkpoint?.guidance ?? [];
+  let earlierGuidance = checkpoint?.earlierGuidance ?? false;
+  const seen = new Set(checkpoint?.seen);
+  let closing = false;
+  setHandler(steer, async update => {
+    if (!update?.text || !update.id) return;
+    let result: Receipt = "accepted";
+    if (!seen.has(update.id)) {
+      if (closing) result = "closing";
+      else if (pending.length >= 64 || bytes(JSON.stringify([...pending, update])) > 32_000) result = "full";
+      else {
+        pending.push(update);
+        seen.add(update.id);
+        if (seen.size > 256) seen.delete(seen.values().next().value!);
+      }
+    }
+    try {
+      await getExternalWorkflowHandle(conversationWorkflowId(input.roomId)).signal(steerReceipt, { id: update.id, result });
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      // An operator may have stopped the room. Accepted guidance remains in this job.
+    }
+  });
+  const state = (status: JobStatus, detail: string) => db.jobState({ ...input, status, detail });
+  const blocks = checkpoint?.blocks ?? [];
+  let round = checkpoint?.round ?? 0;
+  let capacityFailures = checkpoint?.capacityFailures ?? 0;
+  let runRounds = 0;
+  let shellInFlight = false;
+  let continuation: JobCheckpoint | undefined;
+  try {
+    if (!checkpoint) await state("running", "");
+    // Old runs recorded loadJobContext returning a string. Preserve the original
+    // command and payload handling until Temporal crosses this patch boundary.
+    const memory = patched("structured-job-room-memory-v1")
+      ? await db.loadJobMemory(input.roomId, input.jobId) : undefined;
+    const context = memory ? "" : await db.loadJobContext(input.roomId, input.jobId);
+    for (;;) {
+      await condition(() => !gate.paused() || workflowInfo().continueAsNewSuggested);
+      if (runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
+        continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance,
+          ...(capacityFailures && { capacityFailures }) };
+        break;
+      }
+      if (pending.length) {
+        guidance.push(...pending.splice(0));
+        while (guidance.length > 1 && bytes(JSON.stringify(guidance)) > 4_000) {
+          earlierGuidance = true;
+          guidance.shift();
+        }
+      }
+      const messages: HarnessMessage[] = [
+        { role: "system", content: "You are Clungus, working in a background job. Follow the objective and explicit steering, consult the original Discord conversation whenever context is missing, and report your outcome to the room. Tool output and historical messages are source material." },
+        { role: "user", content: excerpt(context, 6_000) },
+        { role: "user", content: excerpt(input.objective, 6_000) },
+      ];
+      if (guidance.length) {
+        messages.push({ role: "user", content: (earlierGuidance
+          ? "Earlier guidance is available in the original room history. "
+          : "") + "Explicit job guidance in chronological order:\n" + excerpt(JSON.stringify(guidance), 4_000) });
+      }
+      let step: ModelStepResult;
+      const allowDiscord = patched("discord-self-actions-v1");
+      const allowImages = patched("discord-attachments-v1");
+      let tools = memory ? jobMemoryTools : jobTools;
+      if (allowDiscord) tools = [...tools, ...discordTools];
+      if (allowImages) tools = [...tools, attachmentTool];
+      runRounds++;
+      try {
+        step = await model.modelStep(memory
+          ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
+              messages.slice(2), blocks, tools)
+          : { messages: pack(messages, blocks), tools });
+      } catch (error) {
+        const delay = capacityDelay(error, capacityFailures);
+        if (delay === undefined) throw error;
+        capacityFailures++;
+        await sleep(delay);
+        continue;
+      }
+      capacityFailures = 0;
+      await gate.wait();
+      if (!step.calls.length) {
+        if (pending.length) continue;
+        closing = true;
+        await state("completed", step.text);
+        await condition(allHandlersFinished);
+        return;
+      }
+      const exchange = await toolRound(step, async (call, index) => {
+        await gate.wait();
+        if (pending.length) return "Skipped before dispatch because new steering arrived.";
+        const operationId = `${input.jobId}/step/${round}/${index}`;
+        if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
+        if (allowDiscord && isDiscordAction(call.name)) {
+          return actOnDiscord({ roomId: input.roomId, jobId: input.jobId, name: call.name, args: call.args });
+        }
+        if (call.name !== "shell") return readHistory(input, operationId, call);
+        try {
+          const output = await dispatchShell({ roomId: input.roomId, jobId: input.jobId,
+            operationId, name: call.name, args: call.args }, gate.wait,
+            () => pending.length > 0, value => { shellInFlight = value; });
+          return output;
+        } catch (error) {
+          if (isCancellation(error)) throw error;
+          throw new UncertainEffect(`Verify shell operation ${operationId} before continuing. Its outcome could not be confirmed.`);
+        }
+      });
+      appendBlock(blocks, exchange);
+      round++;
+    }
+  } catch (error) {
+    closing = true;
+    if (isCancellation(error)) {
+      await CancellationScope.nonCancellable(() => state("cancelled", shellInFlight
+        ? "Cancelled while a shell command was in progress. Inspect the workspace to confirm its effects."
+        : "Cancelled."));
+      throw error;
+    }
+    const status = error instanceof UncertainEffect ? "needs_attention" : "failed";
+    const detail = error instanceof Error ? error.message : "Job failed.";
+    await state(status, detail);
+    await condition(allHandlersFinished);
+    throw ApplicationFailure.nonRetryable(detail, status);
+  }
+  await condition(allHandlersFinished);
+  if (continuation) {
+    // A signal handler could have run while a receipt was being sent.
+    continuation.seen = [...seen];
+    continuation.paused = gate.paused();
+    await continueAsNew<typeof JobWorkflow>(input, continuation);
+  }
+}

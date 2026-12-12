@@ -1,0 +1,16 @@
+{
+  "endpoints": {
+    "trashcan": {
+      "provider": "openai-compatible",
+      "baseUrl": "https://trashcan-ai.tailbf7da9.ts.net/v1",
+      "model": "qwen3.8-27b",
+      "slots": 2,
+      "contextWindow": 32768,
+      "maxTokens": 4096
+    }
+  },
+  "pools": {
+    "chat": ["trashcan"],
+    "job": ["trashcan"]
+  }
+}

@@ -1,16 +1,31 @@
 {
-  "name": "bigclungus-monorepo",
+  "name": "clungus",
   "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "engines": { "node": ">=22.19.0" },
+  "packageManager": "pnpm@11.25.0",
   "scripts": {
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix"
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc --noEmit",
+    "smoke": "node scripts/smoke.mjs",
+    "worker": "node --env-file-if-exists=.env dist/packages/runtime/src/worker.js",
+    "gateway": "node --env-file-if-exists=.env dist/packages/runtime/src/gateway.js",
+    "operator": "node --env-file-if-exists=.env dist/packages/operator/src/cli.js"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.9.1",
+    "@temporalio/activity": "1.28.0",
+    "@temporalio/client": "1.28.0",
+    "@temporalio/common": "1.28.0",
+    "@temporalio/worker": "1.28.0",
+    "@temporalio/workflow": "1.28.0",
+    "discord.js": "14.25.1",
+    "pg": "^8.16.3"
+  },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0-rc.18",
-    "@typescript-eslint/eslint-plugin": "^8.58.0",
-    "@typescript-eslint/parser": "^8.58.0",
-    "eslint": "^10.1.0",
-    "eslint-plugin-import": "^2.32.0"
+    "@types/node": "^24.10.0",
+    "@types/pg": "^8.15.5",
+    "typescript": "~5.9.3"
   }
 }

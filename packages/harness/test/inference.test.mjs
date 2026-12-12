@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { createInferenceScheduler, MaintenanceDeferred } from "../../../dist/packages/harness/src/inference.js";
+import { InferenceCapacityError, InferenceQuotaError } from "../../../dist/packages/harness/src/provider-limits.js";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
+import { inferOnBackend, ModelOutputError } from "../../../dist/packages/harness/src/index.js";
+
+function configure(t) {
+  const directory = mkdtempSync(join(tmpdir(), "clungus-inference-"));
+  const path = join(directory, "pool.json");
+  const old = process.env.CLUNGUS_INFERENCE_CONFIG;
+  process.env.CLUNGUS_INFERENCE_CONFIG = path;
+  t.after(() => {
+    if (old === undefined) delete process.env.CLUNGUS_INFERENCE_CONFIG;
+    else process.env.CLUNGUS_INFERENCE_CONFIG = old;
+    unlinkSync(path);
+    rmdirSync(directory);
+  });
+  return (endpoints, chat, job = chat, vision) => {
+    writeFileSync(path + ".next", JSON.stringify({ endpoints, pools: { chat, job, vision } }));
+    renameSync(path + ".next", path);
+  };
+}
+
+const fixtures = {
+  a: { provider: "openai-compatible", baseUrl: "http://a.invalid/v1", model: "a", slots: 2 },
+  b: { provider: "openai-compatible", baseUrl: "http://b.invalid/v1", model: "b", slots: 2 },
+  oai: { provider: "openai", model: "gpt-5-mini", slots: 3, apiKeyEnv: "CLUNGUS_TEST_INFERENCE_KEY" },
+  router: { provider: "openrouter", model: "openai/gpt-5-mini", slots: 1, apiKeyEnv: "CLUNGUS_TEST_INFERENCE_KEY" },
+};
+
+test("chat reclaims an occupied single slot from compaction", async t => {
+  const configurePools = configure(t);
+  configurePools({ a: { ...fixtures.a, slots: 1 } }, ["a"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const started = Promise.withResolvers();
+  const maintenance = run("maintenance", signal, (_backend, executionSignal) => {
+    started.resolve();
+    return new Promise((_, reject) => executionSignal.addEventListener("abort", () => reject(executionSignal.reason), { once: true }));
+  });
+  await started.promise;
+  const chat = run("chat", signal, async () => "reply");
+  await assert.rejects(maintenance, MaintenanceDeferred);
+  assert.equal(await chat, "reply");
+  assert.equal(await run("maintenance", signal, async () => "resumed"), "resumed");
+});
+
+test("shared capacity, reservation, cancellation and replacement while queued", async t => {
+  const write = configure(t);
+  write(fixtures, ["a", "b"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const gate = Promise.withResolvers();
+  const started = [];
+  const pause = backend => { started.push(backend.id); return gate.promise; };
+  const held = [run("job", signal, pause), run("job", signal, pause), run("job", signal, pause)];
+  const queued = run("job", signal, backend => backend.model.id);
+  held.push(run("chat", signal, pause));
+  await tick();
+  assert.deepEqual(started.sort(), ["a", "a", "b", "b"]);
+  const cancelling = new AbortController();
+  const cancelled = run("chat", cancelling.signal, () => assert.fail("cancelled work ran"));
+  cancelling.abort(new Error("cancelled"));
+  await assert.rejects(cancelled, /cancelled/);
+
+  // Renaming or reducing an in-use host cannot manufacture capacity.
+  write({ alias: { ...fixtures.a, model: "new-alias", slots: 1 } }, ["alias"]);
+  let aliasEntered = false;
+  const waiting = run("chat", signal, backend => { aliasEntered = true; return backend.id; });
+  await tick();
+  assert.equal(aliasEntered, false);
+  // A new host can take queued turns before the previous calls release their slots.
+  write(fixtures, ["oai"], ["router"]);
+  assert.equal(await queued, "openai/gpt-5-mini");
+  assert.equal(await waiting, "oai");
+  gate.resolve();
+  await Promise.all(held);
+  write(fixtures, [], ["a"]);
+  await assert.rejects(run("chat", signal, () => assert.fail("unexpected inference")), /empty/);
+  writeFileSync(process.env.CLUNGUS_INFERENCE_CONFIG, "{");
+  await assert.rejects(run("job", signal, () => assert.fail("stale pool used")), /valid JSON/);
+});
+
+const tools = [{ name: "read_label", description: "Read a label", parameters: { type: "object", properties: {} } }];
+
+test("HTTP 429 schedules retry regardless of body; other statuses cannot manufacture capacity", async t => {
+  configure(t)(fixtures, ["a"]);
+  const run = createInferenceScheduler();
+  const endpoint = await run("chat", AbortSignal.timeout(1000), async selected => selected);
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  const infer = () => inferOnBackend(endpoint, { messages: [{role:"user",content:"fixture"}], tools: [] }, AbortSignal.timeout(3000));
+  for (const [body, reason] of [
+    ["", "rate_limit"],
+    [JSON.stringify({error:{message:"too many requests"}}), "rate_limit"],
+    [JSON.stringify({error:{code:"insufficient_quota",message:"No balance"}}), "quota"],
+    [JSON.stringify({error:{message:"all available pool members are at capacity; retry shortly"}}), "capacity"],
+  ]) {
+    response = new Response(body, { status: 429, headers: {"Content-Type":"application/json","Retry-After":"86400"} });
+    await assert.rejects(infer(), error => error instanceof InferenceCapacityError && error.reason === reason && error.retryAfterMs === 86400000);
+  }
+  response = Response.json({error:{message:"insufficient balance"}}, {status:402});
+  await assert.rejects(infer(), InferenceQuotaError);
+  response = Response.json({error:{message:"429 all available pool members are at capacity; retry shortly"}}, {status:400});
+  await assert.rejects(infer(), error => !(error instanceof InferenceCapacityError));
+});
+
+test("a quota 429 preserves a day-long cooldown and leaves running maintenance alone", async t => {
+  configure(t)(fixtures, ["a"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(3000);
+  const finish = Promise.withResolvers();
+  let interrupted = false;
+  const background = run("maintenance", signal, async (_endpoint, admitted) => {
+    admitted.addEventListener("abort", () => { interrupted = true; }, {once:true});
+    return finish.promise;
+  });
+  const daily = 24 * 60 * 60 * 1000;
+  await assert.rejects(run("chat", signal, async () => { throw new InferenceCapacityError(daily, "quota"); }), InferenceCapacityError);
+  await assert.rejects(run("chat", signal, () => assert.fail("tried before daily reset")), error =>
+    error instanceof InferenceCapacityError && error.reason === "quota" &&
+    error.retryAfterMs <= daily && error.retryAfterMs >= daily - 1000);
+  assert.equal(interrupted, false);
+  finish.resolve("done");
+  assert.equal(await background, "done");
+});
+
+test("a real 429 releases the slot, reclaims maintenance, honors Retry-After and returns one validated tool call", async t => {
+  const writes = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    writes.push({ at: Date.now(), body: JSON.parse(body) });
+    if (writes.length === 1) {
+      res.writeHead(429, { "X-RelayPool-Reason": "capacity", "Retry-After":"1", "Content-Type":"application/json" });
+      res.end(JSON.stringify({error:{message:"all available pool members are at capacity; retry shortly"}}));
+      return;
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    const event = {choices:[{index:0,delta:{tool_calls:[{index:0,id:"only-call",type:"function",
+      function:{name:"read_label",arguments:"{}"}}]},finish_reason:"tool_calls"}]};
+    res.end("data: " + JSON.stringify(event) + "\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  configure(t)({relay:{...fixtures.a, baseUrl:`http://127.0.0.1:${server.address().port}/v1`, slots:2}}, ["relay"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(6000);
+  const started = Promise.withResolvers();
+  const background = run("maintenance", signal, async (_endpoint, admitted) => {
+    started.resolve();
+    await new Promise((_,reject) => admitted.addEventListener("abort", () => reject(admitted.reason), {once:true}));
+  });
+  const yielded = assert.rejects(background, /Foreground inference needs capacity/);
+  await started.promise;
+  const input = {messages:[{role:"user",content:"Read a label"}], tools};
+  const submit = () => run("chat", signal, (endpoint, admitted) => inferOnBackend(endpoint, input, admitted));
+  let retryAfterMs;
+  await assert.rejects(submit(), error => {
+    retryAfterMs = error.retryAfterMs;
+    return error instanceof InferenceCapacityError && error.reason === "capacity" && retryAfterMs === 1000;
+  });
+  await yielded;
+  await assert.rejects(run("maintenance", signal, () => assert.fail("maintenance reclaimed slot")), /regain capacity/);
+  // Another foreground caller can return to Temporal immediately while the host cools.
+  await assert.rejects(submit(), InferenceCapacityError);
+  assert.equal(writes.length, 1);
+  await sleep(retryAfterMs);
+  const turn = await submit();
+  assert.deepEqual(turn.calls, [{id:"only-call",name:"read_label",args:{}}]);
+  assert.equal(writes.length, 2);
+  assert.ok(writes[1].at - writes[0].at >= 1000);
+  assert.deepEqual(writes[1].body, writes[0].body);
+  assert.equal(await run("maintenance", signal, async () => "available"), "available");
+});
+function sse(events) {
+  return new Response(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""),
+    { headers: { "content-type": "text/event-stream" } });
+}
+function completion(delta, finish) {
+  return sse([{ choices: [{ index: 0, delta, finish_reason: finish }] }]);
+}
+
+test("image tool results go to the explicit vision pool without blocking normal chat", async t => {
+  configure(t)({ ...fixtures, b: { ...fixtures.b, images: true, slots: 1 } }, ["a"], ["a"], ["b"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const loaded = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(String(url), "http://b.invalid/v1/chat/completions");
+    const { messages } = JSON.parse(options.body);
+    assert.ok(messages.some(m => m.role === "tool" && m.tool_call_id === "picked"));
+    assert.ok(messages.some(m => m.role === "user" && Array.isArray(m.content) &&
+      m.content.some(part => part.type === "image_url" && part.image_url.url === "data:image/png;base64,cGl4ZWxz")));
+    return completion({ content: "yellow" }, "stop");
+  });
+  const image = { roomId: "discord:123", seq: 1, attachmentId: "456" };
+  const first = run("chat", signal, async () => { loaded.resolve(); return finish.promise; }, true);
+  await loaded.promise;
+  const vision = run("job", signal, (endpoint, admitted) => inferOnBackend(endpoint, {
+    tools,
+    messages: [{ role: "user", content: "Inspect an attachment" },
+      { role: "model", assistant: { role: "assistant", api: endpoint.model.api, model: endpoint.model.id,
+        provider: endpoint.model.provider, content: [{ type: "toolCall", id: "picked", name: "read_label", arguments: {} }] } },
+      { role: "tool", id: "picked", name: "read_label", content: "image opened", image }],
+  }, admitted, async ref => {
+    assert.deepEqual(ref, image);
+    return { type: "image", mimeType: "image/png", data: "cGl4ZWxz" };
+  }), true);
+  assert.equal(await run("chat", signal, async endpoint => endpoint.id), "a");
+  finish.resolve("done");
+  await first;
+  const inspected = await vision;
+  assert.equal(inspected.route.endpoint, "b");
+  assert.equal(inspected.text, "yellow");
+});
+
+test("an in-flight Responses tool turn can continue on OpenRouter and a private endpoint", async t => {
+  const write = configure(t);
+  write(fixtures, ["oai"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(10000);
+  const oldKey = process.env.CLUNGUS_TEST_INFERENCE_KEY;
+  process.env.CLUNGUS_TEST_INFERENCE_KEY = "synthetic-test-key";
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.CLUNGUS_TEST_INFERENCE_KEY;
+    else process.env.CLUNGUS_TEST_INFERENCE_KEY = oldKey;
+  });
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const requests = [];
+  // Intercept the SDK transport. The test makes zero network requests.
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const path = String(url);
+    const body = JSON.parse(options.body);
+    assert.equal(options.redirect, "error");
+    const credential = new Headers(options.headers).get("authorization");
+    assert.equal(credential, path.startsWith("http://a.invalid/") ? "Bearer local" : "Bearer synthetic-test-key");
+    requests.push({ path, body });
+    if (path === "https://api.openai.com/v1/responses") {
+      started.resolve();
+      await finish.promise;
+      const item = { type: "function_call", call_id: "request_1", id: "fc_item_1", name: "read_label", arguments: "{}" };
+      return sse([
+        { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { status: "completed", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+      ]);
+    }
+    if (path === "https://openrouter.ai/api/v1/chat/completions") return completion({ content: "label received" }, "stop");
+    assert.equal(path, "http://a.invalid/v1/chat/completions");
+    return completion({ tool_calls: [{ index: 0, id: "bad", type: "function",
+      function: { name: "unknown", arguments: "{}" } }] }, "tool_calls");
+  });
+  const messages = [{ role: "user", content: "Read the label" }];
+  const turn = () => run("chat", signal, backend => inferOnBackend(backend, { messages, tools }, signal));
+  const first = turn();
+  await started.promise;
+  write(fixtures, ["router"]);
+  finish.resolve();
+  const answer = await first;
+  assert.deepEqual(answer.route, { endpoint: "oai", provider: "openai", model: "gpt-5-mini", api: "openai-responses" });
+  const [call] = answer.calls;
+  messages.push({ role: "model", assistant: answer.assistant }, { role: "tool", id: call.id, name: call.name, content: "maple" });
+  const next = await turn();
+  assert.equal(next.route.endpoint, "router");
+  assert.equal(next.text, "label received");
+  const replay = requests[1].body.messages;
+  const replayedCall = replay.find(message => message.tool_calls)?.tool_calls[0];
+  const result = replay.find(message => message.role === "tool");
+  assert.equal(replayedCall.function.name, "read_label");
+  assert.equal(replayedCall.id, result.tool_call_id);
+  assert.equal(result.content, "maple");
+  write(fixtures, ["a"]);
+  await assert.rejects(turn(), ModelOutputError);
+  delete process.env.CLUNGUS_TEST_INFERENCE_KEY;
+  write(fixtures, ["oai"]);
+  await assert.rejects(turn(), /Missing CLUNGUS_TEST_INFERENCE_KEY/);
+  assert.equal(requests.length, 3);
+});

@@ -1,0 +1,21 @@
+export interface RoomInput {
+  roomId: string;
+}
+
+export interface JobInput extends RoomInput {
+  jobId: string;
+  objective: string;
+}
+
+export interface Steering {
+  id: string;
+  text: string;
+}
+
+export function conversationWorkflowId(roomId: string): string {
+  return `room:${roomId}`;
+}
+
+export function jobWorkflowId(jobId: string): string {
+  return `job:${jobId}`;
+}

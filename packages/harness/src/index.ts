@@ -1,0 +1,173 @@
+import {
+  contentText,
+  isContextOverflow,
+  normalizeContext,
+  validateToolCall,
+  type AssistantMessage,
+  type Api,
+  type ImageContent,
+  type Message,
+  type Model,
+  type ProviderResponse,
+  type StreamOptions,
+  type Tool,
+} from "@earendil-works/pi-ai";
+import type { DiscordImageRef } from "../../core/src/types.js";
+import { InferenceConfigError, type Backend } from "./backends.js";
+import { createInferenceScheduler } from "./inference.js";
+import { estimateTokens, fitRoomPrompt } from "../../workflows/src/room-memory.js";
+import { renderedTokenCount } from "./prompt-tokens.js";
+import { providerLimit } from "./provider-limits.js";
+
+export type HarnessMessage =
+  | { role: "system" | "user" | "assistant"; content: string }
+  | { role: "model"; assistant: AssistantMessage }
+  | { role: "tool"; id: string; name: string; content: string; isError?: boolean; image?: DiscordImageRef };
+
+export interface ModelStepInput {
+  messages: HarnessMessage[];
+  tools: Tool<Record<string, unknown>>[];
+  roomLayout?: { stateIndex: number; pinnedEnd: number };
+}
+
+export interface ModelStepResult {
+  text: string;
+  calls: { id: string; name: string; args: Record<string, unknown> }[];
+  assistant: AssistantMessage;
+  route: { endpoint: string; provider: Backend["provider"]; model: string; api: string };
+}
+
+export class ModelOutputError extends Error {}
+
+async function toPiMessage(message: HarnessMessage, model: Model<Api>,
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<Message> {
+  switch (message.role) {
+    case "model":
+      return message.assistant;
+    case "tool":
+      if (message.image && (!model.input.includes("image") || !loadImage))
+        throw new ModelOutputError("No compatible endpoint or image loader for this attachment.");
+      return {
+        role: "toolResult",
+        toolCallId: message.id,
+        toolName: message.name,
+        content: [{ type: "text", text: message.content },
+          ...(message.image && loadImage ? [await loadImage(message.image)] : [])],
+        isError: message.isError ?? false,
+        timestamp: 0,
+      };
+    case "assistant":
+      // Archived Discord replies have text but no provider metadata or token counts.
+      return {
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        content: [{ type: "text", text: message.content }],
+        usage: {
+          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 0,
+      };
+    default:
+      return { role: message.role, content: message.content, timestamp: 0 };
+  }
+}
+
+const directScheduler = createInferenceScheduler();
+
+export function modelStep(input: ModelStepInput, signal = new AbortController().signal): Promise<ModelStepResult> {
+  return directScheduler("chat", signal, backend => inferOnBackend(backend, input, signal));
+}
+
+export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal,
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<ModelStepResult> {
+  signal.throwIfAborted();
+  const model = backend.model;
+  const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
+  if (!apiKey) throw new InferenceConfigError(`Missing ${backend.apiKeyEnv} for endpoint ${backend.id}`);
+  const tools = input.tools.map((tool) => ({
+    ...tool,
+    parameters: { type: "object", properties: {}, additionalProperties: false, ...tool.parameters },
+  }));
+  if (new Set(tools.map((tool) => tool.name)).size !== tools.length) {
+    throw new ModelOutputError("Each tool needs a unique name");
+  }
+  const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
+  const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
+  let window = Math.min(32_768, model.contextWindow);
+  let assistant: AssistantMessage;
+  for (let attempt = 0; ; attempt++) {
+    let packed: ModelStepInput;
+    try {
+      packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens });
+    } catch (error) {
+      throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
+    }
+    const hasImages = packed.messages.some(message => message.role === "tool" && message.image);
+    const context = normalizeContext({ messages: await Promise.all(packed.messages.map(message => toPiMessage(message, model, loadImage))), tools });
+    let excess = 0;
+    let response: ProviderResponse | undefined;
+    const options: StreamOptions = {
+      apiKey, maxRetries: 0, transport: "sse", signal, maxTokens,
+      fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
+      onResponse: metadata => { response = metadata; },
+      ...(input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp" && {
+        onPayload: async (payload: unknown) => {
+          const count = await renderedTokenCount(backend, payload, apiKey, signal);
+          if (count !== undefined && count + maxTokens + 32 > model.contextWindow) {
+            excess = count + maxTokens + 32 - model.contextWindow;
+            throw new Error("Rendered room prompt exceeds this backend's context window");
+          }
+        },
+      }),
+    };
+    // Room packing has already reserved the exact output allowance. Pi's
+    // streamSimple adds another 4096-token input margin and can reduce a
+    // correctly packed 8k turn to a single output token.
+    const stream = input.roomLayout
+      ? backend.client.stream(model, context, options)
+      : backend.client.streamSimple(model, context, options);
+    assistant = await stream.result();
+    signal.throwIfAborted();
+    if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
+      const limit = providerLimit(response, assistant.errorMessage ?? "");
+      if (limit) throw limit;
+    }
+    const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&
+      !assistant.content.some(block => block.type === "toolCall") && isContextOverflow(assistant, model.contextWindow));
+    if (!input.roomLayout || !rejectedForSize) break;
+    if (attempt > 0) throw new ModelOutputError("Room prompt still exceeds the selected model's context window after repacking");
+    // Preserve pinned state and reconstruct a smaller evidence window on the
+    // same endpoint. A returned tool call or successful turn is never repeated.
+    const estimatedInput = packed.messages.reduce((total, m) =>
+      total + 8 + estimateTokens("content" in m ? m.content : JSON.stringify(m.assistant)), 400 + estimateTokens(JSON.stringify(tools)));
+    window = Math.min(window - excess - 128, maxTokens + Math.floor(estimatedInput * 0.6));
+  }
+  signal.throwIfAborted();
+  if (assistant.stopReason === "length") throw new ModelOutputError("Model output was truncated");
+  if (assistant.stopReason !== "stop" && assistant.stopReason !== "toolUse") {
+    throw new Error(assistant.errorMessage || `Model step ended with ${assistant.stopReason}`);
+  }
+
+  const calls = assistant.content.filter((block) => block.type === "toolCall").map((call) => {
+    try {
+      return { id: call.id, name: call.name, args: validateToolCall(tools, call) as Record<string, unknown> };
+    } catch {
+      throw new ModelOutputError(`Invalid call to tool ${call.name}`);
+    }
+  });
+  const ids = new Set(calls.map((call) => call.id));
+  if (ids.has("") || ids.size !== calls.length) {
+    throw new ModelOutputError("Each tool call needs a unique ID within its turn");
+  }
+  const text = contentText(assistant.content);
+  if (calls.length === 0 && (assistant.stopReason === "toolUse" || !text.trim())) {
+    throw new ModelOutputError("Model step ended without a reply or a tool call");
+  }
+  return { text, calls, assistant, route: {
+    endpoint: backend.id, provider: backend.provider, model: model.id, api: model.api,
+  } };
+}
