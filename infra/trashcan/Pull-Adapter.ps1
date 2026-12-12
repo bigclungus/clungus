@@ -23,11 +23,23 @@ try {
     if ($manifest.version -cnotmatch '^v[1-9][0-9]{0,8}$' -or
         $manifest.file -cne "clungus-a3b-$($manifest.version).gguf" -or
         $manifest.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid adapter manifest' }
+    $editedBase = 'OpenUncensored/Qwen4-35B-A3B-Uncensored'
+    $base = 'Qwen/Qwen4-35B-A3B'
+    if ($manifest.PSObject.Properties['base']) {
+        if ($manifest.base -isnot [string] -or $manifest.base -cnotin @($base,$editedBase)) {
+            throw 'Unsupported adapter base'
+        }
+        $base = $manifest.base
+    }
+    if ($manifest.version -ceq 'v5' -and $base -cne $editedBase) { throw 'v5 requires the explicit OpenUncensored base' }
+    if ($manifest.version -cmatch '^v[1-4]$' -and $base -ceq $editedBase) { throw 'Versions v1 through v4 use stock Qwen4' }
     $receipt = Join-Path $stateDir 'published.json'
     if (Test-Path -LiteralPath $receipt) {
         $last = Get-Content $receipt -Raw | ConvertFrom-Json
         if ($last.model -ceq "clungus-a3b-$($manifest.version)") {
             if ($last.sha256 -cne $manifest.sha256) { throw 'Published adapter version was reused with a new digest' }
+            $lastBase = if ($last.PSObject.Properties['base']) { $last.base } else { 'Qwen/Qwen4-35B-A3B' }
+            if ($lastBase -cne $base) { throw 'Published adapter version was reused with a different base' }
             return
         }
     }
@@ -37,10 +49,10 @@ try {
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $download).Hash.ToLowerInvariant() -cne $manifest.sha256) {
         throw 'Downloaded adapter differs from the manifest'
     }
-    $result = & wsl.exe -d Ubuntu --cd $stateDir -u root -e /usr/bin/python3 /usr/local/libexec/clungus-publish-adapter.py $manifest.version $manifest.sha256 candidate.gguf
+    $result = & wsl.exe -d Ubuntu --cd $stateDir -u root -e /usr/bin/python3 /usr/local/libexec/clungus-publish-adapter.py $manifest.version $manifest.sha256 candidate.gguf --base $base
     if ($LASTEXITCODE) { throw 'Publication failed; the next scheduled run will retry' }
     $verified = $result | Out-String | ConvertFrom-Json
-    if ($verified.sha256 -cne $manifest.sha256 -or $verified.model -cne "clungus-a3b-$($manifest.version)") {
+    if ($verified.sha256 -cne $manifest.sha256 -or $verified.model -cne "clungus-a3b-$($manifest.version)" -or $verified.base -cne $base) {
         throw 'Unexpected publisher receipt'
     }
     $tempReceipt = "$receipt.new"
