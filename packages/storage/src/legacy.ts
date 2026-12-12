@@ -16,7 +16,13 @@ CREATE TABLE IF NOT EXISTS clungus_legacy_messages (
   provenance text NOT NULL
 );
 CREATE INDEX IF NOT EXISTS clungus_legacy_room_time ON clungus_legacy_messages(channel_id, created_at, seq);
+CREATE INDEX IF NOT EXISTS clungus_legacy_bucket_time ON clungus_legacy_messages
+  ((coalesce(nullif(channel_id,''),'unattributed')), created_at, seq);
 CREATE INDEX IF NOT EXISTS clungus_legacy_terms ON clungus_legacy_messages USING gin(to_tsvector('simple', content));
+CREATE OR REPLACE VIEW clungus_legacy_attributed AS
+  SELECT m.*, CASE WHEN author_name='The Second Clungus' THEN 'Clungus' ELSE author_name END AS sender_name,
+    author_name IN ('Clungus','The Second Clungus') AS historical_self
+  FROM clungus_legacy_messages m;
 CREATE TABLE IF NOT EXISTS clungus_legacy_grants (
   room_id text NOT NULL CHECK (room_id ~ '^discord:[0-9]{15,22}$'),
   channel_id text NOT NULL CHECK (channel_id ~ '^[0-9]{15,22}$' OR channel_id='unattributed'),
@@ -35,12 +41,12 @@ export async function authorizedLegacyRoomIds(db: PoolClient, roomId: string, gr
   return result.rows.map(row => row.id);
 }
 function fields(whole: boolean) {
-  return `'archive:'||${bucket} AS "roomId",m.seq,m.author_name AS "authorName",
+  return `'archive:'||${bucket} AS "roomId",m.seq,m.sender_name AS "authorName",
     ${whole ? "m.content" : "left(m.content,1200)"} AS content,
     ${whole ? "false" : "length(m.content)>1200"} AS truncated,m.source_ts AS "createdAt",
     'archive' AS kind,coalesce(m.message_id,'sqlite:'||m.seq::text) AS "sourceId",
     jsonb_build_object('source',m.provenance,'originalMessageId',m.message_id,
-      'archiveRow',m.seq,'channelId',m.channel_id,'historicalSelf',m.author_name='The Second Clungus') AS metadata`;
+      'archiveRow',m.seq,'channelId',m.channel_id,'originalAuthorName',m.author_name,'historicalSelf',m.historical_self) AS metadata`;
 }
 
 export async function selectLegacyEvidence(db: PoolClient, roomId: string, query: string, limit = 6, grantRoomIds: readonly string[]=[]): Promise<MemorySource[]> {
@@ -49,7 +55,7 @@ export async function selectLegacyEvidence(db: PoolClient, roomId: string, query
   if (!words.length) return [];
   const result = await db.query<MemorySource>(`
     WITH q AS (SELECT websearch_to_tsquery('simple',$2) AS terms)
-    SELECT ${fields(false)} FROM clungus_legacy_messages m CROSS JOIN q
+    SELECT ${fields(false)} FROM clungus_legacy_attributed m CROSS JOIN q
     WHERE ${grant} AND to_tsvector('simple',m.content) @@ q.terms
     ORDER BY ts_rank_cd(to_tsvector('simple',m.content),q.terms) DESC,m.created_at DESC,m.seq DESC
     LIMIT $3`, [[roomId,...grantRoomIds],words.join(" OR "),Math.max(1,Math.min(24,limit))]);
@@ -69,7 +75,7 @@ export async function readLegacyAround(db: PoolClient, roomId: string, archiveId
       (SELECT n.seq FROM clungus_legacy_messages n,focus f WHERE coalesce(nullif(n.channel_id,''),'unattributed')=$2 AND
         (n.created_at,n.seq)>=(f.created_at,f.seq) ORDER BY n.created_at,n.seq LIMIT $5)
     )
-    SELECT ${fields(true)} FROM clungus_legacy_messages m JOIN neighbours USING (seq)
+    SELECT ${fields(true)} FROM clungus_legacy_attributed m JOIN neighbours USING (seq)
     ORDER BY m.created_at,m.seq`, [[roomId,...grantRoomIds],channel,seq,before,before+1]);
   return result.rows;
 }
@@ -77,7 +83,7 @@ export async function readLegacyAround(db: PoolClient, roomId: string, archiveId
 export async function readLegacyPage(db: PoolClient, roomId: string, archiveId: string, before?: number, grantRoomIds: readonly string[]=[]): Promise<MemorySource[]> {
   const bucketId = /^archive:(\d{15,22}|unattributed)$/.exec(archiveId)?.[1];
   if (!bucketId || (before !== undefined && !Number.isSafeInteger(before))) return [];
-  const rows = await db.query<MemorySource>(`SELECT ${fields(true)} FROM clungus_legacy_messages m
+  const rows = await db.query<MemorySource>(`SELECT ${fields(true)} FROM clungus_legacy_attributed m
     WHERE ${grant} AND ${bucket}=$2 AND ($3::bigint IS NULL OR m.seq<$3)
     ORDER BY m.seq DESC LIMIT 21`,[[roomId,...grantRoomIds],bucketId,before ?? null]);
   return rows.rows;
