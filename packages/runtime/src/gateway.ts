@@ -1,5 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, Connection } from '@temporalio/client'
+import { Context } from '@temporalio/activity'
+import { NativeConnection, Worker } from '@temporalio/worker'
+import type { DiscordActionActivities } from '../../discord/src/actions.js'
 import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
@@ -11,6 +14,7 @@ async function main() {
   if (!token || !channelIds.length) throw new Error('Set DISCORD_TOKEN and CLUNGUS_DISCORD_CHANNEL_IDS.')
   const services = await openServices()
   let connection: Connection | undefined
+  let actionConnection: NativeConnection | undefined
   let discord: Awaited<ReturnType<typeof startDiscord>> | undefined
   let stopping = false
   const stop = () => { stopping = true }
@@ -21,7 +25,23 @@ async function main() {
     const client = new Client({ connection, namespace })
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       onMessage: message => services.store.ingest(message) })
-    const { send, showTyping, updatePresence } = discord
+    const { send, showTyping, updatePresence, performAction } = discord
+    const actions: DiscordActionActivities = {
+      async performDiscordAction(action) {
+        const room = await services.control.query('SELECT route FROM clungus_rooms WHERE room_id=$1', [action.roomId])
+        if (!room.rows.length) throw new Error('Unknown Discord room.')
+        const resolveMessage = async (seq: number) => {
+          const result = await services.control.query(`SELECT CASE WHEN kind='inbound' THEN source_id ELSE metadata->>'messageId' END AS id
+            FROM clungus_events WHERE room_id=$1 AND seq=$2 AND kind IN ('inbound','delivered')`, [action.roomId, seq])
+          return result.rows[0]?.id
+        }
+        return performAction(room.rows[0].route, action, resolveMessage,
+          () => assertAllowed(services.control, action.roomId, action.jobId),
+          AbortSignal.any([Context.current().cancellationSignal, AbortSignal.timeout(40_000)]))
+      },
+    }
+    actionConnection = await NativeConnection.connect({ address })
+    const actionWorker = await Worker.create({ connection: actionConnection, namespace, taskQueue: 'clungus-discord', activities: actions })
     const check = (roomId: string) => assertAllowed(services.control, roomId)
     async function drain(kind: 'wake' | 'send') {
       while (!stopping) {
@@ -84,8 +104,9 @@ async function main() {
       }
     }
     console.log('Discord gateway ready')
-    await Promise.all([drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity()])
+    await Promise.all([actionWorker.run().finally(stop), drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity()])
   } finally {
+    await actionConnection?.close()
     try { await discord?.close() } finally {
       try { await connection?.close() } finally { await services.close() }
     }

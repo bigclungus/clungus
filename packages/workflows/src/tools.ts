@@ -39,3 +39,8 @@ export const roomMemoryTools = [
   tool("edit_persona", "Replace Clungus's shared voice notes. Use the displayed revision and keep the document within 1200 UTF-8 bytes. An empty text clears it.", { expectedRevision: text, text }, ["expectedRevision", "text"]),
 ];
 export const jobMemoryTools = [...recall, ...jobTools.slice(history.length)];
+
+export const discordTools = [
+  tool("set_nickname", "Change your own nickname in this Discord server. Up to 32 characters. Use an empty string to clear it.", { nickname: text }, ["nickname"]),
+  tool("add_reaction", "React to a message in this channel or thread with one Unicode or custom emoji. Supply its local seq or its Discord messageId as a string. In chat a successful reaction alone finishes your reply. Set replyWithText to true to also speak.", { emoji: text, seq: { type: "integer" }, messageId: text, replyWithText: { type: "boolean" } }, ["emoji"]),
+];

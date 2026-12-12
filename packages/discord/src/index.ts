@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discoverHistoryRooms } from './discover.js';
+import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
@@ -208,6 +209,16 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
   }
 
   return {
+    async performAction(route: Route, action: DiscordAction, resolveMessage: (seq: number) => Promise<string | undefined>,
+      check: () => Promise<void>, signal: AbortSignal): Promise<string> {
+      if (action.roomId !== 'discord:' + route.channelId || !isAllowed(route, allowed)) throw new Error('Room is not enabled.');
+      const channel = await client.channels.fetch(route.channelId, { force: true });
+      if (!channel || ('guildId' in channel ? channel.guildId : null) !== route.guildId ||
+          (channel.isThread() ? channel.parentId : null) !== route.parentId) {
+        throw new Error('Discord room no longer matches the recorded route.');
+      }
+      return applyDiscordAction(client.rest, route, action, resolveMessage, check, signal);
+    },
     updatePresence(activity: PresenceActivity): void {
       if (!client.isReady()) return;
       const label = activityLabel(activity);

@@ -18,10 +18,11 @@ import {
 } from "@temporalio/workflow";
 import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
 import type { Activities, JobStatus } from "./activities.js";
+import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { chatTools, jobTools, roomMemoryTools, jobMemoryTools } from "./tools.js";
+import { chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -53,6 +54,25 @@ const effects = proxyActivities<Pick<Activities, "toolStep">>({
 type Call = ModelStepResult["calls"][number];
 type BoundCall = (call: Call, index: number) => Promise<string>;
 type Gate = () => Promise<void>;
+
+const discord = proxyActivities<DiscordActionActivities>({
+  taskQueue: "clungus-discord", startToCloseTimeout: "50 seconds", scheduleToCloseTimeout: "65 seconds",
+  retry: { maximumAttempts: 1 },
+});
+
+function isDiscordAction(name: string): name is DiscordAction["name"] {
+  return name === "set_nickname" || name === "add_reaction";
+}
+
+async function actOnDiscord(action: DiscordAction) {
+  try {
+    return await discord.performDiscordAction(action);
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    const reason = modelFailure(error)?.message;
+    throw new Error(reason || "Could not confirm the Discord action.");
+  }
+}
 
 class UncertainEffect extends Error {}
 
@@ -246,6 +266,8 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     await gate();
     const finishOnly = round === 6;
     let tools = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
+    const allowDiscord = patched("discord-self-actions-v1");
+    if (allowDiscord && !finishOnly) tools = [...tools, ...discordTools];
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const prompt = batch.memory
       ? assembleRoomPrompt(batch.memory, [messages[0]!, { role: "system", content: batch.recovered
@@ -258,9 +280,15 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     }
     if (batch.recovered && step.calls.length === 1 && step.calls[0]!.name === acknowledgeRecovery.name) return "";
     if (finishOnly) break;
+    let reactionOnly = false;
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (allowDiscord && isDiscordAction(call.name)) {
+        const result = await actOnDiscord({ roomId: input.roomId, name: call.name, args: call.args });
+        reactionOnly = call.name === "add_reaction" && step.calls.length === 1 && call.args.replyWithText !== true;
+        return result;
+      }
       if (batch.recovered && call.name === acknowledgeRecovery.name) throw new Error("Call acknowledge_recovery alone to finish silently.");
       if (call.name === "start_job") {
         const job = { ...input, jobId: slot, objective: requiredText(call.args, "objective") };
@@ -291,6 +319,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
       }
       return readHistory(input, slot, call);
     }));
+    if (reactionOnly) return "";
   }
   throw new Error("Room tool budget exhausted.");
 }
@@ -449,12 +478,15 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           : "") + "Explicit job guidance in chronological order:\n" + excerpt(JSON.stringify(guidance), 4_000) });
       }
       let step: ModelStepResult;
+      const allowDiscord = patched("discord-self-actions-v1");
+      let tools = memory ? jobMemoryTools : jobTools;
+      if (allowDiscord) tools = [...tools, ...discordTools];
       runRounds++;
       try {
         step = await model.modelStep(memory
           ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
-              messages.slice(2), blocks, jobMemoryTools)
-          : { messages: pack(messages, blocks), tools: jobTools });
+              messages.slice(2), blocks, tools)
+          : { messages: pack(messages, blocks), tools });
       } catch (error) {
         const delay = capacityDelay(error, capacityFailures);
         if (delay === undefined) throw error;
@@ -475,6 +507,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
         const operationId = `${input.jobId}/step/${round}/${index}`;
+        if (allowDiscord && isDiscordAction(call.name)) {
+          return actOnDiscord({ roomId: input.roomId, jobId: input.jobId, name: call.name, args: call.args });
+        }
         if (call.name !== "shell") return readHistory(input, operationId, call);
         try {
           const output = await dispatchShell({ roomId: input.roomId, jobId: input.jobId,
