@@ -39,6 +39,8 @@ async function fill(background=false) {
         role:p.self?'assistant':'user', content:p.self?p.text:p.name+': '+p.text
       }))]
       const request = { model,messages,temperature:0.85,max_tokens:600,stream:false,chat_template_kwargs:{enable_thinking:false} }
+      // The Qwen4 template checks the server's default effort even when thinking is disabled.
+      if (model === 'qwen4-35b-a3b') request.reasoning_effort = 'none'
       const res = await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),
         signal:AbortSignal.timeout(150_000),redirect:'error'})
       if (!res.ok) throw Error('inference HTTP '+res.status)
