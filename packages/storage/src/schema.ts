@@ -20,6 +20,21 @@ CREATE TABLE IF NOT EXISTS clungus_events (
 );
 CREATE INDEX IF NOT EXISTS clungus_history_search ON clungus_events
     USING gin (to_tsvector('simple', content));
+CREATE INDEX IF NOT EXISTS clungus_discord_receipts ON clungus_events
+    (room_id, (metadata->>'messageId')) WHERE kind='delivered';
+CREATE INDEX IF NOT EXISTS clungus_parent_rooms ON clungus_rooms ((route->>'parentId'));
+
+CREATE TABLE IF NOT EXISTS clungus_compactions (
+    room_id text NOT NULL,
+    from_seq integer NOT NULL CHECK (from_seq > 0),
+    through_seq integer NOT NULL CHECK (through_seq >= from_seq),
+    summary text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (room_id,from_seq),
+    UNIQUE (room_id,through_seq),
+    FOREIGN KEY (room_id,from_seq) REFERENCES clungus_events (room_id,seq),
+    FOREIGN KEY (room_id,through_seq) REFERENCES clungus_events (room_id,seq)
+);
 
 CREATE TABLE IF NOT EXISTS clungus_jobs (
     room_id text NOT NULL REFERENCES clungus_rooms,

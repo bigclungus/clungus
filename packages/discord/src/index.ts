@@ -1,12 +1,26 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
+import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 
 export interface DiscordOptions {
   token: string;
   channelIds: string[];
   onMessage: (message: InboundMessage) => Promise<void>;
+}
+
+export interface PresenceActivity {
+  chat: boolean;
+  job: boolean;
+  dream: boolean;
+}
+
+function activityLabel({ chat, job, dream }: PresenceActivity): string {
+  const labels = [];
+  if (chat) labels.push('Chatting');
+  if (job) labels.push('Working on a job');
+  if (dream) labels.push('Dreaming');
+  return labels.join(' · ');
 }
 
 export class DiscordDeliveryError extends Error {
@@ -22,10 +36,21 @@ function isAllowed(route: Route, allowed: Set<string>): boolean {
 
 function incoming(message: Message, allowed: Set<string>): InboundMessage | undefined {
   if (message.author.bot || message.webhookId || message.system) return;
+  const channel = message.channel;
+  const parentId = channel.isThread() ? channel.parentId : null;
+  // Only public threads under explicitly admitted parents share the parent audience.
+  // An individually admitted thread provides no evidence of access to its siblings.
+  const publicThread = channel.type === ChannelType.PublicThread || channel.type === ChannelType.AnnouncementThread;
+  const sharedRoot = channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildAnnouncement;
+  const shared = message.guildId !== null && (channel.isThread()
+    ? publicThread && parentId !== null && allowed.has(parentId)
+    : sharedRoot && allowed.has(message.channelId));
   const route: Route = {
     guildId: message.guildId,
     channelId: message.channelId,
-    parentId: message.channel.isThread() ? message.channel.parentId : null,
+    parentId,
+    visibility: shared ? 'public' : 'private',
+    ...(message.guildId && 'name' in channel && channel.name && { displayName: channel.name }),
   };
   if (!isAllowed(route, allowed)) return;
 
@@ -49,11 +74,14 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
       GatewayIntentBits.DirectMessages],
     partials: [Partials.Channel],
+    presence: { status: 'idle', activities: [] },
     rest: { retries: 0 },
   });
   const queues = new Map<string, Promise<void>>();
   const stopping = new AbortController();
   const drainFailures: unknown[] = [];
+  let publishedActivity: string | undefined;
+  client.on(Events.ShardReady, () => { publishedActivity = undefined; });
 
   async function persist(message: InboundMessage): Promise<void> {
     let backoffMs = 250;
@@ -96,6 +124,16 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
   }
 
   return {
+    updatePresence(activity: PresenceActivity): void {
+      if (!client.isReady()) return;
+      const label = activityLabel(activity);
+      if (label === publishedActivity) return;
+      client.user.setPresence({
+        status: label ? 'online' : 'idle',
+        activities: label ? [{ type: ActivityType.Custom, name: 'Custom Status', state: label }] : [],
+      });
+      publishedActivity = label;
+    },
     async showTyping(route: Route): Promise<void> {
       if (isAllowed(route, allowed)) {
         await client.rest.post(Routes.channelTyping(route.channelId), { signal: AbortSignal.timeout(3000) });

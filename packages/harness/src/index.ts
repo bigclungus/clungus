@@ -1,15 +1,19 @@
 import {
   contentText,
+  isContextOverflow,
   normalizeContext,
   validateToolCall,
   type AssistantMessage,
   type Api,
   type Message,
   type Model,
+  type StreamOptions,
   type Tool,
 } from "@earendil-works/pi-ai";
 import { InferenceConfigError, type Backend } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
+import { estimateTokens, fitRoomPrompt } from "../../workflows/src/room-memory.js";
+import { renderedTokenCount } from "./prompt-tokens.js";
 
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
@@ -19,6 +23,7 @@ export type HarnessMessage =
 export interface ModelStepInput {
   messages: HarnessMessage[];
   tools: Tool<Record<string, unknown>>[];
+  roomLayout?: { stateIndex: number; pinnedEnd: number };
 }
 
 export interface ModelStepResult {
@@ -81,15 +86,50 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
   if (new Set(tools.map((tool) => tool.name)).size !== tools.length) {
     throw new ModelOutputError("Each tool needs a unique name");
   }
-  const context = normalizeContext({
-    messages: input.messages.map((message) => toPiMessage(message, model)),
-    tools,
-  });
-  const assistant = await backend.client.streamSimple(model, context, {
-    apiKey, maxRetries: 0, transport: "sse", signal,
-    maxTokens: backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens),
-    fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
-  }).result();
+  const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
+  const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
+  let window = Math.min(32_768, model.contextWindow);
+  let assistant: AssistantMessage;
+  for (let attempt = 0; ; attempt++) {
+    let packed: ModelStepInput;
+    try {
+      packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens });
+    } catch (error) {
+      throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
+    }
+    const context = normalizeContext({ messages: packed.messages.map(message => toPiMessage(message, model)), tools });
+    let excess = 0;
+    const options: StreamOptions = {
+      apiKey, maxRetries: 0, transport: "sse", signal, maxTokens,
+      fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
+      ...(input.roomLayout && backend.tokenizer === "llama.cpp" && {
+        onPayload: async (payload: unknown) => {
+          const count = await renderedTokenCount(backend, payload, apiKey, signal);
+          if (count !== undefined && count + maxTokens + 32 > model.contextWindow) {
+            excess = count + maxTokens + 32 - model.contextWindow;
+            throw new Error("Rendered room prompt exceeds this backend's context window");
+          }
+        },
+      }),
+    };
+    // Room packing has already reserved the exact output allowance. Pi's
+    // streamSimple adds another 4096-token input margin and can reduce a
+    // correctly packed 8k turn to a single output token.
+    const stream = input.roomLayout
+      ? backend.client.stream(model, context, options)
+      : backend.client.streamSimple(model, context, options);
+    assistant = await stream.result();
+    signal.throwIfAborted();
+    const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&
+      !assistant.content.some(block => block.type === "toolCall") && isContextOverflow(assistant, model.contextWindow));
+    if (!input.roomLayout || !rejectedForSize) break;
+    if (attempt > 0) throw new ModelOutputError("Room prompt still exceeds the selected model's context window after repacking");
+    // Preserve pinned state and reconstruct a smaller evidence window on the
+    // same endpoint. A returned tool call or successful turn is never repeated.
+    const estimatedInput = packed.messages.reduce((total, m) =>
+      total + 8 + estimateTokens("content" in m ? m.content : JSON.stringify(m.assistant)), 400 + estimateTokens(JSON.stringify(tools)));
+    window = Math.min(window - excess - 128, maxTokens + Math.floor(estimatedInput * 0.6));
+  }
   signal.throwIfAborted();
   if (assistant.stopReason === "length") throw new ModelOutputError("Model output was truncated");
   if (assistant.stopReason !== "stop" && assistant.stopReason !== "toolUse") {

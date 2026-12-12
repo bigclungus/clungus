@@ -19,9 +19,15 @@ An endpoint in a pool may receive **the entire turn**, including room history, p
 
 Chat and job workers in one process share a scheduler. It selects the eligible endpoint with the lowest fraction of slots in use and rotates equal-load endpoints. Aliases for one API root share a slot budget. The job queue leaves one chat slot free from jobs wherever the configured capacity permits. A single shared slot serves both kinds. Each kind observes FIFO order, and a waiting job gets priority after four chat admissions when it can run. Additional worker processes and direct router clients have independent budgets.
 
+Conversation compaction runs as a separate Temporal workflow. It uses spare job-pool capacity and yields an occupied endpoint when a chat or job needs that slot. An interrupted summary leaves its source range available for the next scan. A completed summary cites the original room sequence numbers, and the archive retains every original message.
+
 Invalid configuration and empty pools fail the affected admission. A missing key, invalid model output or truncated tool batch fails the activity without a retry. Each inference attempt sends to one endpoint and rejects HTTP redirects. A transient provider failure can lead to a new Temporal activity attempt with a fresh routing decision from the configured pool.
 
 ## Turn contract
+
+Each Discord room turn fits its evidence, tool exchanges, identity and current request against the selected backend's context window and output allowance. The default count is a local estimate. On an explicit context-length rejection the harness makes one smaller request on the same endpoint. For a directly served llama.cpp backend, setting `"tokenizer": "llama.cpp"` measures Pi's final wire payload through that endpoint's `/apply-template` and `/tokenize` before sending a completion. Counting has a shared 1.5-second deadline and falls back to the estimate. RelayPool's `qwen4` route returns 404 for both counting operations.
+
+Every interactive model turn rereads the shared plain-text voice file. Its content is passed as quoted data in a user message. The worker keeps the identity and rules for applying that voice in a fixed system message. `CLUNGUS_PERSONA_FILE` selects the file, defaulting to `persona.md` under `CLUNGUS_STATE_DIR` or `.clungus`. Automated edits compare the current SHA-256 revision, atomically replace up to 1,200 UTF-8 bytes and record a receipt beside the file. Keep the adjacent `.edits.sqlite` journal with the document when restoring a worker. Manual saves are visible on the next turn.
 
 Text-only archive entries use `system`, `user` or `assistant` roles. A workflow continuing a tool turn supplies the private `{role: "model", assistant}` returned by that turn, followed by one `{role: "tool", id, name, content, isError?}` message per call in source order. This preserves the exact call IDs and provider replay data across activity boundaries. Discord receives the separate `text` field, which contains only visible text blocks.
 

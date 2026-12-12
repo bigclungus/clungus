@@ -10,6 +10,12 @@ Every incoming message carries the original Discord message ID. `route.channelId
 
 `send` accepts one stored outbox part, checks the recorded channel, guild and thread parent, and returns the Discord receipt ID. Each part can contain up to 2,000 UTF-16 code units. Text mentions are inert. The part ID yields a stable nonce with enforcement enabled. Discord checks recent nonces for a few minutes. A transport failure after transmission leaves delivery uncertain and raises `DiscordDeliveryError` with `ambiguous` set to `true`. The outbox can retain that item for reconciliation. [Discord create message](https://docs.discord.com/developers/resources/message#create-message)
 
+## Presence and history visibility
+
+Discord displays the same bot presence across servers. The gateway samples pending chat replies, running jobs and running dream workflows every six seconds. It combines simultaneous activities (for example, “Chatting · Dreaming”), updates only when the combination changes, and clears the activity when idle. These fixed labels reveal no usernames, subjects, channel names or message text. Missing observations clear the corresponding label. Discord typing stays scoped to each conversation. [Gateway presence updates](https://docs.discord.com/developers/events/gateway-events#update-presence)
+
+Guild routes record their channel display name for scoped history lookup. A public or announcement thread under a listed parent shares the parent's audience. DMs, private threads and individually listed threads with an unlisted parent carry private visibility. Older routes may have no visibility metadata.
+
 ## Source decisions
 
 | Implementation inspected | Decision |

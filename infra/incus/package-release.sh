@@ -24,6 +24,7 @@ fi
 
 pnpm install --frozen-lockfile
 pnpm build
+bash infra/incus/fetch-embeddings.sh config/embeddings
 mkdir -p bin
 install -m 0755 "$(node -p 'process.execPath')" bin/node
 # pnpm links must resolve inside the release when it moves to another host.
@@ -40,6 +41,7 @@ node --version > NODE_VERSION
 test -f dist/packages/runtime/src/worker.js
 test -f dist/packages/runtime/src/gateway.js
 contents=(bin REVISION NODE_VERSION package.json pnpm-lock.yaml dist node_modules)
+contents+=(config/embeddings)
 if [[ -f config/inference.example.json ]]; then contents+=(config/inference.example.json); fi
 tar -czf "$out/runtime.tar.gz" "${contents[@]}"
 cp infra/incus/cloud-init.yaml "$out/cloud-init.yaml"

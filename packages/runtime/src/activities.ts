@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { Context } from '@temporalio/activity'
 import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
@@ -9,8 +8,7 @@ import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { runCommand } from '../../platform/src/commands.js'
 import type { Store } from '../../storage/src/index.js'
 import type { Activities } from '../../workflows/src/activities.js'
-
-const identity = 'You are Clungus, one continuing member of this Discord group. Speak in your own voice. Use actual messages when recalling past conversations. Keep replies in the current conversation.'
+import { editPersona, PersonaInputError, personaMessages, readPersona } from './persona.js'
 
 export function activitiesFor(
   kind: 'chat' | 'job', store: Store, control: Pool,
@@ -21,16 +19,19 @@ export function activitiesFor(
     finishTurn: input => store.finishTurn(input),
     jobState: input => store.jobState(input),
     loadJobContext: (roomId, jobId) => store.loadJobContext(roomId, jobId),
+    loadJobMemory: (roomId, jobId) => store.loadJobMemory(roomId, jobId),
     async modelStep(input) {
       const ctx = Context.current()
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
-        const persona = process.env.CLUNGUS_PERSONA_FILE
-          ? await readFile(process.env.CLUNGUS_PERSONA_FILE, 'utf8') : ''
-        return await schedule(kind, ctx.cancellationSignal, backend => inferOnBackend(backend, {
-          ...input,
-          messages: [{ role: 'system', content: [identity, persona].filter(Boolean).join('\n') }, ...input.messages],
-        }, ctx.cancellationSignal))
+        return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
+          const prefix = personaMessages(await readPersona())
+          const layout = input.roomLayout
+          return inferOnBackend(backend, {
+            ...input, messages: [...prefix, ...input.messages],
+            ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
+          }, signal)
+        })
       } catch (error) {
         if (error instanceof ModelOutputError || error instanceof InferenceConfigError)
           throw ApplicationFailure.nonRetryable(error.message, error.constructor.name)
@@ -40,6 +41,23 @@ export function activitiesFor(
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
+      const sourceRoom = typeof args.roomId === 'string' ? args.roomId : undefined
+      if (name === 'edit_persona' && kind === 'chat' && !jobId) {
+        if (typeof args.expectedRevision !== 'string' || typeof args.text !== 'string') return 'Supply expectedRevision and text.'
+        if (!await store.isSharedPersonaSource(roomId)) return 'Shared voice edits require an admitted public Discord channel or its public thread. Keep this conversation local.'
+        await assertAllowed(control, roomId)
+        try {
+          return JSON.stringify(await editPersona({operationId, expectedRevision: args.expectedRevision, text: args.text}))
+        } catch (error) {
+          if (error instanceof PersonaInputError) return error.message
+          throw error
+        }
+      }
+      if (name === 'read_around') {
+        const {seq,radius} = args
+        if (!Number.isSafeInteger(seq) || Number(seq) < 1 || (radius !== undefined && (!Number.isSafeInteger(radius) || Number(radius) < 0))) return 'Supply a positive event sequence and an optional nonnegative radius.'
+        return store.readAround(roomId, Number(seq), radius as number | undefined, sourceRoom)
+      }
       if (name === 'read_history') {
         const before = args.before
         const offset = args.offset
@@ -47,10 +65,10 @@ export function activitiesFor(
           return 'Supply a positive integer history cursor.'
         if (offset !== undefined && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0))
           return 'Supply a nonnegative page offset.'
-        return store.readHistory(roomId, before as number | undefined, offset as number | undefined)
+        return store.readHistory(roomId, before as number | undefined, offset as number | undefined, sourceRoom)
       }
       if (name === 'search_history' && typeof args.query === 'string')
-        return store.searchHistory(roomId, args.query)
+        return store.searchHistory(roomId, args.query, args.scope === 'group' ? 'group' : 'room')
       if (name !== 'shell' || kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
       if (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string'))
         return 'Supply command text and an optional working directory.'

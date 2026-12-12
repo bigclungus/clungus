@@ -15,6 +15,7 @@ export interface Backend {
   slots: number;
   capacityKey: string;
   apiKeyEnv?: string;
+  tokenizer?: "llama.cpp";
 }
 export interface Pools { chat: Backend[]; job: Backend[] }
 
@@ -45,7 +46,7 @@ function positive(value: unknown, label: string): number {
 }
 
 function backend(id: string, value: unknown): Backend {
-  const config = object(value, id, ["provider", "baseUrl", "model", "slots", "apiKeyEnv", "contextWindow", "maxTokens"]);
+  const config = object(value, id, ["provider", "baseUrl", "model", "slots", "apiKeyEnv", "contextWindow", "maxTokens", "tokenizer"]);
   const provider = config.provider;
   const name = string(config.model, `${id}.model`);
   const slots = positive(config.slots, `${id}.slots`);
@@ -54,7 +55,7 @@ function backend(id: string, value: unknown): Backend {
     throw new InferenceConfigError(`Expected an environment variable name for ${id}.apiKeyEnv`);
   }
   if (provider === "openai" || provider === "openrouter") {
-    if (config.baseUrl !== undefined || config.contextWindow !== undefined || config.maxTokens !== undefined) {
+    if (config.baseUrl !== undefined || config.contextWindow !== undefined || config.maxTokens !== undefined || config.tokenizer !== undefined) {
       throw new InferenceConfigError(`${id} uses its provider's registered URL and model limits`);
     }
     const client = hosted[provider];
@@ -64,6 +65,7 @@ function backend(id: string, value: unknown): Backend {
       apiKeyEnv: apiKeyEnv ?? (provider === "openai" ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY") };
   }
   if (provider !== "openai-compatible") throw new InferenceConfigError(`Unknown provider for ${id}`);
+  if (config.tokenizer !== undefined && config.tokenizer !== "llama.cpp") throw new InferenceConfigError(`Unknown tokenizer for ${id}`);
   const url = URL.parse(string(config.baseUrl, `${id}.baseUrl`));
   if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new InferenceConfigError(`Expected an HTTP(S) API root for ${id}.baseUrl`);
@@ -83,7 +85,7 @@ function backend(id: string, value: unknown): Backend {
     id: providerId, baseUrl, models: [model], api: openAICompletionsApi(),
     auth: { apiKey: { name: id, resolve: async () => ({ auth: {} }) } },
   });
-  return { id, provider, model, client, slots, capacityKey: baseUrl, apiKeyEnv };
+  return { id, provider, model, client, slots, capacityKey: baseUrl, apiKeyEnv, tokenizer: config.tokenizer };
 }
 
 function localBackend(slots?: number): Backend {

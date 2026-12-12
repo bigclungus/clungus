@@ -1,5 +1,6 @@
 import type { ModelStepInput, ModelStepResult } from "../../harness/src/index.js";
 import type { JobInput, RoomInput } from "./protocol.js";
+import type { RoomMemory } from "./room-memory.js";
 
 export type JobStatus = "running" | "completed" | "failed" | "cancelled" | "needs_attention";
 
@@ -8,6 +9,7 @@ export interface Activities {
     cursor: number;
     events: { seq: number; authorName: string; content: string }[];
     context: string;
+    memory?: RoomMemory;
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string }): Promise<void>;
   modelStep(input: ModelStepInput): Promise<ModelStepResult>;
@@ -19,4 +21,5 @@ export interface Activities {
   }): Promise<string>;
   jobState(input: JobInput & { status: JobStatus; detail: string }): Promise<void>;
   loadJobContext(roomId: string, jobId: string): Promise<string>;
+  loadJobMemory(roomId: string, jobId: string): Promise<RoomMemory>;
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { createInferenceScheduler } from "../../../dist/packages/harness/src/inference.js";
+import { createInferenceScheduler, MaintenanceDeferred } from "../../../dist/packages/harness/src/inference.js";
 import { inferOnBackend, ModelOutputError } from "../../../dist/packages/harness/src/index.js";
 
 function configure(t) {
@@ -30,6 +30,23 @@ const fixtures = {
   oai: { provider: "openai", model: "gpt-5-mini", slots: 3, apiKeyEnv: "CLUNGUS_TEST_INFERENCE_KEY" },
   router: { provider: "openrouter", model: "openai/gpt-5-mini", slots: 1, apiKeyEnv: "CLUNGUS_TEST_INFERENCE_KEY" },
 };
+
+test("chat reclaims an occupied single slot from compaction", async t => {
+  const configurePools = configure(t);
+  configurePools({ a: { ...fixtures.a, slots: 1 } }, ["a"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const started = Promise.withResolvers();
+  const maintenance = run("maintenance", signal, (_backend, executionSignal) => {
+    started.resolve();
+    return new Promise((_, reject) => executionSignal.addEventListener("abort", () => reject(executionSignal.reason), { once: true }));
+  });
+  await started.promise;
+  const chat = run("chat", signal, async () => "reply");
+  await assert.rejects(maintenance, MaintenanceDeferred);
+  assert.equal(await chat, "reply");
+  assert.equal(await run("maintenance", signal, async () => "resumed"), "resumed");
+});
 
 test("shared capacity, reservation, cancellation and replacement while queued", async t => {
   const write = configure(t);

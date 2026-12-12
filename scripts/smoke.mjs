@@ -57,7 +57,7 @@ function modelResult(text, calls = []) {
 }
 
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
-async function modelStep({ messages, tools }) {
+async function modelStep({ messages, tools, roomLayout }) {
   if (tools.some(tool => tool.name === "shell")) {
     const objective = messages.find(m => ["red report", "blue report"].includes(m.content))?.content;
     assert.ok(objective, "worker receives objective");
@@ -81,9 +81,8 @@ async function modelStep({ messages, tools }) {
       ({ name: "start_job", args: { objective }, id: `start-${i}` })));
   }
   if (events.some(event => event.content === guidance)) {
-    const context = messages.find(m => typeof m.content === "string" && m.content.includes("\nJobs "));
-    const line = context?.content.split("\n").find(line => line.startsWith("Jobs "));
-    const jobId = JSON.parse(line.slice(5)).find(job => job.objective === "blue report")?.jobId;
+    const state = JSON.parse(messages[roomLayout.stateIndex].content);
+    const jobId = state.jobs.find(job => job.objective === "blue report")?.jobId;
     assert.ok(jobId, "the room model can resolve the job by its objective");
     return modelResult("", [{ name: "steer_job", args: { text: guidance, jobId }, id: "steer" }]);
   }

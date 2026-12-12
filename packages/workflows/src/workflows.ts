@@ -9,6 +9,7 @@ import {
   defineSignal,
   getExternalWorkflowHandle,
   isCancellation,
+  patched,
   proxyActivities,
   setHandler,
   sleep,
@@ -18,8 +19,9 @@ import {
 import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
 import type { Activities, JobStatus } from "./activities.js";
 import { bytes, excerpt, pack } from "./context.js";
+import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { chatTools, jobTools } from "./tools.js";
+import { chatTools, jobTools, roomMemoryTools, jobMemoryTools } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -30,7 +32,7 @@ export const resumeJob = defineSignal("resumeJob");
 export const pauseRoom = defineSignal("pauseRoom");
 export const resumeRoom = defineSignal("resumeRoom");
 
-const db = proxyActivities<Pick<Activities, "loadRoom" | "finishTurn" | "loadJobContext" | "jobState">>({
+const db = proxyActivities<Pick<Activities, "loadRoom" | "finishTurn" | "loadJobContext" | "loadJobMemory" | "jobState">>({
   startToCloseTimeout: "30 seconds",
   retry: { maximumInterval: "30 seconds" },
 });
@@ -68,7 +70,7 @@ function requiredText(args: Record<string, unknown>, key: string): string {
 }
 
 function readHistory(scope: RoomInput & { jobId?: string }, operationId: string, call: Call) {
-  if (call.name !== "read_history" && call.name !== "search_history") throw new Error("Unknown tool.");
+  if (!["read_history", "search_history", "read_around"].includes(call.name)) throw new Error("Unknown tool.");
   return history.toolStep({ roomId: scope.roomId, ...(scope.jobId ? { jobId: scope.jobId } : {}),
     operationId, name: call.name, args: call.args });
 }
@@ -141,8 +143,10 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     cursor = event.seq;
     remaining -= bytes(encoded) + 1;
   }
-  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n") };
+  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory };
 }
+
+const recallInstructions = "Read the room timeline in sequence order. Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
 
 async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, gate: Gate, forward: Forward) {
   const messages: HarnessMessage[] = [
@@ -155,7 +159,11 @@ async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, g
   for (let round = 0; round < 7; round++) {
     await gate();
     const finishOnly = round === 6;
-    const step = await model.modelStep({ messages: pack(messages, exchanges), tools: finishOnly ? [] : chatTools });
+    const prompt = batch.memory
+      ? assembleRoomPrompt(batch.memory, [messages[0]!, { role: "system", content: recallInstructions }],
+          [messages[2]!], exchanges, finishOnly ? [] : roomMemoryTools)
+      : { messages: pack(messages, exchanges), tools: finishOnly ? [] : chatTools };
+    const step = await model.modelStep(prompt);
     if (!step.calls.length) {
       return step.text;
     }
@@ -186,6 +194,9 @@ async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, g
         if (!jobId.startsWith(`${input.roomId}/`)) throw new Error("Choose a job from this room.");
         const text = requiredText(call.args, "text");
         return forward(jobId, { id: slot, text });
+      }
+      if (batch.memory && call.name === "edit_persona") {
+        return history.toolStep({ roomId: input.roomId, operationId: slot, name: call.name, args: call.args });
       }
       return readHistory(input, slot, call);
     }));
@@ -293,7 +304,11 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   let continuation: JobCheckpoint | undefined;
   try {
     if (!checkpoint) await state("running", "");
-    const context = await db.loadJobContext(input.roomId, input.jobId);
+    // Old runs recorded loadJobContext returning a string. Preserve the original
+    // command and payload handling until Temporal crosses this patch boundary.
+    const memory = patched("structured-job-room-memory-v1")
+      ? await db.loadJobMemory(input.roomId, input.jobId) : undefined;
+    const context = memory ? "" : await db.loadJobContext(input.roomId, input.jobId);
     for (;;) {
       await condition(() => !gate.paused() || workflowInfo().continueAsNewSuggested);
       if (runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
@@ -317,7 +332,10 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           ? "Earlier guidance is available in the original room history. "
           : "") + "Explicit job guidance in chronological order:\n" + excerpt(JSON.stringify(guidance), 4_000) });
       }
-      const step = await model.modelStep({ messages: pack(messages, blocks), tools: jobTools });
+      const step = await model.modelStep(memory
+        ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
+            messages.slice(2), blocks, jobMemoryTools)
+        : { messages: pack(messages, blocks), tools: jobTools });
       runRounds++;
       await gate.wait();
       if (!step.calls.length) {

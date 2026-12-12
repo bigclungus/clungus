@@ -4,6 +4,10 @@ Each Discord channel or thread has its own long-lived `ConversationWorkflow({roo
 
 The model sees the room's original pending messages, source IDs, authors, reply metadata, recent conversation and known jobs. History tools can retrieve older messages in the same room. Any message in the room can refer to a job. The model chooses whether to reply, start work or forward guidance using the objective and conversational context.
 
+For a 32k model window, chat and jobs target roughly 12k tokens of chronological verbatim room history, 4k of earlier summaries with inclusive source ranges, 3k of reply targets and related exchanges, and 2k of room state. An unused share can extend the verbatim window. The remaining space holds instructions, persona, pending messages, tools and generation. Subsequent tool rounds make room for the latest tool results and recalculate the visible ranges. Narrower backend windows can repack the same source records at model admission. Token counts depend on the backend tokenizer.
+
+The displayed memory carries original room IDs and event sequences. Its `missing` pairs identify inclusive gaps in that room after accounting for the actual sources and summary ranges present. A `truncated` row is an excerpt. Use `read_around({roomId,seq,radius?})` to inspect the surrounding exchange. `search_history({query,scope:"group"})` can return related sources where the room's access grants allow it. These calls stay bound to the requesting room's visibility. Chat can revise the shared voice document with `edit_persona({expectedRevision,text})`. Each write uses the revision shown to the model and a stable operation ID.
+
 | Contract | Behavior |
 | --- | --- |
 | `room:<roomId>` | One serialized conversation. Separate rooms can run concurrently. |

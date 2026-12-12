@@ -20,7 +20,7 @@ async function main() {
     connection = await Connection.connect({ address })
     const client = new Client({ connection, namespace })
     discord = await startDiscord({ token, channelIds, onMessage: message => services.store.ingest(message) })
-    const { send, showTyping } = discord
+    const { send, showTyping, updatePresence } = discord
     const check = (roomId: string) => assertAllowed(services.control, roomId)
     async function drain(kind: 'wake' | 'send') {
       while (!stopping) {
@@ -52,8 +52,38 @@ async function main() {
         await sleep(1000)
       }
     }
+    async function publishActivity() {
+      let lastError = ''
+      while (!stopping) {
+        // A running conversation workflow may be idle for days. Observe pending
+        // replies and active jobs in Postgres, and count only live dream executions.
+        const [work, dreams] = await Promise.allSettled([
+          services.store.presenceActivity(),
+          client.withDeadline(Date.now() + 2500, () => client.workflow.count(
+            "WorkflowType = 'DreamWorkflow' AND ExecutionStatus = 'Running'",
+          )),
+        ])
+        const missing = [
+          ...(work.status === 'rejected' ? ['work'] : []),
+          ...(dreams.status === 'rejected' ? ['dreams'] : []),
+        ].join(', ')
+        if (missing && missing !== lastError) console.warn('Discord presence data unavailable:', missing)
+        lastError = missing
+        if (!stopping) {
+          try {
+            updatePresence({
+              chat: work.status === 'fulfilled' && work.value.chat,
+              job: work.status === 'fulfilled' && work.value.job,
+              dream: dreams.status === 'fulfilled' && dreams.value.count > 0,
+            })
+          } catch { console.warn('Discord presence update unavailable') }
+        }
+        // Sample and coalesce churn across rooms into at most one update per cycle.
+        if (!stopping) await sleep(6000)
+      }
+    }
     console.log('Discord gateway ready')
-    await Promise.all([drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping()])
+    await Promise.all([drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity()])
   } finally {
     try { await discord?.close() } finally {
       try { await connection?.close() } finally { await services.close() }

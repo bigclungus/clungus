@@ -27,3 +27,15 @@ export const jobTools = [
   ...history,
   tool("shell", "Run bash in the job workspace. Inspect command output and exit status.", { command: text, cwd: text }, ["command"]),
 ];
+
+const recall = [
+  tool("read_history", "Read original messages. Continue with nextBefore and nextOffset; roomId can identify a permitted source room.", { roomId: text, before: { type: "integer" }, offset: { type: "integer" } }),
+  tool("search_history", "Search original messages. Use scope=group to also search permitted sibling conversations and archives.", { query: text, scope: { type: "string" } }, ["query"]),
+  tool("read_around", "Read the original exchange around a sequence number, in the current or a permitted source room.", { seq: { type: "integer" }, roomId: text, radius: { type: "integer" } }, ["seq"]),
+];
+
+export const roomMemoryTools = [
+  ...recall, ...chatTools.slice(history.length),
+  tool("edit_persona", "Replace Clungus's shared voice notes. Use the displayed revision and keep the document within 1200 UTF-8 bytes. An empty text clears it.", { expectedRevision: text, text }, ["expectedRevision", "text"]),
+];
+export const jobMemoryTools = [...recall, ...jobTools.slice(history.length)];

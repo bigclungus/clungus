@@ -5,7 +5,8 @@ Clungus is a persistent Discord agent. Every admitted channel and thread gets it
 | Piece | What runs |
 | --- | --- |
 | [Discord gateway](packages/discord/) | Captures messages, including banter, in allowed channels and their threads. Sends a reply only to the destination saved at intake. |
-| [Archive and outbox](packages/storage/) | PostgreSQL records captured messages, replies, job updates, room cursors and delivery receipts. Both workflows can search and page through their room's original messages. |
+| [Conversation memory](packages/storage/) | PostgreSQL keeps original messages, reply links, cited summaries, job state and imported Discord history. Each turn retrieves relevant exchanges from the rooms it can recall. |
+| [Dreaming](packages/dreaming/) | A Temporal schedule reviews the last 24 hours every six hours. Clungus can revise a memory or its voice, revisit an open question in its thread, or start a job. |
 | [Conversation and job workflows](packages/workflows/) | Each model turn and tool invocation runs as an activity. Chat can start and steer multiple jobs using ordinary messages. Completed jobs report back through their room. |
 | [Inference harness](packages/harness/) | Routes each model turn to a configured endpoint with available capacity. Chat and jobs have separately selectable pools. |
 | [Shell and schedules](packages/platform/) | Jobs run commands on the worker VM. Apps use ordinary service managers. Temporal schedules can invoke the same shell executor. |
@@ -31,7 +32,9 @@ Shell is opt-in. To enable it, set `CLUNGUS_ENABLE_SHELL=true`, `CLUNGUS_WORKSPA
 
 ## What survives a restart
 
-A restarted chat worker replays the workflow and drains the unread messages in PostgreSQL. Each job can recover prior Discord context using history tools, including messages captured after the job started. The archive begins when the gateway starts capturing. Automatic Discord outage backfill and migration of the old bot's history are outside the current implementation.
+A restarted chat worker replays its workflow and drains the unread room messages in PostgreSQL. Each model turn gets a token-budgeted tail of verbatim conversation, older summaries with references, related exchanges and job state. The model sees where history was omitted and can page back to the originals. Old Discord history enters through the operator's archive importer. A recall grant controls where Clungus can use that history. Imported messages never enter the live inbox.
+
+The worker indexes messages locally with the pinned [Model2Vec potion-base-8M encoder](https://huggingface.co/minishlab/potion-base-8M). Linux releases include the weights. For development, run `bash infra/incus/fetch-embeddings.sh config/embeddings` or set `CLUNGUS_EMBEDDING_DIR` to an existing copy. Keyword lookup works while the index builds. The shared voice document and its edit journal belong on the persistent work disk. [Room prompt and history tools](packages/workflows/README.md) · [Dream reviews and follow-ups](packages/dreaming/README.md)
 
 A shell command records its operation ID before launching. If the worker disappears between launch and recording the result, the job flags the command for inspection. Discord deliveries with an uncertain result are also parked for inspection. A VM rollback requires checking receipts against effects already visible in Discord, deployed services and files. [Recovery procedure](docs/vm-recovery.md)
 

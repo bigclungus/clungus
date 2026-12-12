@@ -2,6 +2,9 @@ export interface Route {
   guildId: string | null
   channelId: string
   parentId: string | null
+  /** Public here means visible to the audience of its configured parent channel. */
+  visibility?: 'public' | 'private'
+  displayName?: string
 }
 
 export interface InboundMessage {

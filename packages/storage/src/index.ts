@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type { InboundMessage, Route } from "../../core/src/types.js";
 import { schema } from "./schema.js";
+import { archivePage, assembleMemory, authorizedRooms, around, nextBatch, search, type MemoryGroups } from "./memory.js";
+import { semanticSchema } from "./semantic.js";
+import { legacySchema } from "./legacy.js";
+import { dreamSchema } from "../../dreaming/src/schema.js";
 
 export interface OutboxItem {
   id: string;
@@ -102,7 +106,8 @@ export class Store {
   private readonly pool: Pool;
   private readonly admittedChannelIds: readonly string[];
 
-  constructor(connectionString: string, admittedChannelIds: readonly string[] = []) {
+  constructor(connectionString: string, admittedChannelIds: readonly string[] = [],
+    private readonly memoryGroups: MemoryGroups = {}) {
     this.pool = new Pool({ connectionString });
     this.admittedChannelIds = admittedChannelIds;
   }
@@ -141,7 +146,20 @@ export class Store {
     await this.transaction(async db => {
       await db.query("SELECT pg_advisory_xact_lock(813190127)");
       await db.query(schema);
+      await db.query(legacySchema);
+      await db.query(dreamSchema);
+      await db.query(semanticSchema);
     });
+  }
+
+  async isSharedPersonaSource(roomId: string): Promise<boolean> {
+    const allowed = await this.pool.query(`SELECT 1 FROM clungus_rooms r WHERE r.room_id=$1
+      AND r.room_id='discord:' || (r.route->>'channelId') AND r.route ? 'parentId'
+      AND NULLIF(r.route->>'guildId','') IS NOT NULL AND r.route->>'visibility'='public'
+      AND COALESCE(r.route->>'parentId',r.route->>'channelId')=ANY($2::text[])
+      AND NOT EXISTS (SELECT 1 FROM clungus_rooms parent WHERE parent.room_id='discord:' || (r.route->>'parentId')
+        AND (parent.route->>'guildId') IS DISTINCT FROM (r.route->>'guildId'))`, [roomId, this.admittedChannelIds]);
+    return allowed.rowCount === 1;
   }
 
   async close(): Promise<void> { await this.pool.end(); }
@@ -150,7 +168,8 @@ export class Store {
     const room = `discord:${msg.route.channelId}`;
     await this.transaction(async db => {
       await db.query(`INSERT INTO clungus_rooms (room_id,route) VALUES ($1,$2)
-        ON CONFLICT (room_id) DO NOTHING`, [room, JSON.stringify(msg.route)]);
+        ON CONFLICT (room_id) DO UPDATE SET route=clungus_rooms.route || excluded.route
+        WHERE clungus_rooms.route IS DISTINCT FROM clungus_rooms.route || excluded.route`, [room, JSON.stringify(msg.route)]);
       await db.query("SELECT 1 FROM clungus_rooms WHERE room_id = $1 FOR UPDATE", [room]);
       const existing = await db.query(`SELECT 1 FROM clungus_events
         WHERE room_id = $1 AND kind = 'inbound' AND source_id = $2`, [room, msg.id]);
@@ -173,6 +192,21 @@ export class Store {
     return result.rows.map(row => row.route);
   }
 
+  async presenceActivity(): Promise<{chat:boolean; job:boolean}> {
+    return this.transaction(async db => {
+      await db.query("SET LOCAL statement_timeout = '2s'");
+      const result = await db.query<{chat:boolean; job:boolean}>(`SELECT EXISTS (
+        SELECT 1 FROM clungus_rooms r JOIN clungus_events e ON e.room_id=r.room_id AND e.seq>r.cursor
+        WHERE e.kind='inbound' AND e.created_at>now()-interval '10 minutes'
+          AND NOT EXISTS (SELECT 1 FROM clungus_control WHERE scope IN ('global','room:' || r.room_id))
+        ) AS chat, EXISTS (
+        SELECT 1 FROM clungus_jobs j WHERE j.status='running'
+          AND NOT EXISTS (SELECT 1 FROM clungus_control WHERE scope IN ('global','room:' || j.room_id,'job:' || j.job_id))
+        ) AS job`);
+      return result.rows[0]!;
+    },true);
+  }
+
   async loadRoom(roomId: string) {
     return this.transaction(async db => {
       const room = await db.query<{cursor: number}>("SELECT cursor FROM clungus_rooms WHERE room_id = $1", [roomId]);
@@ -191,7 +225,14 @@ export class Store {
       const context = header + recentContext(recent.rows, 5900 - Buffer.byteLength(header));
       const events = pending.rows.map(row => ({...row, content: excerpt(row.content, 6200),
         createdAt: row.createdAt.toISOString()}));
-      return { cursor, events, context };
+      const rooms = await authorizedRooms(db, roomId, this.admittedChannelIds, this.memoryGroups);
+      const replyIds = pending.rows.flatMap(row => {
+        const metadata = row.metadata as {replyToId?:string};
+        return metadata.replyToId ? [metadata.replyToId] : [];
+      });
+      const memory = await assembleMemory(db, rooms, events[0]!.seq - 1,
+        pending.rows.map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.rows.at(-1)!.createdAt);
+      return { cursor, events, context, memory };
     }, true);
   }
 
@@ -241,26 +282,65 @@ export class Store {
     }, true);
   }
 
-  async searchHistory(roomId: string, query: string): Promise<string> {
-    const matches = await this.pool.query(`SELECT seq, kind, author_name AS "authorName",
-      ts_headline('simple',content,websearch_to_tsquery('simple',$2),'MaxWords=24,MinWords=8') AS excerpt FROM clungus_events
-      WHERE room_id=$1 AND to_tsvector('simple',content) @@ websearch_to_tsquery('simple',$2)
-      ORDER BY seq DESC LIMIT 20`, [roomId, query]);
-    const results: unknown[] = [];
-    let bytes = 2;
-    for (const row of matches.rows) {
-      row.excerpt = row.excerpt.slice(0, 512);
-      bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-      if (bytes > 7000) break;
-      results.push(row);
-    }
-    return JSON.stringify(results);
+  async loadJobMemory(roomId: string, jobId: string) {
+    return this.transaction(async db=>{
+      const rooms = await authorizedRooms(db,roomId,this.admittedChannelIds,this.memoryGroups);
+      const room = await db.query<{last_seq:number}>("SELECT last_seq FROM clungus_rooms WHERE room_id=$1",[roomId]);
+      const job = await db.query<{objective:string}>("SELECT objective FROM clungus_jobs WHERE room_id=$1 AND job_id=$2",[roomId,jobId]);
+      const latest = await db.query(`SELECT content,metadata->>'replyToId' AS reply FROM clungus_events WHERE room_id=$1
+        AND kind='inbound' ORDER BY seq DESC LIMIT 4`, [roomId]);
+      const query = [job.rows[0]?.objective,...latest.rows.map(row=>row.content)].filter(Boolean).join("\n");
+      return assembleMemory(db,rooms,room.rows[0]!.last_seq,query.slice(0,6000),latest.rows.map(row=>row.reply).filter(Boolean),undefined,jobId);
+    },true);
   }
 
-  async readHistory(roomId: string, before?: number, offset = 0): Promise<string> {
+  async nextCompaction(skipRooms: readonly string[] = []) {
+    return this.transaction(db=>nextBatch(db,skipRooms),true);
+  }
+
+  async saveCompaction({roomId, fromSeq, throughSeq, text}: {roomId:string; fromSeq:number; throughSeq:number; text:string}) {
+    if (!Number.isSafeInteger(fromSeq) || !Number.isSafeInteger(throughSeq) ||
+      fromSeq < 1 || throughSeq < fromSeq || throughSeq-fromSeq >= 32 || !text.trim() ||
+      Buffer.byteLength(text) > 32_000) throw new Error("Invalid compaction range or text");
+    return this.transaction(async db=>{
+      const room = await db.query<{cursor:number}>("SELECT cursor FROM clungus_rooms WHERE room_id=$1 FOR UPDATE",[roomId]);
+      if (!room.rowCount || throughSeq > room.rows[0]!.cursor-32) throw new Error("Compaction covers unready events");
+      const previous = await db.query<{start:number}>("SELECT COALESCE(max(through_seq),0)+1 AS start FROM clungus_compactions WHERE room_id=$1",[roomId]);
+      if (previous.rows[0]!.start !== fromSeq) return false;
+      await db.query("INSERT INTO clungus_compactions (room_id,from_seq,through_seq,summary) VALUES ($1,$2,$3,$4)",
+        [roomId,fromSeq,throughSeq,text]);
+      return true;
+    });
+  }
+
+  async searchHistory(roomId: string, query: string, scope: "room"|"group" = "room"): Promise<string> {
+    if (scope !== "room" && scope !== "group") throw new Error("Unknown history scope");
+    return this.transaction(async db=>{
+      const rooms = await authorizedRooms(db,roomId,this.admittedChannelIds,this.memoryGroups);
+      const matches = await search(db,scope === "group" ? rooms : rooms.slice(0,1),query,scope === "group");
+      return JSON.stringify(matches.map(({roomId,seq,kind,createdAt,authorName,content})=>({roomId,seq,kind,createdAt,authorName,excerpt:content})));
+    },true);
+  }
+
+  async readAround(roomId:string,seq:number,radius=2,sourceRoomId=roomId): Promise<string> {
+    return this.transaction(async db=>{
+      const rooms = await authorizedRooms(db,roomId,this.admittedChannelIds,this.memoryGroups);
+      return JSON.stringify({roomId:sourceRoomId,seq,events:await around(db,rooms,sourceRoomId,seq,radius)});
+    },true);
+  }
+
+  async readHistory(roomId: string, before?: number, offset = 0, sourceRoomId = roomId): Promise<string> {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid history offset");
-    const events = await this.pool.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
-      WHERE room_id=$1 AND ($2::integer IS NULL OR seq < $2) ORDER BY seq DESC LIMIT 21`, [roomId, before]);
+    const events = await this.transaction(async db=>{
+      if (sourceRoomId !== roomId) {
+        const rooms = await authorizedRooms(db,roomId,this.admittedChannelIds,this.memoryGroups);
+        if (sourceRoomId.startsWith("archive:")) return {rows:await archivePage(db,rooms,sourceRoomId,before)};
+        if (!rooms.some(r=>r.room_id===sourceRoomId)) throw new Error("Source room is outside the memory scope");
+      }
+      return db.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
+        WHERE room_id=$1 AND ($2::integer IS NULL OR seq < $2) AND (room_id=$3 OR kind<>'job_result')
+        ORDER BY seq DESC LIMIT 21`, [sourceRoomId,before,roomId]);
+    },true);
     const first = events.rows[0];
     if (first) {
       const serialized = JSON.stringify(first);
@@ -273,7 +353,7 @@ export class Store {
       }
     }
     let bytes = 0;
-    const page: HistoryEvent[] = [];
+    const page: Array<(typeof events.rows)[number]> = [];
     for (const event of events.rows.slice(0, 20)) {
       bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
       if (bytes > 6801) break;
