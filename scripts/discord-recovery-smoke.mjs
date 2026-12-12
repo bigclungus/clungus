@@ -45,6 +45,27 @@ const archive = async route => (await pool.query(
 try {
   await pool.query(`CREATE SCHEMA ${schema}`);
   await store.init();
+  // Before first enrollment on an upgraded instance, the child may already
+  // contain a newer caret. Its own oldest ID would jump over the entire gap.
+  const oldParent = { ...parent, channelId: snowflake(90) };
+  const oldChild = { ...thread(91), parentId: oldParent.channelId };
+  const prior = make(oldParent, 5, "parent existed before the upgrade");
+  const lone = make(oldChild, 20, "^");
+  await store.ingest(prior);
+  await store.ingest(lone);
+  const enrollment = await store.discordRecoveryStart(oldChild.channelId, oldParent.channelId, iso(30));
+  assert.equal(enrollment, String(BigInt(prior.id) - 1n));
+  const missed = [make(oldChild, 10, "offline source"), make(oldChild, 15, "offline reply")];
+  await recover(oldChild, lone.id, [...missed, lone]);
+  assert.deepEqual((await archive(oldChild)).map(e => e.content), ["^", "offline source", "offline reply"]);
+  const quiet = { ...thread(92), parentId: oldParent.channelId };
+  await store.discordRecoveryStart(quiet.channelId, oldParent.channelId, iso(30));
+  await store.ingest(make(quiet, 27, "live turn awaiting completion"));
+  const turn = await store.loadRoom(room(quiet));
+  await store.ingestDiscordRecovery(quiet.channelId, snowflake(25), [make(quiet, 25, "quiet archived row")], true);
+  await store.finishTurn({roomId: room(quiet), cursor: turn.events[0].seq, text: ""});
+  assert.equal((await store.loadRoom(room(quiet))).cursor, 2,
+    "committing the live turn incorporates the following quiet rows into the room cursor");
   const floor = await start(parent, 0);
   assert.equal(floor, String(BigInt(snowflake(0)) - 1n));
   // Sparse pre-upgrade history and a newer already-consumed caret.
