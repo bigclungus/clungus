@@ -3,7 +3,7 @@
     "relaypool": {
       "provider": "openai-compatible",
       "baseUrl": "http://127.0.0.1:11458/v1",
-      "model": "auto",
+      "model": "qwen4-35b-a3b",
       "apiKeyEnv": "RELAYPOOL_API_KEY",
       "slots": 2,
       "contextWindow": 32768,
