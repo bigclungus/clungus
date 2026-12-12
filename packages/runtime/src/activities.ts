@@ -28,6 +28,14 @@ export function activitiesFor(
   kind: 'chat' | 'job', store: Store, control: Pool,
   schedule: ReturnType<typeof createInferenceScheduler>, shellChannels: string[],
 ): Activities {
+  async function shellRestriction(roomId: string) {
+    if (process.env.CLUNGUS_ENABLE_SHELL !== 'true') return 'Shell execution is disabled on this worker.'
+    const route = await control.query(
+      "SELECT 1 FROM clungus_rooms WHERE room_id=$1 AND (route->>'channelId'=ANY($2) OR route->>'parentId'=ANY($2))",
+      [roomId, shellChannels],
+    )
+    if (!route.rowCount) return 'Shell execution is disabled for this room.'
+  }
   return {
     loadRoom: roomId => store.loadRoom(roomId),
     finishTurn: input => store.finishTurn(input),
@@ -39,11 +47,15 @@ export function activitiesFor(
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
         const { messages, images } = recentImages(input.messages)
+        const restriction = kind === 'job' && input.jobRoomId !== undefined && input.tools.some(t => t.name === 'shell')
+          ? await shellRestriction(input.jobRoomId) : undefined
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
+          if (restriction) prefix.push({ role: 'system', content: restriction + ' If the objective requires shell access, report this blocker and finish the job.' })
           const layout = input.roomLayout
           return inferOnBackend(backend, {
-            ...input, kind, messages: [...prefix, ...messages],
+            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell') : input.tools,
+            messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
           }, signal, async image => {
             const { rows } = await control.query<{ mime_type: string; data: Buffer }>(
@@ -97,14 +109,8 @@ export function activitiesFor(
       if (name !== 'shell' || kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
       if (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string'))
         return 'Supply command text and an optional working directory.'
-      if (process.env.CLUNGUS_ENABLE_SHELL !== 'true') return 'Shell execution is disabled on this worker.'
-      // Opt in trusted rooms explicitly. The persisted Discord route, never
-      // model-generated arguments, determines whether child threads inherit it.
-      const route = await control.query(
-        "SELECT 1 FROM clungus_rooms WHERE room_id=$1 AND (route->>'channelId'=ANY($2) OR route->>'parentId'=ANY($2))",
-        [roomId, shellChannels],
-      )
-      if (!route.rowCount) return 'Shell execution is disabled for this room.'
+      const restriction = await shellRestriction(roomId)
+      if (restriction) return restriction
       try {
         await assertAllowed(control, roomId, jobId)
       } catch (error) {

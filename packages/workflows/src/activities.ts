@@ -13,7 +13,7 @@ export interface Activities {
     isGuild?: boolean;
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string }): Promise<void>;
-  modelStep(input: ModelStepInput): Promise<ModelStepResult>;
+  modelStep(input: ModelStepInput & { jobRoomId?: string }): Promise<ModelStepResult>;
   toolStep(input: RoomInput & {
     jobId?: string;
     operationId: string;

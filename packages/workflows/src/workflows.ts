@@ -546,10 +546,11 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       if (allowImages) tools = [...tools, attachmentTool];
       runRounds++;
       try {
-        step = await model.modelStep(memory
+        const prompt = memory
           ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
               messages.slice(2), blocks, tools)
-          : { messages: pack(messages, blocks), tools });
+          : { messages: pack(messages, blocks), tools };
+        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId });
       } catch (error) {
         const delay = capacityDelay(error, capacityFailures);
         if (delay === undefined) throw error;
