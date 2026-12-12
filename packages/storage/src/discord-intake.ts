@@ -89,7 +89,8 @@ export async function recoverBatch(db: PoolClient, channelId: string, throughId:
   await lockDiscordRoom(db,room,ordered.at(-1)!.route);
   const data = ordered.map(msg=>({
     id:msg.id, content:msg.content, author:msg.authorName, created:msg.createdAt,
-    metadata:{authorId:msg.authorId, replyToId:msg.replyToId, attachments:msg.attachments, recoveredFromDiscord:true,recoveryBatch},
+    metadata:{authorId:msg.authorId, replyToId:msg.replyToId, addressedToClungus:msg.addressedToClungus,
+      attachments:msg.attachments, recoveredFromDiscord:true,recoveryBatch},
   }));
   const added = await db.query(`WITH missing AS MATERIALIZED (
     SELECT p.*, row_number() OVER (ORDER BY p.id::numeric)::integer AS n

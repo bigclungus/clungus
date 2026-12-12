@@ -10,6 +10,7 @@ export interface Activities {
     events: { seq: number; authorName: string; content: string }[];
     context: string;
     memory?: RoomMemory;
+    isGuild?: boolean;
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string }): Promise<void>;
   modelStep(input: ModelStepInput): Promise<ModelStepResult>;

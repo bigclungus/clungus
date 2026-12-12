@@ -66,6 +66,20 @@ try {
   await store.finishTurn({roomId: room(quiet), cursor: turn.events[0].seq, text: ""});
   assert.equal((await store.loadRoom(room(quiet))).cursor, 2,
     "committing the live turn incorporates the following quiet rows into the room cursor");
+  assert.equal((await pool.query("SELECT 1 FROM clungus_outbox WHERE room_id=$1 AND kind='send'", [room(quiet)])).rowCount, 0,
+    "finishing silently must not queue a send");
+  const question = make(quiet, 31, "question for Clungus", { addressedToClungus: true });
+  await store.ingest(question);
+  const nextTurn = await store.loadRoom(room(quiet));
+  assert.equal(nextTurn.isGuild, true);
+  assert.equal(nextTurn.events[0].metadata.addressedToClungus, true);
+  await store.finishTurn({ roomId: room(quiet), cursor: nextTurn.events[0].seq, text: "fixture reply" });
+  const sent = await store.claim("send");
+  assert.equal(sent.roomId, room(quiet));
+  const discordReplyId = snowflake(32);
+  await store.ack(sent, discordReplyId);
+  await store.ingest(make(quiet, 33, "follow-up without a ping", { replyToId: discordReplyId }));
+  assert.equal((await store.loadRoom(room(quiet))).events[0].repliesToClungus, true);
   const floor = await start(parent, 0);
   assert.equal(floor, String(BigInt(snowflake(0)) - 1n));
   // Sparse pre-upgrade history and a newer already-consumed caret.

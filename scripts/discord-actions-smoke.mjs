@@ -18,6 +18,8 @@ const origin = 'discord:456'
 const jobId = origin + '/job'
 const writes = [], actions = [], turns = []
 const image = { roomId: origin, seq: 1, attachmentId: '42' }
+const deciding = Promise.withResolvers()
+const laterMessage = Promise.withResolvers()
 const rest = {
   async put(url) { writes.push(url) },
   async patch(url, { body }) { writes.push([url, body]); return body },
@@ -28,13 +30,28 @@ const cases = [
   ['add_reaction', { messageId: '100', emoji: '<a:dance:123>', replyWithText: true }],
   ['add_reaction', { seq: 55, emoji: '👀' }],
   ['open_attachment', { seq: 1, name: 'sample.png' }],
+  ['stay_silent', {}],
+  ['mention'],
+  ['direct reply'],
+  ['DM'],
+  ['job result'],
+  ['mixed silence'],
+  ['acknowledge_recovery', {}],
 ]
 const activities = {
   async loadRoom() {
-    return { cursor: turns.length, context: '', events: turns.length < cases.length
-      ? [{ seq: turns.length + 1, content: 'fixture' }] : [] }
+    const scenario = cases[turns.length]?.[0]
+    const metadata = scenario === 'acknowledge_recovery' ? { recoveredFromDiscord: true, recoveryBatch: 'fixture' }
+      : scenario === 'mention' ? { addressedToClungus: true } : {}
+    return { cursor: turns.length, context: '', isGuild: scenario !== 'DM', events: scenario ? [{
+      seq: turns.length + 1, content: 'fixture', metadata, repliesToClungus: scenario === 'direct reply',
+      kind: scenario === 'job result' ? 'job_result' : 'inbound',
+    }] : [] }
   },
-  async finishTurn({ text }) { turns.push(text) },
+  async finishTurn({ cursor, text }) {
+    assert.equal(cursor, turns.length + 1)
+    turns.push(text)
+  },
   async loadJobMemory() { return undefined },
   async loadJobContext() { return '' },
   async jobState(input) { jobState = input.status },
@@ -45,11 +62,33 @@ const activities = {
       return { calls: [], text: 'saw pixels' }
     }
     if (last.role === 'tool') return { calls: [], text: last.isError ? last.content : 'confirmed' }
-    const [name, args] = tools.some(t => t.name === 'shell')
-      ? ['set_nickname', { nickname: 'clung' }] : cases[turns.length]
+    const job = tools.some(t => t.name === 'shell')
+    const [name, args] = job ? ['set_nickname', { nickname: 'clung' }] : cases[turns.length]
+    const silence = tools.find(t => t.name === 'stay_silent')
+    if (['mention', 'direct reply', 'DM', 'job result'].includes(name)) {
+      assert.equal(silence, undefined)
+      return { calls: [], text: name + ' answered' }
+    }
+    if (job || name === 'acknowledge_recovery') assert.equal(silence, undefined)
+    if (name === 'stay_silent') {
+      assert.deepEqual(silence.parameters, { type: 'object', properties: {}, required: [], additionalProperties: false })
+      assert.match(messages[0].content, /banter and side conversations don't always need a reply/)
+      deciding.resolve()
+      await laterMessage.promise
+    }
+    if (name === 'mixed silence') {
+      assert.ok(silence)
+      return toolCalls(['stay_silent', {}], ['start_job', { objective: 'must not dispatch' }])
+    }
     assert.ok(tools.some(t => t.name === name))
-    return { calls: [{ name, args, id: name }], assistant: { role: 'assistant', content: [{ type: 'toolCall', id: name, name, arguments: args }] } }
+    return toolCalls([name, args])
   },
+}
+function toolCalls(...calls) {
+  return {
+    calls: calls.map(([name, args]) => ({ name, args, id: name })),
+    assistant: { role: 'assistant', content: calls.map(([name, args]) => ({ type: 'toolCall', id: name, name, arguments: args })) },
+  }
 }
 const gateway = {
   async performDiscordAction(action) {
@@ -71,19 +110,27 @@ let room
 try {
   room = await client.workflow.start('ConversationWorkflow', { workflowId: queue + '/room', taskQueue: queue, args: [{ roomId: origin }] })
   const deadline = Date.now() + 45_000
+  await Promise.race([deciding.promise, sleep(15_000, undefined, { ref: false }).then(() => { throw Error('Silence tool did not run') })])
+  await room.signal('wake')
+  laterMessage.resolve()
   while (turns.length < cases.length && Date.now() < deadline) await sleep(50)
-  assert.equal(turns.length, 4)
+  assert.equal(turns.length, cases.length)
   assert.deepEqual(turns.slice(0, 2), ['', 'confirmed'])
   assert.match(turns[2], /No Discord message matches/)
   assert.equal(turns[3], 'saw pixels')
+  assert.deepEqual(turns.slice(4, 9), ['', 'mention answered', 'direct reply answered', 'DM answered', 'job result answered'])
+  assert.match(turns[9], /Nothing was dispatched/)
+  assert.equal(turns[10], '')
+  assert.equal(jobState, undefined)
   await client.workflow.execute('JobWorkflow', { workflowId: queue + '/job', taskQueue: queue,
     workflowExecutionTimeout: '45 seconds', args: [{ roomId: origin, jobId, objective: 'change nickname' }] })
   assert.equal(jobState, 'completed')
   assert.deepEqual(actions, [...cases.slice(0, 3).map(() => ['add_reaction', undefined]), ['set_nickname', jobId]])
   assert.deepEqual(writes, ['/channels/456/messages/100/reactions/%F0%9F%91%80/@me',
     '/channels/456/messages/100/reactions/dance%3A123/@me', ['/guilds/123/members/@me', { nick: 'clung' }]])
-  console.log('Discord reaction, nickname and image-reference paths passed.')
+  console.log('Discord reaction, nickname, image, silence, direct-address and recovery paths passed.')
 } finally {
+  laterMessage.resolve()
   await room?.terminate()
   for (const w of workers) w.shutdown()
   await Promise.all(runs)

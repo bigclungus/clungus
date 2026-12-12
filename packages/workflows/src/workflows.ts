@@ -22,7 +22,7 @@ import type { DiscordAction, DiscordActionActivities } from "../../discord/src/a
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { attachmentTool, chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools } from "./tools.js";
+import { attachmentTool, chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools, staySilentTool } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -193,8 +193,9 @@ async function toolRound(step: ModelStepResult, invoke: BoundCall): Promise<Harn
 type Forward = (jobId: string, update: Steering) => Promise<string>;
 
 type PendingEvent = Awaited<ReturnType<Activities["loadRoom"]>>["events"][number] & {
-  sourceId?: string; createdAt?: string; kind?: string;
-  metadata?: { recoveryBatch?: string; recoveredFromDiscord?: boolean; replyToId?: string; attachments?: unknown[] };
+  sourceId?: string; createdAt?: string; kind?: string; repliesToClungus?: boolean;
+  metadata?: { recoveryBatch?: string; recoveredFromDiscord?: boolean; replyToId?: string; attachments?: unknown[];
+    addressedToClungus?: boolean };
 };
 
 function recoveryRows(rows: PendingEvent[]): string {
@@ -240,12 +241,13 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     row.metadata?.recoveredFromDiscord === true && row.metadata.recoveryBatch === recoveryId
   ) && patched("coherent-discord-recovery-v1")) {
     return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
-      events: recoveryRows(rows), memory: room.memory, recovered: true };
+      events: recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false };
   }
   const events: string[] = [];
   let cursor = room.cursor;
   let remaining = 7_000;
-  for (const event of room.events) {
+  let canStaySilent = room.isGuild === true;
+  for (const event of rows) {
     const encoded = JSON.stringify(event);
     if (events.length && bytes(encoded) > remaining) break;
     events.push(bytes(encoded) > remaining
@@ -253,13 +255,17 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
       : encoded);
     cursor = event.seq;
     remaining -= bytes(encoded) + 1;
+    canStaySilent &&= event.kind === "inbound" && !event.metadata?.addressedToClungus && !event.repliesToClungus;
   }
-  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory, recovered: false };
+  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory,
+    recovered: false, canStaySilent };
 }
 
 const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
 const recallInstructions = "Read the room timeline in sequence order. " + sourceInstructions;
 const recoveryInstructions = "These Discord messages arrived during an interruption. Reconstruct the exchange using original createdAt timestamps, including the messages already in room history. A later caret (^), reply, or correction in that history may refer to a recovered message. Check Clungus's existing replies, queued sends, and jobs before answering or starting work. Use seq for lookup. Address what remains unresolved once, taking later corrections into account. If the exchange is already handled or needs no reply, call acknowledge_recovery alone.";
+const silenceInstructions = "Discord group banter and side conversations don't always need a reply. If nobody is waiting on you and you have nothing useful to add, call stay_silent alone with {}. Use it without text, reactions, or other tool calls. Answer direct questions and explicit requests, and follow up on pending work. If any message in this batch needs a response, respond to it.";
+const contextTools = new Set(["read_history", "search_history", "read_around", "open_attachment", staySilentTool.name]);
 const acknowledgeRecovery = {
   name: "acknowledge_recovery", description: "Finish processing this recovered exchange silently.",
   parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
@@ -287,16 +293,28 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const allowImages = patched("discord-attachments-v1");
     if (allowImages && !finishOnly) tools = [...tools, attachmentTool];
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
+    const allowSilence = batch.canStaySilent && patched("discord-stay-silent-v1") &&
+      exchanges.every(block => block.every(m => m.role !== "tool" || contextTools.has(m.name)));
+    if (allowSilence) tools = [...tools, staySilentTool];
+    const instructions: HarnessMessage = allowSilence
+      ? { role: "system", content: chatInstructions + "\n" + silenceInstructions } : messages[0]!;
     const prompt = batch.memory
-      ? assembleRoomPrompt(batch.memory, [messages[0]!, { role: "system", content: batch.recovered
+      ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
           ? sourceInstructions : recallInstructions }],
           [messages[2]!], exchanges, tools)
-      : { messages: pack(messages, exchanges), tools };
+      : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
     const step = await model.modelStep(prompt);
     if (!step.calls.length) {
       return step.text;
     }
     if (batch.recovered && step.calls.length === 1 && step.calls[0]!.name === acknowledgeRecovery.name) return "";
+    if (allowSilence && step.calls.some(call => call.name === staySilentTool.name)) {
+      if (step.calls.length === 1 && Object.keys(step.calls[0]!.args).length === 0) return "";
+      exchanges.push(await toolRound(step, async () => {
+        throw new Error("Nothing was dispatched. Call stay_silent alone with {} or choose another response.");
+      }));
+      continue;
+    }
     if (finishOnly) break;
     let reactionOnly = false;
     exchanges.push(await toolRound(step, async (call, index) => {

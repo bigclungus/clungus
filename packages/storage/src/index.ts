@@ -193,7 +193,7 @@ export class Store {
         WHERE room_id = $1 AND kind = 'inbound' AND source_id = $2`, [room, msg.id]);
       if (existing.rowCount) return;
       await appendEvent(db, room, "inbound", msg.id, msg.authorName, msg.content,
-        { authorId: msg.authorId, replyToId: msg.replyToId, attachments: msg.attachments }, msg.createdAt);
+        { authorId: msg.authorId, replyToId: msg.replyToId, addressedToClungus: msg.addressedToClungus, attachments: msg.attachments }, msg.createdAt);
       await wake(db, room);
     });
   }
@@ -229,9 +229,10 @@ export class Store {
 
   async loadRoom(roomId: string) {
     return this.transaction(async db => {
-      const room = await db.query<{cursor: number}>("SELECT cursor FROM clungus_rooms WHERE room_id = $1", [roomId]);
+      const room = await db.query<{cursor: number; isGuild: boolean}>(
+        `SELECT cursor, route->>'guildId' IS NOT NULL AS "isGuild" FROM clungus_rooms WHERE room_id=$1`, [roomId]);
       if (!room.rowCount) throw new Error("Unknown room");
-      const cursor = room.rows[0]!.cursor;
+      const { cursor, isGuild } = room.rows[0]!;
       const {rows: awaiting} = await db.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
         WHERE room_id = $1 AND seq > $2 AND kind IN ('job_result','inbound')
           AND metadata->>'recoveryContextOnly' IS DISTINCT FROM 'true'
@@ -249,16 +250,19 @@ export class Store {
       const header = `Room ${roomId}${await this.threadStarter(db, roomId)}\nJobs ${await listJobs(db, roomId)}` +
         `\nReplies awaiting confirmed delivery ${excerpt(JSON.stringify(queued.rows), 440)}\nRecent history\n`;
       const context = header + recentContext(recent.rows, 5900 - Buffer.byteLength(header));
-      const events = pending.map(row => ({...row, content: excerpt(row.content, 6200),
-        createdAt: row.createdAt.toISOString()}));
+      const replyId = (row: HistoryEvent) => (row.metadata as {replyToId?:string}).replyToId;
+      const replyIds = pending.flatMap(row => replyId(row) ?? []);
+      const repliedToClungus = new Set(replyIds.length && isGuild ? (await db.query<{id: string}>(
+        `SELECT metadata->>'messageId' AS id FROM clungus_events
+          WHERE room_id=$1 AND kind='delivered' AND (metadata->>'messageId')=ANY($2::text[])`, [roomId, replyIds],
+      )).rows.map(row => row.id) : []);
+      const events = pending.map(row => ({ ...row, content: excerpt(row.content, 6200),
+        ...(repliedToClungus.has(replyId(row) ?? "") && { repliesToClungus: true }),
+        createdAt: row.createdAt.toISOString() }));
       const rooms = await authorizedRooms(db, roomId, this.admittedChannelIds, this.memoryGroups);
-      const replyIds = pending.flatMap(row => {
-        const metadata = row.metadata as {replyToId?:string};
-        return metadata.replyToId ? [metadata.replyToId] : [];
-      });
       const memory = await assembleMemory(db, rooms, events[0]!.seq - 1,
         pending.map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.at(-1)!.createdAt);
-      return { cursor, events, context, memory };
+      return { cursor, events, context, memory, isGuild };
     }, true);
   }
 

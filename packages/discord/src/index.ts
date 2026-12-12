@@ -39,7 +39,7 @@ function isAllowed(route: Route, allowed: Set<string>): boolean {
   return allowed.has(route.channelId) || (route.parentId !== null && allowed.has(route.parentId));
 }
 
-function incoming(message: Message, allowed: Set<string>): InboundMessage | undefined {
+function incoming(message: Message, allowed: Set<string>, botId: string | undefined): InboundMessage | undefined {
   if (message.author.bot || message.webhookId || message.system) return;
   const channel = message.channel;
   const parentId = channel.isThread() ? channel.parentId : null;
@@ -63,6 +63,7 @@ function incoming(message: Message, allowed: Set<string>): InboundMessage | unde
     id: file.id, name: file.name, ...(file.contentType && { contentType: file.contentType }),
   }));
   const replyToId = message.type === MessageType.Reply ? message.reference?.messageId : undefined;
+  const addressedToClungus = botId && (message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId);
   return {
     id: message.id,
     route,
@@ -71,6 +72,7 @@ function incoming(message: Message, allowed: Set<string>): InboundMessage | unde
     content: message.content,
     createdAt: message.createdAt.toISOString(),
     ...(replyToId && { replyToId }),
+    ...(addressedToClungus && { addressedToClungus: true }),
     ...(attachments.length > 0 && { attachments }),
   };
 }
@@ -140,7 +142,7 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
       if (last) {
         await recoverHistory(lower, last.id, async after => {
           const page = await channel.messages.fetch({ after, limit: 100, cache: false });
-          return page.map(raw => ({ id: raw.id, message: incoming(raw, allowed) }));
+          return page.map(raw => ({ id: raw.id, message: incoming(raw, allowed, client.user?.id) }));
         }, (through, messages, contextOnly) => recovery.ingestDiscordRecovery(id, through, messages, contextOnly),
         stopping.signal);
       }
@@ -155,7 +157,7 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
   }
 
   function receive(raw: Message): void {
-    const message = incoming(raw, allowed);
+    const message = incoming(raw, allowed, client.user?.id);
     if (!message) return;
     const id = message.route.channelId;
     enqueue(id, async () => {

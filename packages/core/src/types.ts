@@ -15,6 +15,7 @@ export interface InboundMessage {
   content: string
   createdAt: string
   replyToId?: string
+  addressedToClungus?: boolean
   attachments?: { id: string; name: string; contentType?: string }[]
 }
 

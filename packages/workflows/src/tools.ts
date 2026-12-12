@@ -48,3 +48,6 @@ export const discordTools = [
 export const attachmentTool = tool("open_attachment",
   "See an attached Discord image as pixels. Open it when someone asks about an upload or replies to a screenshot. Use the original message seq from this room, including a replied-to message. For multiple uploads, provide the exact filename or attachment ID.",
   { seq: { type: "integer" }, name: text }, ["seq"]);
+
+export const staySilentTool = tool("stay_silent",
+  "Finish this Discord chat turn silently. Call with {} and no other tool calls, text, or reactions when nobody needs a response.", {});
