@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type { InboundMessage, Route } from "../../core/src/types.js";
 import { schema } from "./schema.js";
+import { advanceRoomCursor, enrollAdmission, floorDate, initialFloor, lockDiscordRoom, recoverBatch, recoveryStart } from "./discord-intake.js";
 import { archivePage, assembleMemory, authorizedRooms, around, nextBatch, search, type MemoryGroups } from "./memory.js";
 import { semanticSchema } from "./semantic.js";
 import { legacySchema } from "./legacy.js";
@@ -164,13 +165,30 @@ export class Store {
 
   async close(): Promise<void> { await this.pool.end(); }
 
+  async discordRecoveryStart(channelId: string, admittedParentOrSelfId: string, initializedAt: string): Promise<string> {
+    return this.transaction(db=>recoveryStart(db,channelId,admittedParentOrSelfId,initialFloor(initializedAt)));
+  }
+
+  async discordRecoverySince(channelIds: readonly string[], startedAt: string): Promise<Date> {
+    const floor = initialFloor(startedAt);
+    return this.transaction(async db=>{
+      let earliest = floor;
+      for (const channelId of [...new Set(channelIds)].sort()) {
+        const baseline = await enrollAdmission(db,channelId,floor);
+        if (baseline < earliest) earliest = baseline;
+      }
+      return floorDate(earliest);
+    });
+  }
+
+  async ingestDiscordRecovery(channelId: string, throughId: string, messages: InboundMessage[], contextOnly=false): Promise<void> {
+    return this.transaction(db=>recoverBatch(db,channelId,throughId,messages,contextOnly));
+  }
+
   async ingest(msg: InboundMessage): Promise<void> {
     const room = `discord:${msg.route.channelId}`;
     await this.transaction(async db => {
-      await db.query(`INSERT INTO clungus_rooms (room_id,route) VALUES ($1,$2)
-        ON CONFLICT (room_id) DO UPDATE SET route=clungus_rooms.route || excluded.route
-        WHERE clungus_rooms.route IS DISTINCT FROM clungus_rooms.route || excluded.route`, [room, JSON.stringify(msg.route)]);
-      await db.query("SELECT 1 FROM clungus_rooms WHERE room_id = $1 FOR UPDATE", [room]);
+      await lockDiscordRoom(db,room,msg.route);
       const existing = await db.query(`SELECT 1 FROM clungus_events
         WHERE room_id = $1 AND kind = 'inbound' AND source_id = $2`, [room, msg.id]);
       if (existing.rowCount) return;
@@ -186,6 +204,7 @@ export class Store {
       WHERE r.last_seq > r.cursor AND EXISTS (
         SELECT 1 FROM clungus_events e WHERE e.room_id=r.room_id AND e.seq > r.cursor
           AND e.kind='inbound' AND e.created_at > now() - interval '10 minutes'
+          AND e.metadata->>'recoveryContextOnly' IS DISTINCT FROM 'true'
       ) AND NOT EXISTS (
         SELECT 1 FROM clungus_control WHERE scope IN ('global', 'room:' || r.room_id)
       )`);
@@ -198,6 +217,7 @@ export class Store {
       const result = await db.query<{chat:boolean; job:boolean}>(`SELECT EXISTS (
         SELECT 1 FROM clungus_rooms r JOIN clungus_events e ON e.room_id=r.room_id AND e.seq>r.cursor
         WHERE e.kind='inbound' AND e.created_at>now()-interval '10 minutes'
+          AND e.metadata->>'recoveryContextOnly' IS DISTINCT FROM 'true'
           AND NOT EXISTS (SELECT 1 FROM clungus_control WHERE scope IN ('global','room:' || r.room_id))
         ) AS chat, EXISTS (
         SELECT 1 FROM clungus_jobs j WHERE j.status='running'
@@ -212,26 +232,32 @@ export class Store {
       const room = await db.query<{cursor: number}>("SELECT cursor FROM clungus_rooms WHERE room_id = $1", [roomId]);
       if (!room.rowCount) throw new Error("Unknown room");
       const cursor = room.rows[0]!.cursor;
-      const pending = await db.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
+      const {rows: awaiting} = await db.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
         WHERE room_id = $1 AND seq > $2 AND kind IN ('job_result','inbound')
+          AND metadata->>'recoveryContextOnly' IS DISTINCT FROM 'true'
         ORDER BY seq LIMIT 8`, [roomId, cursor]);
-      if (!pending.rowCount) return { cursor, events: [], context: "" };
+      if (!awaiting.length) return { cursor, events: [], context: "" };
+      // Keep a restored exchange together even when a live turn was pending first.
+      const batchOf = (event: HistoryEvent) => (event.metadata as {recoveryBatch?:string}).recoveryBatch;
+      const batch = batchOf(awaiting[0]!);
+      const boundary = awaiting.findIndex(row=>batchOf(row)!==batch);
+      const pending = boundary < 0 ? awaiting : awaiting.slice(0,boundary);
       const recent = await db.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
-        WHERE room_id = $1 AND (seq <= $2 OR kind = 'delivered') ORDER BY seq DESC LIMIT 32`, [roomId, cursor]);
+        WHERE room_id = $1 AND (seq < $2 OR kind = 'delivered') ORDER BY seq DESC LIMIT 32`, [roomId, pending[0]!.seq]);
       const queued = await db.query(`SELECT id::text,state,left(text,256) AS text FROM clungus_outbox
         WHERE room_id=$1 AND kind='send' AND state <> 'done' ORDER BY id DESC LIMIT 4`, [roomId]);
       const header = `Room ${roomId}${await this.threadStarter(db, roomId)}\nJobs ${await listJobs(db, roomId)}` +
         `\nReplies awaiting confirmed delivery ${excerpt(JSON.stringify(queued.rows), 440)}\nRecent history\n`;
       const context = header + recentContext(recent.rows, 5900 - Buffer.byteLength(header));
-      const events = pending.rows.map(row => ({...row, content: excerpt(row.content, 6200),
+      const events = pending.map(row => ({...row, content: excerpt(row.content, 6200),
         createdAt: row.createdAt.toISOString()}));
       const rooms = await authorizedRooms(db, roomId, this.admittedChannelIds, this.memoryGroups);
-      const replyIds = pending.rows.flatMap(row => {
+      const replyIds = pending.flatMap(row => {
         const metadata = row.metadata as {replyToId?:string};
         return metadata.replyToId ? [metadata.replyToId] : [];
       });
       const memory = await assembleMemory(db, rooms, events[0]!.seq - 1,
-        pending.rows.map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.rows.at(-1)!.createdAt);
+        pending.map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.at(-1)!.createdAt);
       return { cursor, events, context, memory };
     }, true);
   }
@@ -243,9 +269,10 @@ export class Store {
       if (!room.rowCount) throw new Error("Unknown room");
       if (room.rows[0]!.cursor >= cursor) return;
       const event = await db.query(`SELECT 1 FROM clungus_events
-        WHERE room_id = $1 AND seq = $2 AND kind IN ('job_result','inbound')`, [roomId, cursor]);
+        WHERE room_id = $1 AND seq = $2 AND kind IN ('job_result','inbound')
+          AND metadata->>'recoveryContextOnly' IS DISTINCT FROM 'true'`, [roomId, cursor]);
       if (!event.rowCount) throw new Error("Invalid conversation cursor");
-      await db.query("UPDATE clungus_rooms SET cursor = $2 WHERE room_id = $1", [roomId, cursor]);
+      await advanceRoomCursor(db,roomId,cursor);
       if (text.trim()) {
         await db.query(`INSERT INTO clungus_outbox (room_id,kind,text,turn_cursor)
           SELECT $1,'send',part,$3 FROM unnest($2::text[]) WITH ORDINALITY AS chunks(part,n) ORDER BY n`,

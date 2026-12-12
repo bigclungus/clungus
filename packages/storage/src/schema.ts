@@ -24,6 +24,15 @@ CREATE INDEX IF NOT EXISTS clungus_discord_receipts ON clungus_events
     (room_id, (metadata->>'messageId')) WHERE kind='delivered';
 CREATE INDEX IF NOT EXISTS clungus_parent_rooms ON clungus_rooms ((route->>'parentId'));
 
+CREATE TABLE IF NOT EXISTS clungus_discord_admissions (
+    admitted_id text PRIMARY KEY,
+    baseline numeric(20,0) NOT NULL CHECK (baseline BETWEEN 0 AND 18446744073709551615)
+);
+CREATE TABLE IF NOT EXISTS clungus_discord_recovery (
+    channel_id text PRIMARY KEY,
+    through_id numeric(20,0) NOT NULL CHECK (through_id BETWEEN 0 AND 18446744073709551615)
+);
+
 CREATE TABLE IF NOT EXISTS clungus_compactions (
     room_id text NOT NULL,
     from_seq integer NOT NULL CHECK (from_seq > 0),

@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
+import { discoverHistoryRooms } from './discover.js';
+import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
   token: string;
   channelIds: string[];
   onMessage: (message: InboundMessage) => Promise<void>;
+  recovery?: RecoveryStore;
 }
 
 export interface PresenceActivity {
@@ -68,7 +71,7 @@ function incoming(message: Message, allowed: Set<string>): InboundMessage | unde
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, recovery }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -80,17 +83,25 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
   const queues = new Map<string, Promise<void>>();
   const stopping = new AbortController();
   const drainFailures: unknown[] = [];
+  const startedAt = new Date().toISOString();
+  const verified = new Map<string, number>();
+  const scheduled = new Map<string, number>();
+  let epoch = 0;
+  let discoverAgain = false;
+  let discovery: Promise<void> | undefined;
+  let lastDiscovery: Date | undefined;
+  let timer: NodeJS.Timeout | undefined;
   let publishedActivity: string | undefined;
   client.on(Events.ShardReady, () => { publishedActivity = undefined; });
 
-  async function persist(message: InboundMessage): Promise<void> {
+  async function retry(channelId: string, work: () => Promise<void>): Promise<void> {
     let backoffMs = 250;
     for (;;) {
       try {
-        await onMessage(message);
+        await work();
         return;
       } catch (cause) {
-        console.error(`Discord ingress failed for channel ${message.route.channelId}, message ${message.id}`, cause);
+        if (!stopping.signal.aborted) console.error(`Discord ingress failed for channel ${channelId}`, cause);
         if (stopping.signal.aborted) {
           drainFailures.push(cause);
           return;
@@ -101,12 +112,10 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
     }
   }
 
-  function receive(raw: Message): void {
-    const message = incoming(raw, allowed);
-    if (!message) return;
-    const key = message.route.channelId;
+  function enqueue(key: string, work: () => Promise<void>): void {
+    if (stopping.signal.aborted) return;
     const previous = queues.get(key) ?? Promise.resolve();
-    const pending = previous.then(() => persist(message));
+    const pending = previous.then(() => retry(key, work));
     queues.set(key, pending);
     const clear = () => {
       if (queues.get(key) === pending) queues.delete(key);
@@ -114,10 +123,85 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
     void pending.then(clear, clear);
   }
 
+  async function reconcile(id: string, generation: number) {
+    if (!recovery || stopping.signal.aborted) return;
+    try {
+      const channel = await client.channels.fetch(id);
+      if (!channel || !channel.isTextBased() || !('messages' in channel)) return;
+      const parent = channel.isThread() ? channel.parentId : null;
+      const admission = parent && allowed.has(parent) ? parent : id;
+      if (!allowed.has(admission)) return;
+      const lower = await recovery.discordRecoveryStart(id, admission, startedAt);
+      const last = (await channel.messages.fetch({ limit: 1, cache: false })).first();
+      if (last) {
+        await recoverHistory(lower, last.id, async after => {
+          const page = await channel.messages.fetch({ after, limit: 100, cache: false });
+          return page.map(raw => ({ id: raw.id, message: incoming(raw, allowed) }));
+        }, (through, messages, contextOnly) => recovery.ingestDiscordRecovery(id, through, messages, contextOnly),
+        stopping.signal);
+      }
+      if (epoch === generation) verified.set(id, generation);
+    } catch (error) {
+      if (stopping.signal.aborted) return;
+      // A deleted thread or revoked history permission must not strand messages
+      // the gateway still receives. No checkpoint advances on a failed read.
+      if (!(error instanceof DiscordAPIError) || ![403,404].includes(error.status)) throw error;
+      console.warn('Discord history unavailable', id, error.code);
+    }
+  }
+
+  function receive(raw: Message): void {
+    const message = incoming(raw, allowed);
+    if (!message) return;
+    const id = message.route.channelId;
+    enqueue(id, async () => {
+      if (recovery && verified.get(id) !== epoch) await reconcile(id, epoch);
+      await onMessage(message); // overlapping REST and gateway delivery deduplicate by Discord ID
+    });
+  }
+
+  function scanRoom(id: string) {
+    const generation = epoch;
+    if (scheduled.get(id) === generation) return;
+    scheduled.set(id, generation);
+    enqueue(id, async () => {
+      await reconcile(id, generation);
+      if (scheduled.get(id) === generation) scheduled.delete(id);
+    });
+  }
+
+  function scan() {
+    if (!recovery || stopping.signal.aborted || !client.isReady()) return;
+    if (discovery) { discoverAgain = true; return; }
+    const began = new Date();
+    for (const id of allowed) scanRoom(id);
+    discovery = (async () => {
+      const since = lastDiscovery ?? await recovery.discordRecoverySince(channelIds, startedAt);
+      await discoverHistoryRooms(client, channelIds, since, scanRoom, stopping.signal);
+      lastDiscovery = began;
+    })().catch(error => {
+      if (!stopping.signal.aborted) console.warn('Discord thread discovery incomplete', error);
+    }).finally(() => {
+      discovery = undefined;
+      if (discoverAgain) { discoverAgain = false; scan(); }
+    });
+  }
+
+  const invalidate = () => { epoch++; verified.clear(); };
+  client.on(Events.ShardDisconnect, invalidate);
+  client.on(Events.ShardReconnecting, invalidate);
+  client.on(Events.ShardReady, () => { invalidate(); scan(); });
+  client.on(Events.ShardResume, () => { invalidate(); scan(); });
+  client.on(Events.ClientReady, scan);
   client.on(Events.Error, error => console.error('Discord client error', error));
   client.on(Events.MessageCreate, receive);
   try {
     await client.login(token);
+    if (recovery) {
+      scan();
+      timer = setInterval(scan, 5 * 60_000);
+      timer.unref();
+    }
   } catch (error) {
     await client.destroy();
     throw error;
@@ -164,7 +248,9 @@ export async function startDiscord({ token, channelIds, onMessage }: DiscordOpti
     },
     async close(): Promise<void> {
       client.off(Events.MessageCreate, receive);
+      clearInterval(timer);
       stopping.abort();
+      await discovery;
       await Promise.all(queues.values());
       await client.destroy();
       if (drainFailures.length) throw new AggregateError(drainFailures, 'Discord ingress failed while shutting down');

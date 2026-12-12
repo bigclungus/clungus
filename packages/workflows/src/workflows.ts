@@ -130,7 +130,56 @@ async function toolRound(step: ModelStepResult, invoke: BoundCall): Promise<Harn
 
 type Forward = (jobId: string, update: Steering) => Promise<string>;
 
+type PendingEvent = Awaited<ReturnType<Activities["loadRoom"]>>["events"][number] & {
+  sourceId?: string; createdAt?: string; kind?: string;
+  metadata?: { recoveryBatch?: string; recoveredFromDiscord?: boolean; replyToId?: string; attachments?: unknown[] };
+};
+
+function recoveryRows(rows: PendingEvent[]): string {
+  const encoded = rows.map(row => JSON.stringify(row));
+  // Reserve a share for every row, then redistribute the space unused by short messages.
+  const sizes = encoded.map(bytes).sort((a, b) => a - b);
+  let available = 7_000 - (rows.length - 1);
+  let perRow = available;
+  for (const [i, size] of sizes.entries()) {
+    perRow = Math.floor(available / (rows.length - i));
+    if (size > perRow) break;
+    available -= size;
+  }
+  return rows.map((row, i) => {
+    if (bytes(encoded[i]!) <= perRow) return encoded[i]!;
+    const reference = {
+      seq: row.seq, kind: row.kind, sourceId: row.sourceId, createdAt: row.createdAt,
+      authorName: excerpt(row.authorName, 100), replyToId: row.metadata?.replyToId,
+      attachmentCount: row.metadata?.attachments?.length, truncated: true,
+    };
+    // Measure escaped JSON as sent. Retain both ends of long messages so a closing
+    // correction stays visible; seq is a permanent anchor to the complete original.
+    const chars = Array.from(row.content);
+    const render = (length: number) => JSON.stringify({ ...reference,
+      content: length >= chars.length ? row.content :
+        chars.slice(0, Math.ceil(length / 2)).join("") + " […] " +
+          chars.slice(chars.length - Math.floor(length / 2)).join(""),
+    });
+    let low = 0, high = chars.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (bytes(render(mid)) <= perRow) low = mid;
+      else high = mid - 1;
+    }
+    return render(low);
+  }).join("\n");
+}
+
 function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
+  const rows: PendingEvent[] = room.events;
+  const recoveryId = rows[0]?.metadata?.recoveryBatch;
+  if (typeof recoveryId === "string" && recoveryId.length && rows.every(row =>
+    row.metadata?.recoveredFromDiscord === true && row.metadata.recoveryBatch === recoveryId
+  ) && patched("coherent-discord-recovery-v1")) {
+    return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
+      events: recoveryRows(rows), memory: room.memory, recovered: true };
+  }
   const events: string[] = [];
   let cursor = room.cursor;
   let remaining = 7_000;
@@ -143,14 +192,21 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     cursor = event.seq;
     remaining -= bytes(encoded) + 1;
   }
-  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory };
+  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory, recovered: false };
 }
 
-const recallInstructions = "Read the room timeline in sequence order. Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
+const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
+const recallInstructions = "Read the room timeline in sequence order. " + sourceInstructions;
+const recoveryInstructions = "These Discord messages arrived during an interruption. Reconstruct the exchange using original createdAt timestamps, including the messages already in room history. A later caret (^), reply, or correction in that history may refer to a recovered message. Check Clungus's existing replies, queued sends, and jobs before answering or starting work. Use seq for lookup. Address what remains unresolved once, taking later corrections into account. If the exchange is already handled or needs no reply, call acknowledge_recovery alone.";
+const acknowledgeRecovery = {
+  name: "acknowledge_recovery", description: "Finish processing this recovered exchange silently.",
+  parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+};
 
 async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, gate: Gate, forward: Forward) {
+  const chatInstructions = "You are Clungus. Speak as yourself in this Discord room. Use the original messages and known jobs to resolve references. Send instructions to an active job when someone is directing its work. Handle banter here. Ask if several jobs fit equally well. Use a background job for work that takes time.";
   const messages: HarnessMessage[] = [
-    { role: "system", content: "You are Clungus. Speak as yourself in this Discord room. Use the original messages and known jobs to resolve references. Send instructions to an active job when someone is directing its work. Handle banter here. Ask if several jobs fit equally well. Use a background job for work that takes time." },
+    { role: "system", content: batch.recovered ? chatInstructions + "\n" + recoveryInstructions : chatInstructions },
     { role: "user", content: batch.context },
     { role: "user", content: batch.events },
   ];
@@ -159,18 +215,23 @@ async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, g
   for (let round = 0; round < 7; round++) {
     await gate();
     const finishOnly = round === 6;
+    let tools = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
+    if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const prompt = batch.memory
-      ? assembleRoomPrompt(batch.memory, [messages[0]!, { role: "system", content: recallInstructions }],
-          [messages[2]!], exchanges, finishOnly ? [] : roomMemoryTools)
-      : { messages: pack(messages, exchanges), tools: finishOnly ? [] : chatTools };
+      ? assembleRoomPrompt(batch.memory, [messages[0]!, { role: "system", content: batch.recovered
+          ? sourceInstructions : recallInstructions }],
+          [messages[2]!], exchanges, tools)
+      : { messages: pack(messages, exchanges), tools };
     const step = await model.modelStep(prompt);
     if (!step.calls.length) {
       return step.text;
     }
+    if (batch.recovered && step.calls.length === 1 && step.calls[0]!.name === acknowledgeRecovery.name) return "";
     if (finishOnly) break;
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (batch.recovered && call.name === acknowledgeRecovery.name) throw new Error("Call acknowledge_recovery alone to finish silently.");
       if (call.name === "start_job") {
         const job = { ...input, jobId: slot, objective: requiredText(call.args, "objective") };
         try {

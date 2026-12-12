@@ -19,7 +19,8 @@ async function main() {
   try {
     connection = await Connection.connect({ address })
     const client = new Client({ connection, namespace })
-    discord = await startDiscord({ token, channelIds, onMessage: message => services.store.ingest(message) })
+    discord = await startDiscord({ token, channelIds, recovery: services.store,
+      onMessage: message => services.store.ingest(message) })
     const { send, showTyping, updatePresence } = discord
     const check = (roomId: string) => assertAllowed(services.control, roomId)
     async function drain(kind: 'wake' | 'send') {

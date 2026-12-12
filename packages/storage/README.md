@@ -9,6 +9,14 @@ Postgres holds the room transcript, the position consumed by the conversation wo
 3. `finishTurn` receives the highest processed event sequence. It advances the cursor and queues the reply in one transaction. Repeating that completion leaves the cursor and queue intact. Each send is at most 2,000 UTF-16 code units. An empty response still consumes the batch.
 4. `jobState` records changes in the originating room. The first terminal state appends a room event and queues a wake. The conversation model receives the result in the same thread that requested the work.
 
+## Discord reconnects
+
+The gateway records the greatest Discord snowflake it has checked for each channel or thread. A live arrival leaves this checkpoint in place, so an offline gap can still be filled. Fresh enrollment starts at the first millisecond of the gateway session. When upgrading an existing archive, the parent and all its threads share an initial baseline just before the earliest human message captured anywhere under that admission. This includes older threads whose first recorded event points back to a missing message. A newly discovered thread inherits the same persistent baseline.
+
+The gateway calls `discordRecoverySince` to obtain the earliest date for thread discovery and `discordRecoveryStart` for the exclusive channel cursor. `ingestDiscordRecovery` takes the channel, the greatest verified snowflake, the messages and an optional `contextOnly` flag. It commits the checkpoint and new originals together. Duplicate and overlapping pages preserve the existing event and advance the checkpoint monotonically. If a caller is holding messages for a later page, it must stop the checkpoint before their IDs.
+
+Intermediate pages enter history as quiet context. On the final page the newest eight new human messages enter one conversation turn and generate a single wake. A replay of previously stored messages generates none. Recovery metadata carries the batch ID and context-only status. Each event retains the original timestamp, author, Discord message ID, reply reference and attachment references. Room sequence records intake order, which can differ from the order people spoke during an outage.
+
 ## Recall
 
 Each source carries its room ID and sequence number. Automatic recall uses the incoming message, recent turns, the thread name, reply context and active job objectives. It combines full-text and embedding matches, then fetches neighboring original messages. A recent dream observation carries citations back to its source rows. Retiring the observation removes it from recall. Missing local encoder weights leave full-text retrieval available.
