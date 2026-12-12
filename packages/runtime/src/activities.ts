@@ -1,7 +1,7 @@
 import { Context } from '@temporalio/activity'
 import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
-import { inferOnBackend, ModelOutputError } from '../../harness/src/index.js'
+import { inferOnBackend, ModelOutputError, type HarnessMessage } from '../../harness/src/index.js'
 import { InferenceConfigError } from '../../harness/src/backends.js'
 import { createInferenceScheduler } from '../../harness/src/inference.js'
 import { InferenceCapacityError, InferenceQuotaError } from '../../harness/src/provider-limits.js'
@@ -10,6 +10,19 @@ import { runCommand } from '../../platform/src/commands.js'
 import type { Store } from '../../storage/src/index.js'
 import type { Activities } from '../../workflows/src/activities.js'
 import { editPersona, PersonaInputError, personaMessages, readPersona } from './persona.js'
+
+function recentImages(messages: HarnessMessage[]) {
+  const seen = new Set<string>()
+  const selected = [...messages].reverse().map(message => {
+    if (message.role !== 'tool' || !message.image) return message
+    const { image, ...text } = message
+    const key = JSON.stringify(image)
+    if (seen.size >= 3 || seen.has(key)) return { ...text, content: text.content + ' (Pixels omitted from this earlier tool result.)' }
+    seen.add(key)
+    return message
+  })
+  return { messages: selected.reverse(), images: seen.size > 0 }
+}
 
 export function activitiesFor(
   kind: 'chat' | 'job', store: Store, control: Pool,
@@ -25,14 +38,21 @@ export function activitiesFor(
       const ctx = Context.current()
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
+        const { messages, images } = recentImages(input.messages)
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
           const layout = input.roomLayout
           return inferOnBackend(backend, {
-            ...input, messages: [...prefix, ...input.messages],
+            ...input, messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
-          }, signal)
-        })
+          }, signal, async image => {
+            const { rows } = await control.query<{ mime_type: string; data: Buffer }>(
+              'SELECT mime_type,data FROM clungus_discord_images WHERE room_id=$1 AND seq=$2 AND attachment_id=$3',
+              [image.roomId, image.seq, image.attachmentId])
+            if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
+            return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
+          })
+        }, images)
       } catch (error) {
         if (error instanceof InferenceCapacityError)
           throw ApplicationFailure.nonRetryable(error.message, 'InferenceCapacity', {retryAfterMs: error.retryAfterMs, reason: error.reason})

@@ -5,12 +5,14 @@ import {
   validateToolCall,
   type AssistantMessage,
   type Api,
+  type ImageContent,
   type Message,
   type Model,
   type ProviderResponse,
   type StreamOptions,
   type Tool,
 } from "@earendil-works/pi-ai";
+import type { DiscordImageRef } from "../../core/src/types.js";
 import { InferenceConfigError, type Backend } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt } from "../../workflows/src/room-memory.js";
@@ -20,7 +22,7 @@ import { providerLimit } from "./provider-limits.js";
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
   | { role: "model"; assistant: AssistantMessage }
-  | { role: "tool"; id: string; name: string; content: string; isError?: boolean };
+  | { role: "tool"; id: string; name: string; content: string; isError?: boolean; image?: DiscordImageRef };
 
 export interface ModelStepInput {
   messages: HarnessMessage[];
@@ -37,16 +39,20 @@ export interface ModelStepResult {
 
 export class ModelOutputError extends Error {}
 
-function toPiMessage(message: HarnessMessage, model: Model<Api>): Message {
+async function toPiMessage(message: HarnessMessage, model: Model<Api>,
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<Message> {
   switch (message.role) {
     case "model":
       return message.assistant;
     case "tool":
+      if (message.image && (!model.input.includes("image") || !loadImage))
+        throw new ModelOutputError("No compatible endpoint or image loader for this attachment.");
       return {
         role: "toolResult",
         toolCallId: message.id,
         toolName: message.name,
-        content: [{ type: "text", text: message.content }],
+        content: [{ type: "text", text: message.content },
+          ...(message.image && loadImage ? [await loadImage(message.image)] : [])],
         isError: message.isError ?? false,
         timestamp: 0,
       };
@@ -76,7 +82,8 @@ export function modelStep(input: ModelStepInput, signal = new AbortController().
   return directScheduler("chat", signal, backend => inferOnBackend(backend, input, signal));
 }
 
-export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal): Promise<ModelStepResult> {
+export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal,
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<ModelStepResult> {
   signal.throwIfAborted();
   const model = backend.model;
   const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
@@ -99,14 +106,15 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
     } catch (error) {
       throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
     }
-    const context = normalizeContext({ messages: packed.messages.map(message => toPiMessage(message, model)), tools });
+    const hasImages = packed.messages.some(message => message.role === "tool" && message.image);
+    const context = normalizeContext({ messages: await Promise.all(packed.messages.map(message => toPiMessage(message, model, loadImage))), tools });
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
       apiKey, maxRetries: 0, transport: "sse", signal, maxTokens,
       fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
       onResponse: metadata => { response = metadata; },
-      ...(input.roomLayout && backend.tokenizer === "llama.cpp" && {
+      ...(input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp" && {
         onPayload: async (payload: unknown) => {
           const count = await renderedTokenCount(backend, payload, apiKey, signal);
           if (count !== undefined && count + maxTokens + 32 > model.contextWindow) {

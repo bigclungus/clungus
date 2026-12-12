@@ -4,6 +4,7 @@ import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayInte
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
+import { discordImage } from './images.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
@@ -58,7 +59,9 @@ function incoming(message: Message, allowed: Set<string>): InboundMessage | unde
   };
   if (!isAllowed(route, allowed)) return;
 
-  const attachments = message.attachments.map(file => ({ name: file.name, url: file.url }));
+  const attachments = message.attachments.map(file => ({
+    id: file.id, name: file.name, ...(file.contentType && { contentType: file.contentType }),
+  }));
   const replyToId = message.type === MessageType.Reply ? message.reference?.messageId : undefined;
   return {
     id: message.id,
@@ -208,16 +211,24 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
     throw error;
   }
 
+  async function verifyRoute(route: Route) {
+    if (!isAllowed(route, allowed)) throw new Error('Room is not enabled.');
+    const channel = await client.channels.fetch(route.channelId, { force: true });
+    if (!channel || ('guildId' in channel ? channel.guildId : null) !== route.guildId ||
+        (channel.isThread() ? channel.parentId : null) !== route.parentId) {
+      throw new Error('Discord room no longer matches the recorded route.');
+    }
+  }
   return {
     async performAction(route: Route, action: DiscordAction, resolveMessage: (seq: number) => Promise<string | undefined>,
       check: () => Promise<void>, signal: AbortSignal): Promise<string> {
-      if (action.roomId !== 'discord:' + route.channelId || !isAllowed(route, allowed)) throw new Error('Room is not enabled.');
-      const channel = await client.channels.fetch(route.channelId, { force: true });
-      if (!channel || ('guildId' in channel ? channel.guildId : null) !== route.guildId ||
-          (channel.isThread() ? channel.parentId : null) !== route.parentId) {
-        throw new Error('Discord room no longer matches the recorded route.');
-      }
+      if (action.roomId !== 'discord:' + route.channelId) throw new Error('Room is not enabled.');
+      await verifyRoute(route);
       return applyDiscordAction(client.rest, route, action, resolveMessage, check, signal);
+    },
+    async findImage(route: Route, messageId: string, name: string | undefined, signal: AbortSignal) {
+      await verifyRoute(route);
+      return discordImage(client.rest, route.channelId, messageId, name, signal);
     },
     updatePresence(activity: PresenceActivity): void {
       if (!client.isReady()) return;

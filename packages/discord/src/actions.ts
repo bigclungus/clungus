@@ -1,5 +1,5 @@
 import { DiscordAPIError, Routes, type REST } from 'discord.js'
-import type { Route } from '../../core/src/types.js'
+import type { DiscordImageRef, Route } from '../../core/src/types.js'
 
 export interface DiscordAction {
   roomId: string
@@ -10,6 +10,8 @@ export interface DiscordAction {
 
 export interface DiscordActionActivities {
   performDiscordAction(action: DiscordAction): Promise<string>
+  openDiscordImage(action: { roomId: string; jobId?: string; seq: number; name?: string }):
+    Promise<{ content: string; image: DiscordImageRef }>
 }
 
 const snowflake = /^[1-9][0-9]{0,19}$/

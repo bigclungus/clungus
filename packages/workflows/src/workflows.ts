@@ -22,7 +22,7 @@ import type { DiscordAction, DiscordActionActivities } from "../../discord/src/a
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools } from "./tools.js";
+import { attachmentTool, chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -52,7 +52,8 @@ const effects = proxyActivities<Pick<Activities, "toolStep">>({
 });
 
 type Call = ModelStepResult["calls"][number];
-type BoundCall = (call: Call, index: number) => Promise<string>;
+type ToolOutput = string | Awaited<ReturnType<DiscordActionActivities["openDiscordImage"]>>;
+type BoundCall = (call: Call, index: number) => Promise<ToolOutput>;
 type Gate = () => Promise<void>;
 
 const discord = proxyActivities<DiscordActionActivities>({
@@ -71,6 +72,20 @@ async function actOnDiscord(action: DiscordAction) {
     if (isCancellation(error)) throw error;
     const reason = modelFailure(error)?.message;
     throw new Error(reason || "Could not confirm the Discord action.");
+  }
+}
+
+async function openAttachment(input: RoomInput & { jobId?: string }, args: Call["args"]) {
+  const { seq, name } = args;
+  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1 || seq > 2_147_483_647 ||
+      (name !== undefined && (typeof name !== "string" || !name || name.length > 256))) {
+    throw new Error("Supply a positive room seq and an optional exact attachment name or ID.");
+  }
+  try {
+    return await discord.openDiscordImage({ roomId: input.roomId, jobId: input.jobId, seq, name });
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    throw new Error(modelFailure(error)?.message || "Could not open the Discord attachment.");
   }
 }
 
@@ -160,16 +175,17 @@ async function dispatchShell(
 async function toolRound(step: ModelStepResult, invoke: BoundCall): Promise<HarnessMessage[]> {
   const messages: HarnessMessage[] = [{ role: "model", assistant: step.assistant }];
   for (const [index, call] of step.calls.entries()) {
-    let content: string;
+    let output: ToolOutput;
     let isError = false;
     try {
-      content = await invoke(call, index);
+      output = await invoke(call, index);
     } catch (error) {
       if (isCancellation(error) || error instanceof UncertainEffect) throw error;
-      content = error instanceof Error ? error.message : "Tool failed.";
+      output = error instanceof Error ? error.message : "Tool failed.";
       isError = true;
     }
-    messages.push({ role: "tool", id: call.id, name: call.name, content, isError });
+    messages.push({ role: "tool", id: call.id, name: call.name, isError,
+      ...(typeof output === "string" ? { content: output } : output) });
   }
   return messages;
 }
@@ -268,6 +284,8 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     let tools = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
     const allowDiscord = patched("discord-self-actions-v1");
     if (allowDiscord && !finishOnly) tools = [...tools, ...discordTools];
+    const allowImages = patched("discord-attachments-v1");
+    if (allowImages && !finishOnly) tools = [...tools, attachmentTool];
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const prompt = batch.memory
       ? assembleRoomPrompt(batch.memory, [messages[0]!, { role: "system", content: batch.recovered
@@ -284,6 +302,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
       if (allowDiscord && isDiscordAction(call.name)) {
         const result = await actOnDiscord({ roomId: input.roomId, name: call.name, args: call.args });
         reactionOnly = call.name === "add_reaction" && step.calls.length === 1 && call.args.replyWithText !== true;
@@ -479,8 +498,10 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       }
       let step: ModelStepResult;
       const allowDiscord = patched("discord-self-actions-v1");
+      const allowImages = patched("discord-attachments-v1");
       let tools = memory ? jobMemoryTools : jobTools;
       if (allowDiscord) tools = [...tools, ...discordTools];
+      if (allowImages) tools = [...tools, attachmentTool];
       runRounds++;
       try {
         step = await model.modelStep(memory
@@ -507,6 +528,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
         const operationId = `${input.jobId}/step/${round}/${index}`;
+        if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
         if (allowDiscord && isDiscordAction(call.name)) {
           return actOnDiscord({ roomId: input.roomId, jobId: input.jobId, name: call.name, args: call.args });
         }

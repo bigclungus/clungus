@@ -15,9 +15,17 @@ Every endpoint has a `provider`, `model` and positive integer `slots`. For `open
 
 Cloud API keys default to `OPENAI_API_KEY` and `OPENROUTER_API_KEY`. Set `apiKeyEnv` on an endpoint to name a different environment variable. Compatible endpoints use the specified credential or a fixed placeholder for a keyless server.
 
+## Discord images
+
+`open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
+
+Configure an optional `pools.vision` list of endpoint IDs for turns containing image tool results. OpenAI-compatible vision endpoints need `"images": true` and a fixed model that accepts image content parts with tools. On trashcan-ai, `qwen4-35b-a3b` uses the matching Qwen4 projector and a 1024-token per-image limit. Send this route directly to the Tailscale API. Ordinary chat and jobs can continue using RelayPool.
+
+## Inference scheduling
+
 An endpoint in a pool may receive **the entire turn**, including room history, persona and tool results. Adding a hosted endpoint to the catalog takes no effect until its ID appears in that kind's pool. Replace the config file by atomic rename. Admission reads a fresh snapshot, and a queued turn checks for changes at least once per second while waiting. An in-flight call finishes on the selected backend. Later turns can switch, even in the middle of a job. Pi adapts tool-call IDs with their results and drops incompatible reasoning blocks on cross-model replay.
 
-Chat and job workers in one process share a scheduler. It selects the eligible endpoint with the lowest fraction of slots in use and rotates equal-load endpoints. Aliases for one API root share a slot budget. The job queue leaves one chat slot free from jobs wherever the configured capacity permits. A single shared slot serves both kinds. Each kind observes FIFO order, and a waiting job gets priority after four chat admissions when it can run. Additional worker processes and direct router clients have independent budgets.
+Chat and job workers in one process share a scheduler. It selects the eligible endpoint with the lowest fraction of slots in use and rotates equal-load endpoints. Aliases for one API root share a slot budget. The job queue leaves one chat slot free from jobs wherever the configured capacity permits. A single shared slot serves both kinds. The scheduler considers the oldest eligible request in each queue, and a waiting job gets priority after four chat admissions when it can run. Additional worker processes and direct router clients have independent budgets.
 
 Conversation compaction runs as a separate Temporal workflow. It uses spare job-pool capacity and yields an occupied endpoint when a chat or job needs that slot. An interrupted summary leaves its source range available for the next scan. A completed summary cites the original room sequence numbers, and the archive retains every original message.
 

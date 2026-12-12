@@ -178,7 +178,8 @@ function selectMemory(memory: RoomMemory, budget: number, count: Counter): Visib
 }
 
 function messageCost(message: HarnessMessage, count: Counter) {
-  return 8 + count("content" in message ? message.content : JSON.stringify(message.assistant));
+  return 8 + count("content" in message ? message.content : JSON.stringify(message.assistant)) +
+    (message.role === "tool" && message.image ? 1280 : 0);
 }
 
 function groupExchanges(messages: HarnessMessage[]): HarnessMessage[][] {
@@ -203,7 +204,8 @@ function selectExchanges(blocks: HarnessMessage[][], budget: number, count: Coun
     if (!chosen.length) {
       const calls = block.filter(m => m.role === "tool");
       const head = block[0]!;
-      const resultRoom = budget - messageCost(head, count) - calls.length * 16;
+      const imageCost = calls.filter(m => m.image).length * 1280;
+      const resultRoom = budget - messageCost(head, count) - calls.length * 16 - imageCost;
       if (head.role === "model" && calls.length && resultRoom >= calls.length * 32) {
         chosen.push([head, ...calls.map(m => ({ ...m,
           content: clip(m.content, Math.floor(resultRoom / calls.length), count) }))]);

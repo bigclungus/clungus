@@ -24,6 +24,16 @@ CREATE INDEX IF NOT EXISTS clungus_discord_receipts ON clungus_events
     (room_id, (metadata->>'messageId')) WHERE kind='delivered';
 CREATE INDEX IF NOT EXISTS clungus_parent_rooms ON clungus_rooms ((route->>'parentId'));
 
+CREATE TABLE IF NOT EXISTS clungus_discord_images (
+    room_id text NOT NULL,
+    seq integer NOT NULL,
+    attachment_id text NOT NULL,
+    mime_type text NOT NULL,
+    data bytea NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 8388608),
+    PRIMARY KEY (room_id, seq, attachment_id),
+    FOREIGN KEY (room_id, seq) REFERENCES clungus_events (room_id, seq) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS clungus_discord_admissions (
     admitted_id text PRIMARY KEY,
     baseline numeric(20,0) NOT NULL CHECK (baseline BETWEEN 0 AND 18446744073709551615)

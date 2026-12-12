@@ -17,7 +17,7 @@ export interface Backend {
   apiKeyEnv?: string;
   tokenizer?: "llama.cpp";
 }
-export interface Pools { chat: Backend[]; job: Backend[] }
+export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
 
 const hosted: Record<"openai" | "openrouter", Provider> = {
   openai: openaiProvider(), openrouter: openrouterProvider(),
@@ -46,7 +46,7 @@ function positive(value: unknown, label: string): number {
 }
 
 function backend(id: string, value: unknown): Backend {
-  const config = object(value, id, ["provider", "baseUrl", "model", "slots", "apiKeyEnv", "contextWindow", "maxTokens", "tokenizer"]);
+  const config = object(value, id, ["provider", "baseUrl", "model", "slots", "apiKeyEnv", "contextWindow", "maxTokens", "tokenizer", "images"]);
   const provider = config.provider;
   const name = string(config.model, `${id}.model`);
   const slots = positive(config.slots, `${id}.slots`);
@@ -55,7 +55,7 @@ function backend(id: string, value: unknown): Backend {
     throw new InferenceConfigError(`Expected an environment variable name for ${id}.apiKeyEnv`);
   }
   if (provider === "openai" || provider === "openrouter") {
-    if (config.baseUrl !== undefined || config.contextWindow !== undefined || config.maxTokens !== undefined || config.tokenizer !== undefined) {
+    if (config.baseUrl !== undefined || config.contextWindow !== undefined || config.maxTokens !== undefined || config.tokenizer !== undefined || config.images !== undefined) {
       throw new InferenceConfigError(`${id} uses its provider's registered URL and model limits`);
     }
     const client = hosted[provider];
@@ -65,6 +65,8 @@ function backend(id: string, value: unknown): Backend {
       apiKeyEnv: apiKeyEnv ?? (provider === "openai" ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY") };
   }
   if (provider !== "openai-compatible") throw new InferenceConfigError(`Unknown provider for ${id}`);
+  if (config.images !== undefined && typeof config.images !== "boolean")
+    throw new InferenceConfigError(`Expected a boolean for ${id}.images`);
   if (config.tokenizer !== undefined && config.tokenizer !== "llama.cpp") throw new InferenceConfigError(`Unknown tokenizer for ${id}`);
   const url = URL.parse(string(config.baseUrl, `${id}.baseUrl`));
   if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -77,7 +79,7 @@ function backend(id: string, value: unknown): Backend {
   if (maxTokens > contextWindow) throw new InferenceConfigError(`${id}.maxTokens exceeds contextWindow`);
   const model: Model<"openai-completions"> = {
     id: name, name, provider: providerId, api: "openai-completions", baseUrl,
-    reasoning: true, input: ["text"], contextWindow, maxTokens,
+    reasoning: true, input: config.images ? ["text", "image"] : ["text"], contextWindow, maxTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: { maxTokensField: "max_tokens", supportsStore: false, supportsReasoningEffort: false, supportsDeveloperRole: false },
   };
@@ -103,7 +105,7 @@ export function readPools(singleEndpointSlots?: number): Pools {
   const path = process.env.CLUNGUS_INFERENCE_CONFIG;
   if (!path) {
     const local = localBackend(singleEndpointSlots);
-    return { chat: [local], job: [local] };
+    return { chat: [local], job: [local], vision: [] };
   }
   let source: string;
   let data: unknown;
@@ -126,17 +128,19 @@ export function readPools(singleEndpointSlots?: number): Pools {
     capacities.set(entry.capacityKey, entry.slots);
     endpoints.set(id, entry);
   }
-  const pools = object(config.pools, "pools", ["chat", "job"]);
-  function members(kind: Kind): Backend[] {
-    const ids = pools[kind];
+  const pools = object(config.pools, "pools", ["chat", "job", "vision"]);
+  function members(kind: keyof Pools): Backend[] {
+    const ids = pools[kind] ?? (kind === "vision" ? [] : undefined);
     if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new InferenceConfigError(`Invalid ${kind} pool`);
     return ids.map(id => {
       const entry = endpoints.get(id);
       if (!entry) throw new InferenceConfigError(`Unknown endpoint in ${kind} pool`);
+      if (kind === "vision" && !entry.model.input.includes("image"))
+        throw new InferenceConfigError(`Endpoint ${id} in the vision pool must accept images`);
       return entry;
     });
   }
-  const resolved = { chat: members("chat"), job: members("job") };
+  const resolved = { chat: members("chat"), job: members("job"), vision: members("vision") };
   lastConfig = { source, pools: resolved };
   return resolved;
 }

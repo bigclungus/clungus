@@ -22,8 +22,8 @@ function configure(t) {
     unlinkSync(path);
     rmdirSync(directory);
   });
-  return (endpoints, chat, job = chat) => {
-    writeFileSync(path + ".next", JSON.stringify({ endpoints, pools: { chat, job } }));
+  return (endpoints, chat, job = chat, vision) => {
+    writeFileSync(path + ".next", JSON.stringify({ endpoints, pools: { chat, job, vision } }));
     renameSync(path + ".next", path);
   };
 }
@@ -188,6 +188,41 @@ function sse(events) {
 function completion(delta, finish) {
   return sse([{ choices: [{ index: 0, delta, finish_reason: finish }] }]);
 }
+
+test("image tool results go to the explicit vision pool without blocking normal chat", async t => {
+  configure(t)({ ...fixtures, b: { ...fixtures.b, images: true, slots: 1 } }, ["a"], ["a"], ["b"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const loaded = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(String(url), "http://b.invalid/v1/chat/completions");
+    const { messages } = JSON.parse(options.body);
+    assert.ok(messages.some(m => m.role === "tool" && m.tool_call_id === "picked"));
+    assert.ok(messages.some(m => m.role === "user" && Array.isArray(m.content) &&
+      m.content.some(part => part.type === "image_url" && part.image_url.url === "data:image/png;base64,cGl4ZWxz")));
+    return completion({ content: "yellow" }, "stop");
+  });
+  const image = { roomId: "discord:123", seq: 1, attachmentId: "456" };
+  const first = run("chat", signal, async () => { loaded.resolve(); return finish.promise; }, true);
+  await loaded.promise;
+  const vision = run("job", signal, (endpoint, admitted) => inferOnBackend(endpoint, {
+    tools,
+    messages: [{ role: "user", content: "Inspect an attachment" },
+      { role: "model", assistant: { role: "assistant", api: endpoint.model.api, model: endpoint.model.id,
+        provider: endpoint.model.provider, content: [{ type: "toolCall", id: "picked", name: "read_label", arguments: {} }] } },
+      { role: "tool", id: "picked", name: "read_label", content: "image opened", image }],
+  }, admitted, async ref => {
+    assert.deepEqual(ref, image);
+    return { type: "image", mimeType: "image/png", data: "cGl4ZWxz" };
+  }), true);
+  assert.equal(await run("chat", signal, async endpoint => endpoint.id), "a");
+  finish.resolve("done");
+  await first;
+  const inspected = await vision;
+  assert.equal(inspected.route.endpoint, "b");
+  assert.equal(inspected.text, "yellow");
+});
 
 test("an in-flight Responses tool turn can continue on OpenRouter and a private endpoint", async t => {
   const write = configure(t);

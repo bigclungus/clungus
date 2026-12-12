@@ -44,3 +44,7 @@ export const discordTools = [
   tool("set_nickname", "Change your own nickname in this Discord server. Up to 32 characters. Use an empty string to clear it.", { nickname: text }, ["nickname"]),
   tool("add_reaction", "React to a message in this channel or thread with one Unicode or custom emoji. Supply its local seq or its Discord messageId as a string. In chat a successful reaction alone finishes your reply. Set replyWithText to true to also speak.", { emoji: text, seq: { type: "integer" }, messageId: text, replyWithText: { type: "boolean" } }, ["emoji"]),
 ];
+
+export const attachmentTool = tool("open_attachment",
+  "See an attached Discord image as pixels. Open it when someone asks about an upload or replies to a screenshot. Use the original message seq from this room, including a replied-to message. For multiple uploads, provide the exact filename or attachment ID.",
+  { seq: { type: "integer" }, name: text }, ["seq"]);

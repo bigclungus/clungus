@@ -15,5 +15,11 @@ export interface InboundMessage {
   content: string
   createdAt: string
   replyToId?: string
-  attachments?: { name: string; url: string }[]
+  attachments?: { id: string; name: string; contentType?: string }[]
+}
+
+export interface DiscordImageRef {
+  roomId: string
+  seq: number
+  attachmentId: string
 }

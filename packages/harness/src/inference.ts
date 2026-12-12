@@ -4,6 +4,7 @@ import type { ModelStepResult } from "./index.js";
 
 interface Request {
   signal: AbortSignal;
+  images: boolean;
   work: (backend: Backend, signal: AbortSignal) => Promise<ModelStepResult>;
   resolve: (result: ModelStepResult) => void;
   reject: (reason: unknown) => void;
@@ -54,7 +55,6 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
 
   function candidate(kind: Priority, pools: Pools) {
     if (!queues[kind].size) return;
-    const pool = kind === "maintenance" ? "job" : kind;
     const chatHosts = new Map(pools.chat.map(b => [b.capacityKey, b.slots]));
     let chatCapacity = 0;
     let chatSlotsWithoutJobs = 0;
@@ -65,12 +65,25 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     // A shared single slot must serve both kinds. With an alternative job host or
     // multiple chat slots, retain one chat slot across the entire chat pool.
     const reserve = chatCapacity > 1 || pools.job.some(b => !chatHosts.has(b.capacityKey));
-    const available = pools[pool].filter(b =>
-      busyUntil(b, kind) <= Date.now() &&
-      (active.get(b.capacityKey)?.total ?? 0) < b.slots
-      && (pool !== "job" || !reserve || !chatHosts.has(b.capacityKey) || chatSlotsWithoutJobs > 1));
     const load = (b: Backend) => (active.get(b.capacityKey)?.total ?? 0) / b.slots;
-    return available.sort((a, b) => load(a) - load(b) || (lastUsed.get(a.id) ?? 0) - (lastUsed.get(b.id) ?? 0))[0];
+    for (const request of queues[kind]) {
+      const backend = members(kind, request, pools).filter(b =>
+        busyUntil(b, kind) <= Date.now() &&
+        (active.get(b.capacityKey)?.total ?? 0) < b.slots
+        && (kind === "chat" || !reserve || !chatHosts.has(b.capacityKey) || chatSlotsWithoutJobs > 1))
+        .sort((a, b) => load(a) - load(b) || (lastUsed.get(a.id) ?? 0) - (lastUsed.get(b.id) ?? 0))[0];
+      if (backend) return { request, backend };
+    }
+  }
+
+  function members(kind: Priority, request: Request, pools: Pools) {
+    return request.images ? pools.vision : pools[kind === "maintenance" ? "job" : kind];
+  }
+
+  function rejectRequest(kind: Priority, request: Request, error: unknown) {
+    queues[kind].delete(request);
+    request.stopListening();
+    request.reject(error);
   }
 
   function rejectQueue(queue: Set<Request>, error: unknown) {
@@ -96,33 +109,35 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         rejectQueue(queues.maintenance, error);
         return;
       }
-      for (const kind of ["chat", "job"] as const) {
-        if (!pools[kind].length) rejectQueue(queues[kind], new InferenceConfigError(`The ${kind} pool is empty`));
-      }
-      if (!pools.job.length) rejectQueue(queues.maintenance, new InferenceConfigError("The maintenance pool uses the empty job pool"));
       for (const priority of ["chat", "job", "maintenance"] as const) {
-        const members = pools[priority === "maintenance" ? "job" : priority];
-        if (!queues[priority].size || !members.length) continue;
-        const earliest = members.reduce((a, b) => busyUntil(a, priority) <= busyUntil(b, priority) ? a : b);
-        const wait = busyUntil(earliest, priority) - Date.now();
-        if (wait > 0) rejectQueue(queues[priority], priority === "maintenance"
-          ? new MaintenanceDeferred("Waiting for foreground inference to regain capacity")
-          : new InferenceCapacityError(wait, pressure.get(earliest.capacityKey)!.reason));
+        for (const request of queues[priority]) {
+          const eligible = members(priority, request, pools);
+          if (!eligible.length) {
+            rejectRequest(priority, request, new InferenceConfigError(request.images ?
+              "No vision backend is configured for images." : `The ${priority} inference pool is empty.`));
+            continue;
+          }
+          const earliest = eligible.reduce((a, b) => busyUntil(a, priority) <= busyUntil(b, priority) ? a : b);
+          const wait = busyUntil(earliest, priority) - Date.now();
+          if (wait > 0) rejectRequest(priority, request, priority === "maintenance"
+            ? new MaintenanceDeferred("Waiting for foreground inference to regain capacity")
+            : new InferenceCapacityError(wait, pressure.get(earliest.capacityKey)!.reason));
+        }
       }
       const chat = candidate("chat", pools);
       const job = candidate("job", pools);
       const foreground = job && (!chat || chatsAheadOfJob >= 4) ? "job" : "chat";
       const kind = chat || job ? foreground : "maintenance";
-      const backend = kind === "maintenance" ? candidate(kind, pools) : kind === "chat" ? chat : job;
+      const selection = kind === "maintenance" ? candidate(kind, pools) : kind === "chat" ? chat : job;
       // On a shared single slot, abort speculative work when a foreground call
       // needs the host. The slot is released only after the provider returns.
       for (const waiting of ["chat", "job"] as const) {
         if (!queues[waiting].size || (waiting === "chat" ? chat : job)) continue;
         const running = [...maintenance].find(([controller, host]) => !controller.signal.aborted &&
-          pools[waiting].some(b => b.capacityKey === host));
+          [...queues[waiting]].some(request => members(waiting, request, pools).some(b => b.capacityKey === host)));
         running?.[0].abort(new MaintenanceDeferred("Foreground inference needs this endpoint"));
       }
-      if (!backend) {
+      if (!selection) {
         // A newly added host can release waiting work even when older calls are still running.
         if ((pressure.size || process.env.CLUNGUS_INFERENCE_CONFIG) && (queues.chat.size || queues.job.size || queues.maintenance.size)) {
           reload = setTimeout(drain, 1000);
@@ -130,7 +145,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         return;
       }
       const queue = queues[kind];
-      const request = queue.values().next().value!;
+      const { request, backend } = selection;
       queue.delete(request);
       request.stopListening();
       chatsAheadOfJob = kind === "chat" && queues.job.size ? chatsAheadOfJob + 1 : 0;
@@ -165,7 +180,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     }
   }
 
-  return function run(kind: Priority, signal: AbortSignal, work: Request["work"]): Promise<ModelStepResult> {
+  return function run(kind: Priority, signal: AbortSignal, work: Request["work"], images = false): Promise<ModelStepResult> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const queue = queues[kind];
@@ -175,7 +190,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         if (!queues.chat.size && !queues.job.size && !queues.maintenance.size) clearTimeout(reload);
         reject(signal.reason);
       }
-      const request: Request = { signal, work, resolve, reject, stopListening: () => signal.removeEventListener("abort", cancel) };
+      const request: Request = { signal, images, work, resolve, reject, stopListening: () => signal.removeEventListener("abort", cancel) };
       queue.add(request);
       signal.addEventListener("abort", cancel, { once: true });
       drain();
