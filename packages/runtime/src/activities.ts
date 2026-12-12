@@ -4,6 +4,7 @@ import type { Pool } from 'pg'
 import { inferOnBackend, ModelOutputError } from '../../harness/src/index.js'
 import { InferenceConfigError } from '../../harness/src/backends.js'
 import { createInferenceScheduler } from '../../harness/src/inference.js'
+import { InferenceCapacityError, InferenceQuotaError } from '../../harness/src/provider-limits.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { runCommand } from '../../platform/src/commands.js'
 import type { Store } from '../../storage/src/index.js'
@@ -25,7 +26,7 @@ export function activitiesFor(
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
-          const prefix = personaMessages(await readPersona())
+          const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
           const layout = input.roomLayout
           return inferOnBackend(backend, {
             ...input, messages: [...prefix, ...input.messages],
@@ -33,6 +34,10 @@ export function activitiesFor(
           }, signal)
         })
       } catch (error) {
+        if (error instanceof InferenceCapacityError)
+          throw ApplicationFailure.nonRetryable(error.message, 'InferenceCapacity', {retryAfterMs: error.retryAfterMs, reason: error.reason})
+        if (error instanceof InferenceQuotaError)
+          throw ApplicationFailure.nonRetryable(error.message, 'InferenceQuota')
         if (error instanceof ModelOutputError || error instanceof InferenceConfigError)
           throw ApplicationFailure.nonRetryable(error.message, error.constructor.name)
         throw error

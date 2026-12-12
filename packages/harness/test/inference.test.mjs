@@ -5,6 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { createInferenceScheduler, MaintenanceDeferred } from "../../../dist/packages/harness/src/inference.js";
+import { InferenceCapacityError, InferenceQuotaError } from "../../../dist/packages/harness/src/provider-limits.js";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import { inferOnBackend, ModelOutputError } from "../../../dist/packages/harness/src/index.js";
 
 function configure(t) {
@@ -85,6 +89,98 @@ test("shared capacity, reservation, cancellation and replacement while queued", 
 });
 
 const tools = [{ name: "read_label", description: "Read a label", parameters: { type: "object", properties: {} } }];
+
+test("HTTP 429 schedules retry regardless of body; other statuses cannot manufacture capacity", async t => {
+  configure(t)(fixtures, ["a"]);
+  const run = createInferenceScheduler();
+  const endpoint = await run("chat", AbortSignal.timeout(1000), async selected => selected);
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  const infer = () => inferOnBackend(endpoint, { messages: [{role:"user",content:"fixture"}], tools: [] }, AbortSignal.timeout(3000));
+  for (const [body, reason] of [
+    ["", "rate_limit"],
+    [JSON.stringify({error:{message:"too many requests"}}), "rate_limit"],
+    [JSON.stringify({error:{code:"insufficient_quota",message:"No balance"}}), "quota"],
+    [JSON.stringify({error:{message:"all available pool members are at capacity; retry shortly"}}), "capacity"],
+  ]) {
+    response = new Response(body, { status: 429, headers: {"Content-Type":"application/json","Retry-After":"86400"} });
+    await assert.rejects(infer(), error => error instanceof InferenceCapacityError && error.reason === reason && error.retryAfterMs === 86400000);
+  }
+  response = Response.json({error:{message:"insufficient balance"}}, {status:402});
+  await assert.rejects(infer(), InferenceQuotaError);
+  response = Response.json({error:{message:"429 all available pool members are at capacity; retry shortly"}}, {status:400});
+  await assert.rejects(infer(), error => !(error instanceof InferenceCapacityError));
+});
+
+test("a quota 429 preserves a day-long cooldown and leaves running maintenance alone", async t => {
+  configure(t)(fixtures, ["a"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(3000);
+  const finish = Promise.withResolvers();
+  let interrupted = false;
+  const background = run("maintenance", signal, async (_endpoint, admitted) => {
+    admitted.addEventListener("abort", () => { interrupted = true; }, {once:true});
+    return finish.promise;
+  });
+  const daily = 24 * 60 * 60 * 1000;
+  await assert.rejects(run("chat", signal, async () => { throw new InferenceCapacityError(daily, "quota"); }), InferenceCapacityError);
+  await assert.rejects(run("chat", signal, () => assert.fail("tried before daily reset")), error =>
+    error instanceof InferenceCapacityError && error.reason === "quota" &&
+    error.retryAfterMs <= daily && error.retryAfterMs >= daily - 1000);
+  assert.equal(interrupted, false);
+  finish.resolve("done");
+  assert.equal(await background, "done");
+});
+
+test("a real 429 releases the slot, reclaims maintenance, honors Retry-After and returns one validated tool call", async t => {
+  const writes = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    writes.push({ at: Date.now(), body: JSON.parse(body) });
+    if (writes.length === 1) {
+      res.writeHead(429, { "X-RelayPool-Reason": "capacity", "Retry-After":"1", "Content-Type":"application/json" });
+      res.end(JSON.stringify({error:{message:"all available pool members are at capacity; retry shortly"}}));
+      return;
+    }
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    const event = {choices:[{index:0,delta:{tool_calls:[{index:0,id:"only-call",type:"function",
+      function:{name:"read_label",arguments:"{}"}}]},finish_reason:"tool_calls"}]};
+    res.end("data: " + JSON.stringify(event) + "\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  configure(t)({relay:{...fixtures.a, baseUrl:`http://127.0.0.1:${server.address().port}/v1`, slots:2}}, ["relay"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(6000);
+  const started = Promise.withResolvers();
+  const background = run("maintenance", signal, async (_endpoint, admitted) => {
+    started.resolve();
+    await new Promise((_,reject) => admitted.addEventListener("abort", () => reject(admitted.reason), {once:true}));
+  });
+  const yielded = assert.rejects(background, /Foreground inference needs capacity/);
+  await started.promise;
+  const input = {messages:[{role:"user",content:"Read a label"}], tools};
+  const submit = () => run("chat", signal, (endpoint, admitted) => inferOnBackend(endpoint, input, admitted));
+  let retryAfterMs;
+  await assert.rejects(submit(), error => {
+    retryAfterMs = error.retryAfterMs;
+    return error instanceof InferenceCapacityError && error.reason === "capacity" && retryAfterMs === 1000;
+  });
+  await yielded;
+  await assert.rejects(run("maintenance", signal, () => assert.fail("maintenance reclaimed slot")), /regain capacity/);
+  // Another foreground caller can return to Temporal immediately while the host cools.
+  await assert.rejects(submit(), InferenceCapacityError);
+  assert.equal(writes.length, 1);
+  await sleep(retryAfterMs);
+  const turn = await submit();
+  assert.deepEqual(turn.calls, [{id:"only-call",name:"read_label",args:{}}]);
+  assert.equal(writes.length, 2);
+  assert.ok(writes[1].at - writes[0].at >= 1000);
+  assert.deepEqual(writes[1].body, writes[0].body);
+  assert.equal(await run("maintenance", signal, async () => "available"), "available");
+});
 function sse(events) {
   return new Response(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""),
     { headers: { "content-type": "text/event-stream" } });

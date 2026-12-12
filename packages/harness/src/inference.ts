@@ -1,4 +1,5 @@
 import { InferenceConfigError, readPools, type Backend, type Kind, type Pools } from "./backends.js";
+import { InferenceCapacityError } from "./provider-limits.js";
 import type { ModelStepResult } from "./index.js";
 
 interface Request {
@@ -18,9 +19,38 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
   // Physical capacity survives renaming an endpoint or changing its model.
   const active = new Map<string, { total: number; jobs: number }>();
   const lastUsed = new Map<string, number>();
+  const pressure = new Map<string, { retryAt: number; maintenanceAfter: number; generation: number; reason: InferenceCapacityError["reason"]; foreground?: Kind }>();
   let sequence = 0;
   let chatsAheadOfJob = 0;
   let reload: ReturnType<typeof setTimeout> | undefined;
+
+  function busyUntil(b: Backend, kind: Priority) {
+    const p = pressure.get(b.capacityKey);
+    return p ? (kind === "maintenance" ? Math.max(p.retryAt, p.maintenanceAfter) : p.retryAt) : 0;
+  }
+
+  function noteCapacity(host: string, kind: Priority, error: InferenceCapacityError) {
+    const now = Date.now();
+    const retryAt = now + Math.max(250, error.retryAfterMs ?? 1000);
+    const reclaim = kind !== "maintenance" && error.reason === "capacity";
+    const prior = pressure.get(host);
+    pressure.set(host, {
+      retryAt: Math.max(retryAt, prior?.retryAt ?? 0),
+      maintenanceAfter: Math.max(reclaim ? Math.max(now + 150_000, retryAt + 1000) : retryAt, prior?.maintenanceAfter ?? 0),
+      generation: ++sequence,
+      reason: error.reason,
+      foreground: prior?.foreground === "chat" || kind === "chat" ? "chat" : kind === "job" ? "job" : prior?.foreground,
+    });
+    if (reclaim) {
+      // The external pool can have fewer free slots than our local limit.
+      for (const [controller, runningHost] of maintenance) {
+        if (runningHost === host && !controller.signal.aborted) {
+          controller.abort(new MaintenanceDeferred("Foreground inference needs capacity on this endpoint"));
+          break;
+        }
+      }
+    }
+  }
 
   function candidate(kind: Priority, pools: Pools) {
     if (!queues[kind].size) return;
@@ -36,6 +66,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     // multiple chat slots, retain one chat slot across the entire chat pool.
     const reserve = chatCapacity > 1 || pools.job.some(b => !chatHosts.has(b.capacityKey));
     const available = pools[pool].filter(b =>
+      busyUntil(b, kind) <= Date.now() &&
       (active.get(b.capacityKey)?.total ?? 0) < b.slots
       && (pool !== "job" || !reserve || !chatHosts.has(b.capacityKey) || chatSlotsWithoutJobs > 1));
     const load = (b: Backend) => (active.get(b.capacityKey)?.total ?? 0) / b.slots;
@@ -52,6 +83,9 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
 
   function drain() {
     clearTimeout(reload);
+    for (const [host, p] of pressure) {
+      if (Math.max(p.retryAt, p.maintenanceAfter) <= Date.now()) pressure.delete(host);
+    }
     while (queues.chat.size || queues.job.size || queues.maintenance.size) {
       let pools: Pools;
       try {
@@ -66,6 +100,15 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         if (!pools[kind].length) rejectQueue(queues[kind], new InferenceConfigError(`The ${kind} pool is empty`));
       }
       if (!pools.job.length) rejectQueue(queues.maintenance, new InferenceConfigError("The maintenance pool uses the empty job pool"));
+      for (const priority of ["chat", "job", "maintenance"] as const) {
+        const members = pools[priority === "maintenance" ? "job" : priority];
+        if (!queues[priority].size || !members.length) continue;
+        const earliest = members.reduce((a, b) => busyUntil(a, priority) <= busyUntil(b, priority) ? a : b);
+        const wait = busyUntil(earliest, priority) - Date.now();
+        if (wait > 0) rejectQueue(queues[priority], priority === "maintenance"
+          ? new MaintenanceDeferred("Waiting for foreground inference to regain capacity")
+          : new InferenceCapacityError(wait, pressure.get(earliest.capacityKey)!.reason));
+      }
       const chat = candidate("chat", pools);
       const job = candidate("job", pools);
       const foreground = job && (!chat || chatsAheadOfJob >= 4) ? "job" : "chat";
@@ -81,7 +124,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       }
       if (!backend) {
         // A newly added host can release waiting work even when older calls are still running.
-        if (process.env.CLUNGUS_INFERENCE_CONFIG && (queues.chat.size || queues.job.size || queues.maintenance.size)) {
+        if ((pressure.size || process.env.CLUNGUS_INFERENCE_CONFIG) && (queues.chat.size || queues.job.size || queues.maintenance.size)) {
           reload = setTimeout(drain, 1000);
         }
         return;
@@ -91,7 +134,8 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       queue.delete(request);
       request.stopListening();
       chatsAheadOfJob = kind === "chat" && queues.job.size ? chatsAheadOfJob + 1 : 0;
-      lastUsed.set(backend.id, ++sequence);
+      const admission = ++sequence;
+      lastUsed.set(backend.id, admission);
       const usage = active.get(backend.capacityKey) ?? { total: 0, jobs: 0 };
       active.set(backend.capacityKey, usage);
       usage.total++;
@@ -103,8 +147,15 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         signal.throwIfAborted();
         const result = await request.work(backend, signal);
         signal.throwIfAborted();
+        const p = pressure.get(backend.capacityKey);
+        if (p && admission > p.generation && kind !== "maintenance" && (!p.foreground || kind === "chat" || p.foreground === kind)) {
+          pressure.delete(backend.capacityKey);
+        }
         return result;
-      }).then(request.resolve, error => request.reject(signal.aborted ? signal.reason : error)).finally(() => {
+      }).then(request.resolve, error => {
+        if (!signal.aborted && error instanceof InferenceCapacityError) noteCapacity(backend.capacityKey, kind, error);
+        request.reject(signal.aborted ? signal.reason : error);
+      }).finally(() => {
         usage.total--;
         if (kind !== "chat") usage.jobs--;
         if (controller) maintenance.delete(controller);

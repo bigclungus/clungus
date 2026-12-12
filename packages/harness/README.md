@@ -21,6 +21,8 @@ Chat and job workers in one process share a scheduler. It selects the eligible e
 
 Conversation compaction runs as a separate Temporal workflow. It uses spare job-pool capacity and yields an occupied endpoint when a chat or job needs that slot. An interrupted summary leaves its source range available for the next scan. A completed summary cites the original room sequence numbers, and the archive retains every original message.
 
+An HTTP 429 returns the slot to the scheduler. Foreground workflows wait durably, retain the current model step and retry after the provider's `Retry-After` or the workflow backoff. This applies to empty 429 responses, rate limits and quota limits. A RelayPool capacity response can also interrupt maintenance running on the same endpoint. Maintenance stays behind the next foreground attempt. An HTTP 402 follows the billing-error path. RelayPool measures shared resource occupancy independently of the worker, so an available worker slot can still meet a busy contributor. [RelayPool slot accounting](https://github.com/jhead/relaypool/blob/7f0c495782af41b069b97b08951a076b630e9a2e/agent/README.md)
+
 Invalid configuration and empty pools fail the affected admission. A missing key, invalid model output or truncated tool batch fails the activity without a retry. Each inference attempt sends to one endpoint and rejects HTTP redirects. A transient provider failure can lead to a new Temporal activity attempt with a fresh routing decision from the configured pool.
 
 ## Turn contract

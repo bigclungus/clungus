@@ -7,6 +7,7 @@ import {
   type Api,
   type Message,
   type Model,
+  type ProviderResponse,
   type StreamOptions,
   type Tool,
 } from "@earendil-works/pi-ai";
@@ -14,6 +15,7 @@ import { InferenceConfigError, type Backend } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
+import { providerLimit } from "./provider-limits.js";
 
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
@@ -99,9 +101,11 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
     }
     const context = normalizeContext({ messages: packed.messages.map(message => toPiMessage(message, model)), tools });
     let excess = 0;
+    let response: ProviderResponse | undefined;
     const options: StreamOptions = {
       apiKey, maxRetries: 0, transport: "sse", signal, maxTokens,
       fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
+      onResponse: metadata => { response = metadata; },
       ...(input.roomLayout && backend.tokenizer === "llama.cpp" && {
         onPayload: async (payload: unknown) => {
           const count = await renderedTokenCount(backend, payload, apiKey, signal);
@@ -120,6 +124,10 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
       : backend.client.streamSimple(model, context, options);
     assistant = await stream.result();
     signal.throwIfAborted();
+    if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
+      const limit = providerLimit(response, assistant.errorMessage ?? "");
+      if (limit) throw limit;
+    }
     const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&
       !assistant.content.some(block => block.type === "toolCall") && isContextOverflow(assistant, model.contextWindow));
     if (!input.roomLayout || !rejectedForSize) break;

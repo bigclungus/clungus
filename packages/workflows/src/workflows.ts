@@ -56,6 +56,32 @@ type Gate = () => Promise<void>;
 
 class UncertainEffect extends Error {}
 
+function modelFailure(error: unknown): ApplicationFailure | undefined {
+  return error instanceof ActivityFailure && error.cause instanceof ApplicationFailure ? error.cause : undefined;
+}
+
+function capacityDelay(error: unknown, failures: number): number | undefined {
+  const failure = modelFailure(error);
+  if (failure?.type !== "InferenceCapacity" || !failure.nonRetryable) return;
+  if (!patched("durable-inference-capacity-v1")) return;
+  const hint = (failure.details?.[0] as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
+  const backoff = Math.min(120_000, 2_000 * 2 ** Math.min(failures, 6));
+  // Respect long provider reset windows. Bound implausible dates at one year.
+  const retryAfter = typeof hint === "number" && Number.isFinite(hint) ? Math.min(365 * 86_400_000, hint) : 0;
+  // Temporal seeds workflow randomness per run. Spread competing rooms across the retry window.
+  return Math.max(backoff, retryAfter) + Math.floor(Math.random() * backoff / 5);
+}
+
+function failureReply(error: unknown): string {
+  switch (modelFailure(error)?.type) {
+    case "InferenceQuota": return "I couldn't answer because the model provider's quota is exhausted.";
+    case "InferenceRateLimit": return "The model provider rate-limited this request, so I couldn't finish my reply.";
+    case "InferenceConfigError": return "I couldn't reach a configured model to answer this.";
+    case "ModelOutputError": return "The model returned an incomplete or invalid response, so I couldn't finish my reply.";
+    default: return "I couldn't finish this reply.";
+  }
+}
+
 function gateFor(kind: "room" | "job", initial: boolean) {
   let paused = initial;
   setHandler(kind === "room" ? pauseRoom : pauseJob, () => { paused = true; });
@@ -203,16 +229,20 @@ const acknowledgeRecovery = {
   parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
 };
 
-async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, gate: Gate, forward: Forward) {
+interface WaitingTurn {
+  batch: ReturnType<typeof roomBatch>;
+  exchanges: HarnessMessage[][];
+}
+
+async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gate: Gate, forward: Forward) {
   const chatInstructions = "You are Clungus. Speak as yourself in this Discord room. Use the original messages and known jobs to resolve references. Send instructions to an active job when someone is directing its work. Handle banter here. Ask if several jobs fit equally well. Use a background job for work that takes time.";
   const messages: HarnessMessage[] = [
     { role: "system", content: batch.recovered ? chatInstructions + "\n" + recoveryInstructions : chatInstructions },
     { role: "user", content: batch.context },
     { role: "user", content: batch.events },
   ];
-  const exchanges: HarnessMessage[][] = [];
   // Bound synchronous room work so new messages and other jobs keep moving.
-  for (let round = 0; round < 7; round++) {
+  for (let round = exchanges.length; round < 7; round++) {
     await gate();
     const finishOnly = round === 6;
     let tools = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
@@ -265,7 +295,8 @@ async function chatTurn(input: RoomInput, batch: ReturnType<typeof roomBatch>, g
   throw new Error("Room tool budget exhausted.");
 }
 
-export async function ConversationWorkflow(input: RoomInput, paused = false): Promise<void> {
+export async function ConversationWorkflow(input: RoomInput, paused = false,
+  checkpoint?: { turn: WaitingTurn; failures: number }): Promise<void> {
   let dirty = true;
   setHandler(wake, () => { dirty = true; });
   const receipts = new Map<string, Receipt | undefined>();
@@ -289,26 +320,47 @@ export async function ConversationWorkflow(input: RoomInput, paused = false): Pr
   };
   const gate = gateFor("room", paused);
   let reads = 0;
+  let turn = checkpoint?.turn;
+  let failures = checkpoint?.failures ?? 0;
+  let capacityWaits = 0;
   for (;;) {
-    if (reads >= 64 || workflowInfo().continueAsNewSuggested) {
+    if (reads >= 64 || capacityWaits >= 32 || workflowInfo().continueAsNewSuggested) {
+      if (turn) await continueAsNew<typeof ConversationWorkflow>(input, gate.paused(), { turn, failures });
       await continueAsNew<typeof ConversationWorkflow>(input, gate.paused());
     }
-    await condition(() => (dirty && !gate.paused()) || workflowInfo().continueAsNewSuggested);
+    await condition(() => ((dirty || !!turn) && !gate.paused()) || workflowInfo().continueAsNewSuggested);
     if (workflowInfo().continueAsNewSuggested) continue;
-    dirty = false;
-    const room = await db.loadRoom(input.roomId);
-    reads++;
-    if (!room.events.length) continue;
-    const batch = roomBatch(room);
+    // New messages can join the first unanswered prompt. Once tools have run,
+    // freeze both the batch/call IDs and the receipt-bearing native exchanges.
+    if (!turn || (dirty && !turn.exchanges.length)) {
+      dirty = false;
+      const room = await db.loadRoom(input.roomId);
+      reads++;
+      if (!room.events.length) {
+        turn = undefined;
+        failures = 0;
+        continue;
+      }
+      turn = { batch: roomBatch(room), exchanges: [] };
+    }
     let text: string;
     try {
-      text = await chatTurn(input, batch, gate.wait, forward);
+      text = await chatTurn(input, turn, gate.wait, forward);
     } catch (error) {
       if (isCancellation(error)) throw error;
-      text = "I couldn't finish this turn. Any background work I already started is listed with this room's jobs.";
+      const delay = capacityDelay(error, failures);
+      if (delay !== undefined) {
+        failures++;
+        capacityWaits++;
+        await sleep(delay);
+        continue;
+      }
+      text = failureReply(error);
     }
     await gate.wait();
-    await db.finishTurn({ roomId: input.roomId, cursor: batch.cursor, text });
+    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, text });
+    turn = undefined;
+    failures = 0;
     dirty = true; // Drain any remaining page, including messages received during this turn.
   }
 }
@@ -321,6 +373,7 @@ interface JobCheckpoint {
   paused: boolean;
   guidance?: Steering[];
   earlierGuidance?: boolean;
+  capacityFailures?: number;
 }
 
 function appendBlock(blocks: HarnessMessage[][], block: HarnessMessage[]): void {
@@ -360,6 +413,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   const state = (status: JobStatus, detail: string) => db.jobState({ ...input, status, detail });
   const blocks = checkpoint?.blocks ?? [];
   let round = checkpoint?.round ?? 0;
+  let capacityFailures = checkpoint?.capacityFailures ?? 0;
   let runRounds = 0;
   let shellInFlight = false;
   let continuation: JobCheckpoint | undefined;
@@ -373,7 +427,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
     for (;;) {
       await condition(() => !gate.paused() || workflowInfo().continueAsNewSuggested);
       if (runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
-        continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance };
+        continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance,
+          ...(capacityFailures && { capacityFailures }) };
         break;
       }
       if (pending.length) {
@@ -393,11 +448,21 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           ? "Earlier guidance is available in the original room history. "
           : "") + "Explicit job guidance in chronological order:\n" + excerpt(JSON.stringify(guidance), 4_000) });
       }
-      const step = await model.modelStep(memory
-        ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
-            messages.slice(2), blocks, jobMemoryTools)
-        : { messages: pack(messages, blocks), tools: jobTools });
+      let step: ModelStepResult;
       runRounds++;
+      try {
+        step = await model.modelStep(memory
+          ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
+              messages.slice(2), blocks, jobMemoryTools)
+          : { messages: pack(messages, blocks), tools: jobTools });
+      } catch (error) {
+        const delay = capacityDelay(error, capacityFailures);
+        if (delay === undefined) throw error;
+        capacityFailures++;
+        await sleep(delay);
+        continue;
+      }
+      capacityFailures = 0;
       await gate.wait();
       if (!step.calls.length) {
         if (pending.length) continue;
