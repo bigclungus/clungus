@@ -17,7 +17,7 @@ Cloud API keys default to `OPENAI_API_KEY` and `OPENROUTER_API_KEY`. Set `apiKey
 
 ## Discord images
 
-`open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
+`open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. For WebP, it requests a PNG rendition from Discord's media proxy. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
 
 Configure an optional `pools.vision` list of endpoint IDs for turns containing image tool results. OpenAI-compatible vision endpoints need `"images": true` and a fixed model that accepts image content parts with tools. On trashcan-ai, `qwen4-35b-a3b` uses the matching Qwen4 projector and a 1024-token per-image limit. Send this route directly to the Tailscale API. Ordinary chat and jobs can continue using RelayPool.
 
