@@ -15,7 +15,7 @@ import {
 import type { DiscordImageRef } from "../../core/src/types.js";
 import { InferenceConfigError, type Backend } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
-import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
+import { estimateTokens, fitRoomPrompt, roomMessagesForInference, RoomPromptBudgetError } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
 
@@ -112,7 +112,14 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
       // small slots against dense IDs, escaped JSON and arbitrary tool output.
       // Start from the selected memory so this pass cannot grow a short chat.
       if (input.roomLayout && backend.provider === "openai-compatible" && !backend.tokenizer && model.contextWindow <= 16384) {
-        packed = fitRoomPrompt(packed, { contextWindow: window, maxOutputTokens: maxTokens, count: text => Buffer.byteLength(text) });
+        try {
+          packed = fitRoomPrompt(packed, { contextWindow: window, maxOutputTokens: maxTokens, count: text => Buffer.byteLength(text) });
+        } catch (error) {
+          // Bytes are an upper bound. A long current Discord batch can exceed
+          // the byte allowance while easily fitting in tokens. Keep the fitted
+          // request and let the provider's actual overflow check arbitrate.
+          if (!(error instanceof RoomPromptBudgetError)) throw error;
+        }
       }
     } catch (error) {
       throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");

@@ -222,6 +222,7 @@ function selectExchanges(blocks: HarnessMessage[][], budget: number, count: Coun
 }
 
 const normal: PromptBudget = { contextWindow: 32_768, maxOutputTokens: 4096 };
+export class RoomPromptBudgetError extends Error {}
 
 // Schema of the memory message is also its repacking format. The activity history
 // stores each selected source once, without an additional copy in layout metadata.
@@ -234,7 +235,7 @@ export function assembleRoomPrompt(
   const fixed = [...prefix, ...pinned].reduce((sum, m) => sum + messageCost(m, count), 0)
     + count(JSON.stringify(tools)) + count(options.systemText ?? "") + 400;
   const available = contextWindow - options.maxOutputTokens - fixed;
-  if (available < 256) throw new Error("The selected model window cannot hold the current instructions and tools.");
+  if (available < 256) throw new RoomPromptBudgetError("The selected model window cannot hold the current instructions and tools.");
   const exchangeLimit = Math.min(12_000, Math.floor(available * 0.65));
   const exchanges = selectExchanges(blocks, exchangeLimit, count);
   const memoryLimit = Math.min(options.memoryLimit ?? 21_000, available - exchanges.reduce((sum, m) => sum + messageCost(m, count), 0));

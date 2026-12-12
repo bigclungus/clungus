@@ -85,3 +85,18 @@ for (const native of [false, true]) {
     }
   });
 }
+
+test('a valid current message larger in bytes than the slot is preserved', async t => {
+  const question = 'word '.repeat(1500);
+  const large = assembleRoomPrompt({
+    roomId:'A', firstSeq:null, throughSeq:0, state:'', recent:[], summaries:[], evidence:[],
+  }, [], [{role:'user', content:question}], [], [tool]);
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    assert.ok(JSON.parse(init.body).messages.some(m => m.content === question));
+    return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]})+'\n\n',
+      {headers:{'Content-Type':'text/event-stream'}});
+  });
+  const result = await inferOnBackend({id:'fixture',model,client,provider:'openai-compatible',slots:1,capacityKey:model.baseUrl},
+    {...large, kind:'chat'}, AbortSignal.timeout(5000));
+  assert.equal(result.text,'ok');
+});
