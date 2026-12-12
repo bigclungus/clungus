@@ -11,7 +11,7 @@ Clungus is a persistent Discord agent. Every admitted channel and thread gets it
 | [Inference harness](packages/harness/) | Routes each model turn to a configured endpoint with available capacity. Chat and jobs have separately selectable pools. |
 | [Shell and schedules](packages/platform/) | Jobs run commands on the worker VM. Apps use ordinary service managers. Temporal schedules can invoke the same shell executor. |
 | [Operator](packages/operator/) | An independent CLI holds new effects, stops jobs, inspects deliveries and records known-good releases. |
-| [VirtualBox deployment](docs/virtualbox.md) | Recreates a Flatcar guest, attaches its persistent work disk, and starts the gateway and worker against the existing state. |
+| [VirtualBox deployment](docs/virtualbox.md) | Updates the runtime inside the running guest, or recreates a Flatcar guest with the existing work disk for OS changes and recovery. |
 
 ## Run locally
 
@@ -31,6 +31,8 @@ Run `pnpm worker` and `pnpm gateway` in separate terminals. The worker runs both
 Shell is opt-in. To enable it, set `CLUNGUS_ENABLE_SHELL=true`, `CLUNGUS_WORKSPACE`, `CLUNGUS_STATE_DIR` and `CLUNGUS_SHELL_CHANNEL_IDS` on the worker. **Everyone who can post in a shell-enabled channel or its threads can influence work running with the worker account's privileges.** Restrict those Discord channels to the people you trust with that account. Temporal callers who can start `RunCommand` on the jobs queue also have shell access. Keep Temporal private and the command ledger on persistent storage. [Shell execution](packages/platform/README.md)
 
 ## What survives a restart
+
+For an application release on an existing VirtualBox guest, pin the release archive and its SHA-256 in the deployment profile and run `pwsh -NoProfile -ExecutionPolicy RemoteSigned -File infra/vbox/Deploy.ps1 -RuntimeOnly`. The worker and gateway restart in sequence. PostgreSQL, Temporal and Tailscale keep running. Use `-Replace` for a new guest root.
 
 A restarted chat worker replays its workflow and drains the unread room messages in PostgreSQL. Each model turn gets a token-budgeted tail of verbatim conversation, older summaries with references, related exchanges and job state. The model sees where history was omitted and can page back to the originals. Old Discord history enters through the operator's archive importer. A recall grant controls where Clungus can use that history. Imported messages never enter the live inbox.
 

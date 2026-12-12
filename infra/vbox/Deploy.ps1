@@ -4,6 +4,7 @@ param(
     [string] $Config = '.clungus/vbox-deploy.json',
     [switch] $Plan,
     [switch] $Replace,
+    [switch] $RuntimeOnly,
     [switch] $ForcePowerOff
 )
 $ErrorActionPreference = 'Stop'
@@ -97,7 +98,7 @@ function Vm-Info($Vm, [switch] $AllowAbsent) {
     }
     $info = @{}
     foreach ($line in (VBox @('showvminfo',$Vm.name,'--machinereadable'))) {
-        if ($line -match '^"?([^"=]+)"?="(.*)"$') { $info[$Matches[1]] = $Matches[2] }
+        if ($line -match '^"?([^"=]+)"?="(.*)"$' -or $line -match '^([^=]+)=(\d+)$') { $info[$Matches[1]] = $Matches[2] }
     }
     $expected = Join-Path $machineDir "$($Vm.name)/$($Vm.name).vbox"
     if ([IO.Path]::GetFullPath($info.CfgFile.Replace('\\','\')) -ne [IO.Path]::GetFullPath($expected) -or
@@ -125,6 +126,35 @@ function Ensure-Disk {
     $actual = [guid]::Parse(($idLine -replace '^UUID:\s+', '').Trim()).ToString()
     if ($state.diskUuid -and $state.diskUuid -ne $actual) { throw 'Work VDI identity changed. Resolve this with the retained state manifest.' }
     if (-not $state.diskUuid) { $state.diskUuid = $actual; Save-State }
+}
+function Test-RuntimeTopology([string] $RecordedSignature) {
+    $pins = $RecordedSignature -split '/'
+    if ($pins.Count -ne 6 -or $pins[2] -notmatch '^[a-f0-9]{64}$') { return $false }
+    $pins[2] = $cfg.releaseSha256
+    return ($pins -join '/') -eq $signature
+}
+function Changed-ProfileMessage([string] $RecordedSignature) {
+    if (Test-RuntimeTopology $RecordedSignature) { return 'The runtime release changed. Use -RuntimeOnly to promote it on the running guest.' }
+    return 'The appliance or guest settings changed. Use -Replace to rebuild the guest.'
+}
+function Assert-RuntimeTarget {
+    if ($state.schema -ne 1 -or -not $state.initialized -or -not $state.active.uuid -or $state.pending) {
+        throw 'Runtime promotion requires a fully provisioned active VM and no pending replacement.'
+    }
+    $uuidPattern = '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+    if ($state.fsUuid -cnotmatch $uuidPattern -or $state.diskUuid -cnotmatch $uuidPattern -or
+        $state.owner -cnotmatch '^[a-f0-9]{32}$' -or $state.active.bootstrapId -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid recorded deployment identity.' }
+    if (-not (Test-RuntimeTopology $state.active.signature)) { throw 'Runtime-only promotion cannot change the appliance, SSH port, CPU or memory.' }
+    $info = Vm-Info $state.active
+    if ([int]$info.cpus -ne $cfg.cpus -or [int]$info.memory -ne $cfg.memoryMiB -or
+        "clungus,tcp,127.0.0.1,$($cfg.sshPort),,22" -notin $info.Values) { throw 'Live guest topology differs from the deployment profile.' }
+    if ($info.VMState -ne 'running' -or (Work-Attachment $info) -ne $state.diskUuid) { throw 'The active VM must be running with its recorded work disk.' }
+    $details = @(VBox @('showmediuminfo','disk',$workDisk))
+    if (-not ($details -match ("^UUID:\s*" + [regex]::Escape($state.diskUuid) + "\s*$")) -or
+        -not ($details -match ("^Capacity:\s*" + [int]$cfg.workDiskMiB + "\s+MBytes\s*$"))) {
+        throw 'Runtime-only promotion cannot change the working disk or its capacity.'
+    }
+    Assert-WorkOwner $state.active.uuid
 }
 function Fence-Old($Vm) {
     $info = Vm-Info $Vm -AllowAbsent
@@ -181,10 +211,12 @@ function Ensure-Guest($Vm) {
 
 function Provision($Vm) {
     $known = (Join-Path $stateDir "$($Vm.name).hosts").Replace('\','/')
-    $sshOpts = @('-i',$sshKey,'-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=accept-new',
+    $hostCheck = if ($RuntimeOnly) { 'yes' } else { 'accept-new' }
+    $sshOpts = @('-i',$sshKey,'-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o',"StrictHostKeyChecking=$hostCheck",
         '-o',"UserKnownHostsFile=`"$known`"",'-o','ConnectTimeout=4',
         '-o','ServerAliveInterval=10','-o','ServerAliveCountMax=3')
     $destination = 'core@127.0.0.1'
+    if ($RuntimeOnly) { $sshOpts += @('-o','UpdateHostKeys=no') }
     $sshArgs = $sshOpts + @('-p', [string]$cfg.sshPort, $destination)
     $ready = $false
     $until = [datetime]::UtcNow.AddMinutes(4)
@@ -197,6 +229,24 @@ function Provision($Vm) {
     } until ($ready -or [datetime]::UtcNow -ge $until)
     if (-not $ready) { throw "SSH did not become ready on 127.0.0.1:$($cfg.sshPort). Rerun after inspecting the guest console." }
 
+    if ($RuntimeOnly) {
+        $oldSha = ($Vm.signature -split '/')[2]
+        $live = @(Native 'ssh' ($sshArgs + 'findmnt -n -o UUID --mountpoint /var/lib/clungus && readlink -f /opt/clungus/current'))
+        if ($live.Count -ne 2 -or $live[0] -ne $state.fsUuid -or $live[1] -notin @("/opt/clungus/releases/$oldSha","/opt/clungus/releases/$($cfg.releaseSha256)")) {
+            throw 'The mounted working filesystem or current runtime differs from the recorded release transition.'
+        }
+        if ($Plan) {
+            Write-Host "Verified running VM, filesystem and release. Would promote $($cfg.releaseSha256) on the same guest, checking worker readiness before restarting an enabled gateway."
+            return
+        }
+        $stage = '/home/core/clungus-runtime-stage'
+        Native 'ssh' ($sshArgs + "install -d -m 0700 $stage")
+        foreach ($entry in $stageFiles.GetEnumerator()) {
+            Native 'scp' ($sshOpts + @('-P',[string]$cfg.sshPort,$entry.Value,"${destination}:$stage/$($entry.Key)"))
+        }
+        Native 'ssh' ($sshArgs + "cd $stage && sudo bash ./guest.sh runtime $($state.fsUuid) $($cfg.releaseSha256) $oldSha")
+        return
+    }
     $stage = '/home/core/clungus-stage'
     Native 'ssh' ($sshArgs + "umask 077 && install -d -m 0700 $stage && rm -f $stage/tailscale.authkey $stage/inference.json")
     try {
@@ -217,6 +267,7 @@ foreach ($name in 'ovfSha256','vmdkSha256','releaseSha256') {
 if ($cfg.compressedSha512 -notmatch '^[a-f0-9]{128}$' -or $cfg.imageVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Flatcar version or compressed image pin.' }
 if ($cfg.sshPort -notin (1..65535) -or $cfg.cpus -lt 1 -or $cfg.memoryMiB -lt 512 -or $cfg.workDiskMiB -lt 1024) { throw 'Invalid SSH port, CPU, memory, or disk size.' }
 if ($ForcePowerOff -and -not $Replace) { throw 'Use -ForcePowerOff only with -Replace.' }
+if ($RuntimeOnly -and $Replace) { throw 'Use either -RuntimeOnly or -Replace.' }
 
 $vboxExe = Join-Path $env:ProgramFiles 'Oracle/VirtualBox/VBoxManage.exe'
 if (-not (Test-Path -LiteralPath $vboxExe)) { $vboxExe = (Get-Command VBoxManage -CommandType Application).Source }
@@ -231,13 +282,15 @@ $vmdk = Join-Path $imageDir 'flatcar_production_virtualbox_image.vmdk'
 $stageFiles = [ordered]@{
     'guest.sh' = Join-Path $PSScriptRoot 'guest.sh'
     'runtime.tar.gz' = Path-FromRepo $cfg.releaseFile
-    'worker.env' = Path-FromRepo $cfg.workerEnv
-    'gateway.env' = Path-FromRepo $cfg.gatewayEnv
 }
-if ($cfg.tailscaleAuthKeyFile) { $stageFiles['tailscale.authkey'] = Path-FromRepo $cfg.tailscaleAuthKeyFile }
-if ($cfg.inferenceConfigFile) { $stageFiles['inference.json'] = Path-FromRepo $cfg.inferenceConfigFile }
+if (-not $RuntimeOnly) {
+    $stageFiles['worker.env'] = Path-FromRepo $cfg.workerEnv
+    $stageFiles['gateway.env'] = Path-FromRepo $cfg.gatewayEnv
+    if ($cfg.tailscaleAuthKeyFile) { $stageFiles['tailscale.authkey'] = Path-FromRepo $cfg.tailscaleAuthKeyFile }
+    if ($cfg.inferenceConfigFile) { $stageFiles['inference.json'] = Path-FromRepo $cfg.inferenceConfigFile }
+}
 foreach ($entry in $stageFiles.GetEnumerator()) { Require-Input $entry.Value $entry.Key }
-if (Test-Path -LiteralPath $stageFiles['gateway.env'] -PathType Leaf) {
+if (-not $RuntimeOnly -and (Test-Path -LiteralPath $stageFiles['gateway.env'] -PathType Leaf)) {
     $gatewaySettings = Read-GatewaySettings $stageFiles['gateway.env']
     $hasToken = -not [string]::IsNullOrWhiteSpace($gatewaySettings.DISCORD_TOKEN)
     $channels = @(([string]$gatewaySettings.CLUNGUS_DISCORD_CHANNEL_IDS -split ',') | Where-Object { $_.Trim() })
@@ -250,6 +303,23 @@ if (Test-Path -LiteralPath $stageFiles['gateway.env'] -PathType Leaf) {
 if (Test-Path -LiteralPath $stageFiles['runtime.tar.gz']) { Check-Digest $stageFiles['runtime.tar.gz'] $cfg.releaseSha256 }
 $signature = @($cfg.ovfSha256,$cfg.vmdkSha256,$cfg.releaseSha256,$cfg.sshPort,$cfg.memoryMiB,$cfg.cpus) -join '/'
 Write-Host "VirtualBox $vboxVersion | Flatcar $($cfg.imageVersion) | $($cfg.cpus) vCPU | $($cfg.memoryMiB) MiB | SSH 127.0.0.1:$($cfg.sshPort)"
+if ($RuntimeOnly) {
+    # Open the existing deployment lock. A dry run only reads the manifest, VM and guest.
+    $lock = [IO.File]::Open((Join-Path $stateDir 'deploy.lock'),'Open','Read','None')
+    try {
+        $state = Get-Content -Raw -LiteralPath $stateFile | ConvertFrom-Json -AsHashtable
+        $workDisk = Join-Path $stateDir "work-$($state.owner).vdi"
+        if (-not (Test-Path -LiteralPath $stageFiles['runtime.tar.gz'] -PathType Leaf)) { throw 'Pinned runtime archive is missing.' }
+        Assert-RuntimeTarget
+        Provision $state.active
+        if (-not $Plan) {
+            $state.active.signature = $signature
+            Save-State
+            Write-Host "Runtime $($cfg.releaseSha256) is ready on $($state.active.name)."
+        }
+    } finally { $lock.Dispose() }
+    return
+}
 if ($Plan) {
     Ensure-Image
     $existing = $null
@@ -262,7 +332,7 @@ if ($Plan) {
         $existing = Get-Content -Raw -LiteralPath $stateFile | ConvertFrom-Json -AsHashtable
         Write-Host "Recorded active guest $($existing.active.name); pending guest $($existing.pending.name); work VDI $($existing.diskUuid)."
         if ($Replace) { Write-Host 'Would fence the recorded active guest before transferring the work disk.' }
-        elseif ($existing.active -and $existing.active.signature -ne $signature -and -not $existing.pending) { Write-Host 'Changed release or guest settings require -Replace.' }
+        elseif ($existing.active -and $existing.active.signature -ne $signature -and -not $existing.pending) { Write-Host (Changed-ProfileMessage $existing.active.signature) }
     } else {
         Write-Host "First install would generate rescue SSH credentials and one persistent $($cfg.workDiskMiB) MiB VDI under $stateDir."
     }
@@ -311,7 +381,7 @@ try {
         $state.pending = [ordered]@{name=('clungus-' + [guid]::NewGuid().ToString('N').Substring(0,16)); uuid=$null; bootstrapId=[guid]::NewGuid().ToString('N'); signature=$signature}
         Save-State
     } elseif (-not $state.pending -and $state.active.signature -ne $signature) {
-        throw 'Changing the release or guest settings requires -Replace.'
+        throw (Changed-ProfileMessage $state.active.signature)
     }
     $candidate = if ($state.pending) { $state.pending } else { $state.active }
     $ignition = @{

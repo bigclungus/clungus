@@ -121,6 +121,89 @@ wait_ready() {
   die "Readiness check failed for $1. Inspect journalctl -u clungus-$1."
 }
 
+prepare_release() (
+  set -e
+  local dir=$destination
+  if [[ ! -d $destination ]]; then
+    dir=$(mktemp -d /opt/clungus/releases/.incomplete.XXXXXXXX)
+    trap 'rm -rf -- "$dir"' EXIT
+    chmod 0755 "$dir"
+    tar -xzf "$stage/runtime.tar.gz" --no-same-owner -C "$dir"
+    chmod -R a+rX "$dir"
+  fi
+  cd "$dir"
+  [[ -r dist/packages/runtime/src/worker.js && -r dist/packages/runtime/src/gateway.js ]] || die "Release entry points missing"
+  [[ $(bin/node -v) == "$(cat NODE_VERSION)" ]] || die "Node ABI/version mismatch"
+  bin/node --input-type=module -e '
+    import {DatabaseSync} from "node:sqlite";
+    import {Runtime} from "@temporalio/worker";
+    import "pg"; import "discord.js";
+    new DatabaseSync(":memory:").close(); await Runtime.instance().shutdown();
+  '
+  if [[ $dir != "$destination" ]]; then mv -T "$dir" "$destination"; trap - EXIT; fi
+)
+
+switch_release() {
+  local tmp
+  tmp=$(mktemp -d /opt/clungus/.switch.XXXXXXXX)
+  ln -s "$1" "$tmp/current"
+  mv -Tf "$tmp/current" "$release"
+  rmdir "$tmp"
+}
+
+role_at_release() {
+  local unit="clungus-$1.service" pid
+  systemctl is-active --quiet "$unit" || return 1
+  pid=$(systemctl show --property=MainPID --value "$unit") || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ && $(readlink -f "/proc/$pid/exe") == "$2/bin/node" ]]
+}
+
+roll_roles() {
+  local target=$1 role unit
+  shift
+  for role in "$@"; do
+    role_at_release "$role" "$target" && continue
+    unit="clungus-$role.service"
+    systemctl reset-failed "$unit" || return 1
+    # Restart this member only. The target owns the other already-running services.
+    systemctl --job-mode=ignore-dependencies restart "$unit" || return 1
+    role_at_release "$role" "$target" || return 1
+  done
+}
+
+promote_runtime() {
+  local previous="/opt/clungus/releases/$1" marker=/opt/clungus/.runtime-promotion
+  local current required role token="$1 $sha" roles=(worker) rollback=(worker)
+  [[ $(blkid -s UUID -o value "$disk") == "$uuid" && $(findmnt -n -o UUID --mountpoint "$data") == "$uuid" ]] || die "Wrong mounted working filesystem"
+  [[ $(findmnt -n -o MAJ:MIN --mountpoint "$data" | xargs) == "$(lsblk -dn -o MAJ:MIN "$disk" | xargs)" ]] || die "Wrong mounted working device"
+  current=$(readlink -f "$release")
+  [[ -d $previous && ( $current == "$previous" || $current == "$destination" ) ]] || die "Manifest disagrees with current runtime"
+  required=$(systemctl show --property=Requires --value clungus.target)
+  [[ " $required " == *" clungus-worker.service "* ]] || die "Target does not own the worker"
+  if [[ " $required " == *" clungus-gateway.service "* ]]; then roles+=(gateway); rollback=(gateway worker); fi
+  if [[ -f $marker ]]; then
+    [[ $(cat "$marker") == "$token" ]] || die "Finish the interrupted runtime promotion before selecting another release"
+  else
+    for role in "${roles[@]}"; do role_at_release "$role" "$current" || die "Current $role is unhealthy or runs an unexpected release"; done
+  fi
+  prepare_release
+  if [[ $current == "$destination" && ! -f $marker ]]; then return; fi
+  printf '%s\n' "$token" >"$marker.new"
+  mv -T "$marker.new" "$marker"
+  switch_release "$destination"
+  if roll_roles "$destination" "${roles[@]}"; then
+    rm -- "$marker"
+    echo "Runtime $sha ready."
+  else
+    switch_release "$previous"
+    if roll_roles "$previous" "${rollback[@]}"; then
+      rm -- "$marker"
+      die "Runtime readiness failed. Previous release restored and ready."
+    fi
+    die "Rollback readiness failed. Inspect unit journals and retry the same deployment."
+  fi
+}
+
 case ${1:-} in
   relaypool) configure_relaypool; exit ;;
   container) start_container "$2" ;;
@@ -153,7 +236,7 @@ esac
 mode=${1:-}
 uuid=${2:-}
 [[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "Invalid expected working filesystem UUID"
-[[ $mode == stop || $mode == initialize || $mode == reuse ]] || die "Expected initialize, reuse or stop"
+[[ $mode == stop || $mode == initialize || $mode == reuse || $mode == runtime ]] || die "Expected initialize, reuse, runtime or stop"
 exec 9>/run/clungus-provision.lock
 flock -n 9 || die "Another provisioning operation is active"
 [[ -b $device ]] || die "Missing dedicated SATA disk with serial CLUNGUS-WORK"
@@ -183,6 +266,14 @@ fi
 
 sha=${3:-}
 [[ $sha =~ ^[0-9a-f]{64}$ ]] || die "Invalid runtime SHA-256"
+destination=/opt/clungus/releases/$sha
+if [[ $mode == runtime ]]; then
+  [[ ${4:-} =~ ^[0-9a-f]{64}$ ]] || die "Invalid previous runtime SHA-256"
+  stage=/home/core/clungus-runtime-stage
+  echo "$sha  $stage/runtime.tar.gz" | sha256sum -c - >/dev/null
+  promote_runtime "$4"
+  exit
+fi
 cleanup_stage() { rm -f -- "$stage/worker.env" "$stage/gateway.env" "$stage/tailscale.authkey"; }
 trap cleanup_stage EXIT
 [[ -s $stage/worker.env && -f $stage/gateway.env ]] || die "Missing role environments"
@@ -215,24 +306,7 @@ mountpoint -q "$data" || die "Mount failed"
 [[ $(findmnt -n -o UUID --mountpoint "$data") == "$uuid" ]] || die "Mounted UUID mismatch"
 
 # Extract and exercise native modules before taking down the running release.
-destination=/opt/clungus/releases/$sha
-if [[ ! -d $destination ]]; then
-  unpack=$(mktemp -d /opt/clungus/releases/.incomplete.XXXXXXXX)
-  chmod 0755 "$unpack"
-  tar -xzf "$stage/runtime.tar.gz" --no-same-owner -C "$unpack"
-  chmod -R a+rX "$unpack"
-  mv -T "$unpack" "$destination"
-fi
-(
-  cd "$destination"
-  [[ $(bin/node -v) == "$(cat NODE_VERSION)" ]] || die "Node ABI/version mismatch"
-  bin/node --input-type=module -e '
-    import {DatabaseSync} from "node:sqlite";
-    import {Runtime} from "@temporalio/worker";
-    import "pg"; import "discord.js";
-    new DatabaseSync(":memory:").close(); await Runtime.instance().shutdown();
-  '
-)
+prepare_release
 systemctl start docker.service
 cache_image "$temporal_image"
 cache_image "$ts_image"
