@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+src=$(dirname "$(realpath "$0")")
+base=/var/lib/clungus/platform/apps
+install -d -m 0755 "$base" /opt/clungus/tools
+install -m 0755 "$src/clungus-app" "$base/clungus-app"
+install -m 0644 "$src/router.mjs" "$base/router.mjs"
+ln -sfn "$base/clungus-app" /opt/clungus/tools/clungus-app
+install -d -o clungus -g clungus -m 0700 /var/lib/clungus/apps /var/lib/clungus/apps/routes
+cat >/etc/systemd/system/clungus-app-router.service <<'EOF'
+[Unit]
+Description=Clungus public app router
+RequiresMountsFor=/var/lib/clungus
+After=network.target
+[Service]
+User=clungus
+ExecStart=/opt/clungus/current/bin/node /var/lib/clungus/platform/apps/router.mjs
+Restart=always
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable clungus-app-router.service
+systemctl restart clungus-app-router.service
+private=/var/lib/clungus/private/apps-tunnel
+if [[ -f $private/credentials.json && -x $base/cloudflared ]]; then
+  uuid=$(/opt/clungus/current/bin/node -e 'const id=require(process.argv[1]).TunnelID;if(!/^[a-f0-9-]{36}$/.test(id))process.exit(1);console.log(id)' "$private/credentials.json")
+  cat >"$private/config.yml" <<EOF
+tunnel: $uuid
+credentials-file: $private/credentials.json
+ingress:
+  - hostname: apps.clung.us
+    service: http://127.0.0.1:18780
+  - service: http_status:404
+EOF
+  cat >/etc/systemd/system/clungus-app-tunnel.service <<EOF
+[Unit]
+Description=Clungus public apps tunnel
+RequiresMountsFor=/var/lib/clungus
+Wants=network-online.target clungus-app-router.service
+After=network-online.target clungus-app-router.service
+[Service]
+DynamicUser=yes
+LoadCredential=config.yml:$private/config.yml
+LoadCredential=credentials.json:$private/credentials.json
+ExecStart=$base/cloudflared tunnel --no-autoupdate --config %d/config.yml --credentials-file %d/credentials.json run $uuid
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now clungus-app-tunnel.service
+fi

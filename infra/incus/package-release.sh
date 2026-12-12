@@ -42,6 +42,7 @@ test -f dist/packages/runtime/src/worker.js
 test -f dist/packages/runtime/src/gateway.js
 contents=(bin REVISION NODE_VERSION package.json pnpm-lock.yaml dist node_modules)
 contents+=(config/embeddings)
+contents+=(README.md docs/virtualbox.md infra/apps/README.md)
 if [[ -f config/inference.example.json ]]; then contents+=(config/inference.example.json); fi
 tar -czf "$out/runtime.tar.gz" "${contents[@]}"
 cp infra/incus/cloud-init.yaml "$out/cloud-init.yaml"

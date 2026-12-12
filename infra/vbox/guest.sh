@@ -487,6 +487,7 @@ systemctl start clungus-dns.service
 if [[ -x $data/relaypool/bin/relaypool ]]; then configure_relaypool; fi
 loginctl enable-linger clungus
 systemctl enable --now clungus.target
+bash "$stage/install-apps.sh"
 for role in $roles; do systemctl is-active --quiet "clungus-$role.service" || die "$role did not become ready"; done
 if [[ -f $data/ranker/owner.env && -f $data/ranker/app/install.sh ]]; then bash "$data/ranker/app/install.sh"; fi
 echo "Clungus ready ($roles) on working disk $uuid with release $sha"

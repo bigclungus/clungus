@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root=/var/lib/clungus/apps
+units="$HOME/.config/systemd/user"
+verb=${1:-}
+name=${2:-}
+[[ $name =~ ^[a-z][a-z0-9-]{0,39}$ ]] || { echo 'Usage: clungus-app {publish NAME [DIR]|rollback NAME|remove NAME|status NAME}' >&2; exit 2; }
+mkdir -p "$units" "$root"/{routes,releases,sockets,data,locks} "$root/data/$name"
+exec 9>"$root/locks/$name"
+flock 9
+route="$root/routes/$name"
+current= previous=
+if [[ -f $route ]]; then read -r current previous <"$route"; fi
+unit() { echo "clungus-app-$name-$1.service"; }
+stop() { if [[ -n $1 ]]; then systemctl --user disable --now "$(unit "$1")" >/dev/null; fi; }
+activate() {
+  local id=$1 socket="$root/sockets/$1/http.sock"
+  systemctl --user daemon-reload
+  systemctl --user start "$(unit "$id")"
+  local ready=false
+  for ((i=0;i<50;i++)); do
+    if [[ $(curl --silent --max-time 1 --unix-socket "$socket" -o /dev/null -w '%{http_code}' http://localhost/healthz) == 2?? ]]; then ready=true; break; fi
+    sleep 0.2
+  done
+  if [[ $ready != true ]]; then systemctl --user stop "$(unit "$id")"; echo "Health check failed. See journalctl --user -u $(unit "$id")." >&2; return 1; fi
+  systemctl --user enable "$(unit "$id")"
+  printf '%s %s\n' "$id" "$current" >"$root/locks/$name.next"
+  mv -T "$root/locks/$name.next" "$route"
+  stop "$current"
+  echo "https://apps.clung.us/$name/"
+}
+case "$verb" in
+  publish)
+    src=$(realpath -e "${3:-.}")
+    [[ -f $src/start ]] || { echo 'Project needs a Bash start file.' >&2; exit 2; }
+    id=$(tr -d '-' </proc/sys/kernel/random/uuid)
+    mkdir "$root/releases/$id" "$root/sockets/$id"
+    rsync -a --safe-links --exclude=.git --exclude=.env --exclude='.env.*' "$src/" "$root/releases/$id/"
+    cat >"$units/$(unit "$id")" <<EOF
+[Unit]
+Description=Clungus app $name
+[Service]
+ExecStartPre=/usr/bin/rm -f /tmp/socket/http.sock
+ExecStart=/bin/bash /tmp/app/start
+WorkingDirectory=/tmp/app
+Environment=SOCKET_PATH=/tmp/socket/http.sock DATA_DIR=/tmp/data BASE_PATH=/$name/ HOME=/tmp PATH=/opt/clungus/current/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateUsers=yes
+PrivateNetwork=yes
+PrivatePIDs=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/var/lib/clungus:ro /run:ro
+InaccessiblePaths=-/etc/clungus
+BindReadOnlyPaths=$root/releases/$id:/tmp/app
+BindPaths=$root/data/$name:/tmp/data $root/sockets/$id:/tmp/socket
+MemoryMax=384M
+TasksMax=128
+[Install]
+WantedBy=default.target
+EOF
+    activate "$id" ;;
+  rollback) [[ -n $previous ]] || { echo 'No previous release.' >&2; exit 1; }; activate "$previous" ;;
+  remove) rm -f -- "$route"; stop "$current" ;;
+  status) [[ -n $current ]] || { echo 'Unpublished'; exit 1; }; echo "active=$current previous=$previous"; systemctl --user is-active "$(unit "$current")" ;;
+  *) echo 'Expected publish, rollback, remove or status.' >&2; exit 2 ;;
+esac

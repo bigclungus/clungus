@@ -10,6 +10,7 @@ Clungus is a persistent Discord agent. Every admitted channel and thread gets it
 | [Conversation and job workflows](packages/workflows/) | Each model turn and tool invocation runs as an activity. Chat can start and steer multiple jobs using ordinary messages. Completed jobs report back through their room. |
 | [Inference harness](packages/harness/) | Routes each model turn to a configured endpoint with available capacity. Chat and jobs have separately selectable pools. |
 | [Shell and schedules](packages/platform/) | Jobs run commands on the worker VM. Apps use ordinary service managers. Temporal schedules can invoke the same shell executor. |
+| [Public apps](infra/apps/README.md) | Jobs publish and roll back HTTP services at `https://apps.clung.us/<name>/` with the `clungus-app` shell command. |
 | [Operator](packages/operator/) | An independent CLI holds new effects, stops jobs, inspects deliveries and records known-good releases. |
 | [VirtualBox deployment](docs/virtualbox.md) | Updates the runtime inside the running guest, or recreates a Flatcar guest with the existing work disk for OS changes and recovery. |
 
