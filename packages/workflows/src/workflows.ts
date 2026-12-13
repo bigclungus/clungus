@@ -316,18 +316,21 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const managed = patched("room-task-ownership-v1") && !!batch.sources;
     if (managed) tools = tools.flatMap(t => t.name !== "start_job" ? [t] : batch.sources.length ? [startRequestedJob] : []);
+    const notificationOnly = managed && !batch.sources.length && patched("job-notification-report-only-v1");
+    if (notificationOnly) tools = tools.filter(t => t.name !== "steer_job");
     const updated = managed && exchanges.some(block=>block.some(m=>m.role==="tool" && m.name==="send_update" && !m.isError && m.content.startsWith("Update queued")));
     const allowSilence = updated || (batch.canStaySilent && patched("discord-stay-silent-v1") &&
       exchanges.every(block => block.every(m => m.role !== "tool" || contextTools.has(m.name))));
     if (allowSilence) tools = [...tools, staySilentTool];
     const allowReply = !finishOnly && input.roomId.startsWith("discord:") && patched("discord-targeted-reply-v1");
     if (allowReply) tools = [...tools, replyToMessageTool];
-    const allowUpdate = !updated && !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
+    const allowUpdate = !notificationOnly && !updated && !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
     if (allowUpdate) tools = [...tools, sendUpdateTool];
     const instructions: HarnessMessage = {role:"system", content:chatInstructions +
       (quick ? " Handle quick recall or image questions in one lookup round with at most two reads. Delegate deeper investigation to a background job, then return to the conversation." : "") +
       (allowSilence ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
-      (managed ? " You handle public updates. Use existing room jobs for status or steering. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "")};
+      (managed ? " You handle public updates. Use existing room jobs for status or steering. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "") +
+      (notificationOnly ? " This batch contains job notifications only. Report the recorded outcome or blocker briefly. A waiting job can resume on guidance. A closed job retains its history. Only describe follow-up work as underway if you have a receipt that it started." : "")};
     const prompt = batch.memory
       ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
           ? sourceInstructions : recallInstructions }],
@@ -425,6 +428,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
         return `Started job ${job.jobId}.`;
       }
       if (call.name === "steer_job") {
+        if (notificationOnly) throw new Error("Steering requires a current human message. Report the recorded job status.");
         const jobId = requiredText(call.args, "jobId");
         if (!jobId.startsWith(`${input.roomId}/`)) throw new Error("Choose a job from this room.");
         const text = requiredText(call.args, "text");
@@ -464,7 +468,15 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
     if (patched("queued-job-steering-v1")) {
       if (bytes(update.text) > 4000) throw new Error("Keep steering within 4000 UTF-8 bytes.");
       // Temporal records the signal on the target even while every job worker is offline.
-      await getExternalWorkflowHandle(jobWorkflowId(jobId)).signal(steer, { ...update, reportRejection:true });
+      try {
+        await getExternalWorkflowHandle(jobWorkflowId(jobId)).signal(steer, { ...update, reportRejection:true });
+      } catch (error) {
+        if (isCancellation(error) || !patched("closed-job-steering-receipt-v1")) throw error;
+        const job = await db.lookupJob(input.roomId,jobId);
+        if (job && ["completed","failed","cancelled","needs_attention"].includes(job.status))
+          return `Guidance was not delivered. Job ${jobId} is closed (${job.status}). Recorded result: ${job.detail}`;
+        throw new Error("Guidance delivery could not be confirmed. Check the job's Temporal history.");
+      }
       return `Guidance queued for job ${jobId}.`;
     }
     receipts.set(update.id, undefined);
@@ -654,16 +666,20 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         { role: "user", content: excerpt(input.objective, 6_000) },
       ];
       const managed = patched("job-progress-recovery-v1");
+      // Only replaying pre-upgrade turns can expose the old model-authored progress tool.
+      const legacyCheckpoints = managed && !patched("jobs-without-progress-checkpoints-v1");
       if (managed) {
         messages.push({role:"user",content:[
-          "Chat delivers your outcome. Save a private record_progress checkpoint when you verify a change, including artifact paths and your next action. If blocked, report the specific blocker.",
+          legacyCheckpoints
+            ? "Chat delivers your outcome. Save a private record_progress checkpoint when you verify a change, including artifact paths and your next action. If blocked, report the specific blocker."
+            : "Work toward the objective and verify the deliverable before reporting it. If a tool keeps giving you the same information, change approach. Use wait_for_input when you need help or are waiting for an external event. Chat delivers your outcome.",
           input.previousResult && "Previous attempt: " + input.previousResult,
           progress && "Latest checkpoint: " + progress,
           lastOutcome && "Last tool receipt: " + lastOutcome,
-          idleRounds >= 16 && `${idleRounds} tool rounds since a checkpoint. Finish, record a verified change, or report the blocker before round 24.`,
+          legacyCheckpoints && idleRounds >= 16 && `${idleRounds} tool rounds since a checkpoint. Finish, record a verified change, or report the blocker before round 24.`,
           truncations && "Your last output exceeded the generation limit. No action from that response ran. Make one smaller edit or tool call now, in chunks.",
         ].filter(Boolean).join("\n")});
-        if (idleRounds >= 24) throw ApplicationFailure.nonRetryable("No new checkpoint after 24 tool rounds.", "JobStalled");
+        if (legacyCheckpoints && idleRounds >= 24) throw ApplicationFailure.nonRetryable("No new checkpoint after 24 tool rounds.", "JobStalled");
       }
       if (guidance.length) {
         messages.push({ role: "user", content: (earlierGuidance
@@ -678,7 +694,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       if (allowImages) tools = [...tools, attachmentTool];
       const allowUpdate = !managed && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
       if (allowUpdate) tools = [...tools, sendUpdateTool];
-      if (managed) tools = [...tools, checkpointTool];
+      if (legacyCheckpoints) tools = [...tools, checkpointTool];
       const canPark = patched("durable-job-wait-v1");
       if (canPark) tools = [...tools, waitForInputTool];
       runRounds++;
@@ -710,7 +726,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         await condition(allHandlersFinished);
         return;
       }
-      if (managed) idleRounds++;
+      if (legacyCheckpoints) idleRounds++;
       const exchange = await toolRound(step, async (call, index) => {
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
@@ -733,7 +749,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           return "Wait recorded. Continue when new guidance arrives or the scheduled check is due.";
         }
         const operationId = `${input.jobId}/step/${round}/${index}`;
-        if (managed && call.name === checkpointTool.name) {
+        if (legacyCheckpoints && call.name === checkpointTool.name) {
           const verified = requiredText(call.args,"verified").trim();
           const next = requiredText(call.args,"next").trim();
           if (bytes(verified) > 800 || bytes(next) > 400) throw new Error("Keep the verified result within 800 bytes and the next action within 400.");

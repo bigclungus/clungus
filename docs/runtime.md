@@ -1,6 +1,6 @@
 # Operating the Clungus runtime
 
-Discord chat reads the room and its job records. Jobs run Bash in the persistent workspace, can use the Temporal CLI, and share a writable Git checkout at `/var/lib/clungus/workspace/clungus`. Use a job for investigations. Its checkpoint and result stay linked to the initiating request.
+Discord chat reads the room and its job records. Jobs run Bash in the persistent workspace, can use the Temporal CLI, and share a writable Git checkout at `/var/lib/clungus/workspace/clungus`. Use a job for investigations. Its Temporal history and result stay linked to the initiating request.
 
 ## Build and deploy from a job
 

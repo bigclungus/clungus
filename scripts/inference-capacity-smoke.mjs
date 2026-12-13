@@ -17,9 +17,10 @@ const native = await NativeConnection.connect({ address });
 const client = new Client({ connection });
 const bundle = await bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL("../dist/packages/workflows/src/workflows.js", import.meta.url)) });
 const rooms = {};
-for (const name of ["busy", "available", "quota", "daily-reset"]) rooms[name] = { events: [], writes: [], cursor: 0 };
+for (const name of ["busy", "available", "quota", "daily-reset", "notification", "closed"]) rooms[name] = { events: [], writes: [], cursor: 0 };
 const toolOps = [], observed = [], jobStates = [];
 let beforeTools = 0, afterTools = 0, jobRefusals = 0;
+let longJobRounds = 0;
 const capacity = () => ApplicationFailure.nonRetryable("HTTP 429", "InferenceCapacity", {retryAfterMs: 10});
 const memory = roomId => ({ roomId, firstSeq:null, throughSeq:0, recent:[], summaries:[], evidence:[], state: roomId });
 const message = (room, content) => rooms[room].events.push({ seq: rooms[room].events.length + 1, authorName: "O", content });
@@ -37,19 +38,34 @@ const activities = {
   },
   async toolStep(op) { toolOps.push([op.roomId,op.name,op.operationId]); return "recorded"; },
   async jobState(input) { jobStates.push(input); },
+  async lookupJob(roomId, jobId) {
+    assert.equal(roomId, "closed");
+    return {jobId, status:"needs_attention", detail:"Recorded blocker.", objective:"fixture"};
+  },
   async loadJobMemory(roomId) { return memory(roomId); },
   async modelStep({messages,tools,roomLayout}) {
     const room = messages[roomLayout.stateIndex].content;
     const result = text => ({text,calls:[]});
+    if (room === "long-job") {
+      assert.ok(!tools.some(t => t.name === "record_progress"));
+      assert.ok(!messages.some(m => typeof m.content === "string" && /record_progress|before round 24/.test(m.content)));
+      if (longJobRounds === 27) return result("27 steps completed");
+      return call("shell",{command:"verify fixture " + ++longJobRounds});
+    }
+    if (room === "notification" || room === "closed") {
+      const receipt = messages.find(m => m.role === "tool" && m.name === "steer_job");
+      if (receipt) return result(receipt.content);
+      const offered = tools.map(t => t.name);
+      assert.equal(offered.includes("steer_job"),room === "closed");
+      assert.equal(offered.includes("start_job"),room === "closed");
+      // Exercise dispatch as well as the advertised schema with an unoffered tool call.
+      return call("steer_job",{jobId:room+"/old",text:"try again"});
+    }
     if (tools.some(t => t.name === "shell")) {
       if (!messages.some(m => m.role === "tool" && m.name === "shell")) return call("shell",{command:"fixture"});
       if (++jobRefusals === 1) throw capacity();
       if (jobRefusals === 2) throw ApplicationFailure.nonRetryable("Model output was truncated","ModelOutputError");
-      if (jobRefusals === 3) {
-        assert.ok(messages.some(m=>m.role==="user" && m.content.includes("one smaller edit")));
-        return call("record_progress",{verified:"Report verified",next:"Finish in blue"});
-      }
-      assert.ok(messages.some(m=>m.role==="user" && m.content.includes("Latest checkpoint: Report verified")));
+      assert.ok(messages.some(m=>m.role==="user" && m.content.includes("one smaller edit")));
       assert.ok(messages.some(m => m.role === "user" && m.content.includes("use blue")));
       return result("blue");
     }
@@ -122,9 +138,25 @@ try {
   await job.signal("steer",{id:"correction",text:"use blue"});
   await job.result();
   assert.equal(jobStates.at(-1).detail,"blue");
-  assert.ok(jobStates.some(s=>s.status==="running" && s.detail.includes("Report verified")));
   assert.equal(toolOps.filter(op => op[1] === "shell").length,1);
-  console.log("429 mailbox coalescing, worker replacement, concurrent rooms, post-tool retries and job steering passed.");
+
+  const longJob = await client.workflow.start("JobWorkflow",{workflowId:queue+"/long-job",taskQueue:queue,
+    args:[{roomId:"long-job",jobId:"long-job/1",objective:"verify 27 fixtures"}]});
+  handles.push(longJob);
+  await longJob.result();
+  assert.equal(jobStates.at(-1).detail,"27 steps completed");
+  const initialRun = client.workflow.getHandle(longJob.workflowId,longJob.firstExecutionRunId);
+  assert.ok((await initialRun.fetchHistory()).events.some(e => e.workflowExecutionContinuedAsNewEventAttributes));
+  assert.equal(toolOps.filter(([id,name]) => id === "long-job" && name === "shell").length,27);
+
+  for (const [name,kind] of [["notification","job_result"],["closed","inbound"]]) {
+    rooms[name].events.push({seq:1,kind,authorName:"fixture",content:"status"});
+    await room(name);
+    await waitFor(() => rooms[name].writes.length, name);
+  }
+  assert.match(rooms.notification.writes[0].text,/Steering requires a current human message/);
+  assert.match(rooms.closed.writes[0].text,/closed \(needs_attention\).*Recorded blocker/);
+  console.log("Inference capacity, steering, checkpoint-free continuation and notification handling passed.");
 } finally {
   await Promise.allSettled(handles.map(h => h.cancel()));
   await stopWorker();

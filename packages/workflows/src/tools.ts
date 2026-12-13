@@ -49,7 +49,7 @@ export const checkpointTool = tool("record_progress",
   { verified:text, next:text, milestone:{type:"boolean"} }, ["verified","next"]);
 
 export const waitForInputTool = tool("wait_for_input",
-  "Park this job until someone supplies needed input via chat or steering. A concise reason without resumeAt is sent to chat as a question. To wait quietly for a scheduled check, supply resumeAt in ISO 8601 UTC. Call alone. Work resumes in this job with its checkpoint.",
+  "Park this job until someone supplies needed input via chat or steering. A concise reason without resumeAt is sent to chat as a question. To wait quietly for a scheduled check, supply resumeAt in ISO 8601 UTC. Call alone. Work resumes in this job.",
   {reason:text, resumeAt:text}, ["reason"]);
 
 export const discordTools = [
