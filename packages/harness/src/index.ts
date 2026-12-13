@@ -86,6 +86,34 @@ export function modelStep(input: ModelStepInput, signal = new AbortController().
 
 export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal,
   loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<ModelStepResult> {
+  const step = await inferOnce(backend, input, signal, loadImage);
+  if (!containsWrittenCall(step)) return step;
+
+  // No calls from the discarded decision have reached the workflow. Preserve its
+  // tool receipts and offered tools, including a final round with no action tools.
+  const correction: HarnessMessage = {role:"system", content:
+    "Your last decision wrote tool protocol into visible text. Decide again using the existing tool receipts. " +
+    "Use native tool calls for available actions. If the action is unavailable, answer briefly with its actual status."};
+  const layout = input.roomLayout;
+  const repaired = await inferOnce(backend, {...input, messages:[correction, ...input.messages],
+    ...(layout && {roomLayout:{stateIndex:layout.stateIndex+1, pinnedEnd:layout.pinnedEnd+1}})}, signal, loadImage);
+  if (containsWrittenCall(repaired)) throw new ModelOutputError("Model repeated a tool call in visible text");
+  return repaired;
+}
+
+function containsWrittenCall(step: ModelStepResult): boolean {
+  function hasEnvelope(text: string) {
+    // A fenced code example can legitimately demonstrate the wire format.
+    const prose = text.replace(/^[ \t]*```[^\n]*\n[\s\S]*?^[ \t]*```[ \t]*\r?$/gm, "");
+    return /<tool_call>\s*(?:<function\s*=|\{\s*"(?:name|arguments)"\s*:)/i.test(prose);
+  }
+  return hasEnvelope(step.text) || step.calls.some(({name,args}) =>
+    ["reply_to_message","send_update","post_thread_update"].includes(name) &&
+    typeof args.text === "string" && hasEnvelope(args.text));
+}
+
+async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortSignal,
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<ModelStepResult> {
   signal.throwIfAborted();
   const model = backend.model;
   const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";

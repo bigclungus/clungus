@@ -225,11 +225,12 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
   return {
     async createThread(route: Route, anchor: string, name: string, check: () => Promise<void>, signal: AbortSignal): Promise<Route> {
       const parent = await verifyRoute(route);
+      await check();
+      if (parent.isThread()) return route;
       if (parent.type !== ChannelType.GuildText && parent.type !== ChannelType.GuildAnnouncement)
         throw new Error('Start a thread on a message in a server text or announcement channel.');
       // Discord gives a message-started thread the starter's ID. An uncertain POST
       // or a concurrent create can therefore be reconciled by reading the same ID.
-      await check();
       let thread;
       try {
         thread = await client.rest.post(Routes.threads(parent.id,anchor), {body:{name},signal});

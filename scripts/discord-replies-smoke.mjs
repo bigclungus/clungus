@@ -125,6 +125,8 @@ try {
   const create = () => adapter.createThread(parent,'456','Progress',async()=>{},new AbortController().signal)
   const thread = await create()
   assert.deepEqual(await create(),thread)
+  assert.deepEqual(await adapter.createThread(thread,'500','Redesign',async()=>{},new AbortController().signal),thread)
+  await assert.rejects(adapter.createThread(thread,'500','Redesign',async()=>{throw Error('disabled')},new AbortController().signal),/disabled/)
   await store.jobState({...job,status:'running'})
   await store.registerJobThread(parentRoom,thread,job.jobId)
   assert.ok(await store.lookupJob(room,job.jobId))

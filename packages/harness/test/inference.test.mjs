@@ -262,6 +262,41 @@ function completion(delta, finish) {
   return sse([{ choices: [{ index: 0, delta, finish_reason: finish }] }]);
 }
 
+test("written tool calls get one fresh decision with the same available actions", async t => {
+  configure(t)(fixtures, ["a"]);
+  const signal = AbortSignal.timeout(5000);
+  const backend = await createInferenceScheduler()("chat", signal, async selected => selected);
+  const markup = "<tool_call>\n<function=start_job>\n<parameter=objective>\nredesign\n</parameter>\n</function>\n</tool_call>";
+  const reply = {name:"reply_to_message",description:"Reply",parameters:{type:"object",properties:{text:{type:"string"}}}};
+  const native = (name, args) => ({tool_calls:[{index:0,id:"call-1",type:"function",function:{name,arguments:JSON.stringify(args)}}]});
+  let responses;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    assert.ok(responses.length, "unexpected retry");
+    const delta = responses.shift();
+    return completion(delta,delta.tool_calls ? "tool_calls" : "stop");
+  });
+  const infer = tools => inferOnBackend(backend,{messages:[{role:"user",content:"Try the redesign again"}],tools},signal);
+  responses = [{content:markup}, {content:"The redesign hasn't started."}];
+  assert.equal((await infer([])).text,"The redesign hasn't started.");
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[0].tools,requests[1].tools);
+  assert.match(JSON.stringify(requests[1].messages),/existing tool receipts/);
+  for (const bad of [native(reply.name,{text:markup}), {...native("read_label",{}),content:"One moment.\n"+markup}]) {
+    responses = [bad,native("read_label",{})];
+    const step = await infer([...tools,reply]);
+    assert.equal(step.calls.length,1);
+    assert.equal(step.calls[0].name,"read_label");
+    assert.equal(step.text,"");
+  }
+  responses = [{content:markup},{content:markup}];
+  await assert.rejects(infer([]),ModelOutputError);
+  const example = "Wire format example:\n```xml\n"+markup+"\n```";
+  responses = [{content:example}];
+  assert.equal((await infer([])).text,example);
+});
+
 test("image tool results go to the explicit vision pool without blocking normal chat", async t => {
   configure(t)({ ...fixtures, b: { ...fixtures.b, images: true, slots: 1 } }, ["a"], ["a"], ["b"]);
   const run = createInferenceScheduler();

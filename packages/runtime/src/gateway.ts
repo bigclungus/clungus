@@ -46,6 +46,9 @@ async function main() {
         if (!room.rows.length || !anchor) throw new Error('Unknown starter message in this channel.')
         const thread = await createThread(room.rows[0].route,anchor,name.trim(),check,
           AbortSignal.any([Context.current().cancellationSignal,AbortSignal.timeout(35_000)]))
+        // Jobs owned by a thread already deliver progress and results to that room.
+        if (roomId === 'discord:'+thread.channelId)
+          return {channelId:thread.channelId,receipt:'Using this Discord thread <#'+thread.channelId+'> for progress.'}
         await services.store.registerJobThread(roomId,thread,jobId)
         return {channelId:thread.channelId,receipt:'Discord confirmed thread <#'+thread.channelId+'>.' + (jobId ? ' Job '+jobId+' linked.' : '')}
       },
