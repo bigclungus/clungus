@@ -1,0 +1,67 @@
+# Clungus harness field review, December 13, 2026
+
+The comparison used the old Discord archive, recent production failures, actual Temporal histories and the configured local model. The replay gateway received Discord-shaped messages and captured outgoing replies, reactions and thread destinations. Temporal, Postgres, inference and the files under test were real. No replay posted to the group's Discord server. The historical bot's replies served as behavioral examples. We did not rerun its original model on identical inputs. [Harness and product sources](harness-reference-review.md)
+
+## End-to-end boundaries
+
+| Boundary | What we examined and exercised |
+| --- | --- |
+| Discord to room | Parent and thread identity, group replies, mentions, human batches, offline catch-up and duplicate gateway delivery. The worker can stop or steer one job while another continues. [Gateway](../packages/discord/src/index.ts) · [Room workflow](../packages/workflows/src/workflows.ts) |
+| Room to model | Actual chat prompts, history selection, linked evidence, current persona, job state and queue contention. Oversized room records now lose low-priority fields before the model loses the structured record. [Context layout](../packages/workflows/src/room-memory.ts) · [Inference](../packages/harness/src/index.ts) |
+| Model to tools | Native tool calls, invalid arguments, receipt pairing, targeted replies, nicknames, threads, reactions, attachment paging and vision. Malformed actions get a bounded correction before dispatch. [Tools](../packages/workflows/src/tools.ts) · [Discord actions](../packages/discord/src/actions.ts) |
+| Jobs to platform | Scoped filesystem edits, Bash process trees, long command output, automatic work notes, newer steering, continuation, cancellation and terminal notification. We ran actual workloads and inspected their files. [File tools](../packages/platform/src/files.ts) · [Work log](../packages/runtime/src/job-history.ts) |
+| Worker to Discord | Receipt-aware delivery, targeted updates and duplicate suppression. The terminal cancellation message follows Temporal's confirmation. Restart and replay used the same persistent job identifiers. [Delivery ledger](../packages/storage/src/index.ts) |
+| Release and recovery | Supervisor promotion, external queue canaries, previous-runtime retention and compatibility replay across seven production histories, including continued and terminal workflows. The VM, database, persona and inference endpoints survived the runtime changes. [Runtime operations](runtime.md) |
+
+## Conversation and memory
+
+| Interaction | Observed behavior |
+| --- | --- |
+| Two people answer each other | The baseline spent 71 seconds composing a redundant explanation in a physics exchange. A short addressee decision let that conversation pass. Three additional archived human conversations held out from prompt tuning also passed without a post, reaction or job. |
+| Someone invites Clungus into a joke | The ongoing callback and a plain-name invitation both received replies. An earlier trial delegated a rhetorical question after two lookups. Replaying those exact calls with the new admission check produced one targeted joke and zero jobs in 8.7 seconds. A genuine first-round work request bypassed this extra inference. |
+| A job reports back without a new human message | On the real redesign exchange the baseline posted its intention to stay silent. With a same-job Discord delivery receipt, the model stayed silent. When the prior post only confirmed a build, it reported the newly verified deployment. Without a prior post, it announced completion. |
+| A person links to the group's history | The original prompt missed two explicit Discord links. With guild- and room-scoped lookup, both archived target messages appeared in context. A real nickname query got a grounded response in one inference turn. |
+| A person asks about an attachment | Chat read two pages of a 5 KB log and identified the build ID and final error in 14.6 seconds. The vision route correctly identified both objects in an unlabeled image in 96.2 seconds. Vision latency remains high. |
+
+The previous packer cut JSON in the middle of a record and then treated each UTF-8 byte as a token on one class of backend. Across 106 captured chat inputs, none retained parseable room state at model admission. The candidate retained it in 106, with about nine recent messages at the median versus two previously. On a separate set of 56 turns with retrieved evidence available, 38 retained at least one selected source versus 22 previously. These are measurements of what reached the model. They do not measure the truth of every answer. [Room packing](../packages/workflows/src/room-memory.ts)
+
+The archive has 44,246 messages across 191 channel IDs, including threads. Original Clungus supplied 5,658 under its two names. In the original physics exchange six more human messages and about three minutes passed before Clungus spoke on an unrelated task. The new silence matched that example. The map example was more nuanced. Clungus had just invited people to try a map it built. The original recognized their indirect bug report and offered a fix. An early holdout omitted Clungus’s invitation and scored silence as a success. That score cannot establish that the new bot recognized its ownership of the feature.
+
+On the changelog request the original supplied a public URL in 16 seconds. The archive alone cannot establish what it published. The new replay explicitly asked for a local file and verified the artifact independently. The delivery targets and inference hardware differ.
+
+## Work and recovery
+
+| Interaction | Observed behavior |
+| --- | --- |
+| Stop one of two jobs | A natural Discord request named one job and asked to leave the other alone. The local model issued one `stop_job`. Temporal recorded the target cancelled and the sibling running. The requesting thread received one stop receipt and one terminal confirmation in 5.7 seconds. A separate real shell run confirmed its Bash process and child had exited. |
+| Inspect work in flight | A running shell emitted a build marker. Chat retrieved it through the pending activity heartbeat before requesting cancellation. A 1,273,964-byte Git diff exercise recovered an early diagnostic through a job-scoped output reference. An unrelated room could not read it. |
+| Ask what a failed redesign was doing | The original chat tried to create a new job to explain the old one. After we gave it better lookup tools, free-form answers still speculated about the live website. The final path resolved the requested failed job and rendered its objective, truncation and last confirmed shell action in 2.94 seconds. It accurately identified staging in a temporary directory and left the site's current state open. An ordinary joke still went through conversational inference. |
+| Build an archived changelog request | The baseline created a file but was still working after 22 shell calls. An intermediate candidate finished but named the wrong path. The final run acknowledged the request, created one worker, produced verified dated HTML and delivered one completion naming the correct workspace file in 61.5 seconds. |
+| Edit an existing site | In a seven-minute WSL trial, the baseline found files but made no edits. The candidate added the stylesheet and link and passed the verifier. On the normal pool a job completed in 234.6 seconds and 14 model decisions. Removing its one inserted link restored every byte of the original 30,088-byte homepage. |
+| Recover a Discord acknowledgement | With the installed Discord adapter, a gateway receipt before or after a lost HTTP response confirmed the original send once. A receipt after lease expiry also resumed the remainder of a multipart message. If no evidence reaches either path, the send stays parked for inspection. |
+
+A production schedule job exceeded 900 steps. Its archived shell history repeatedly listed and described schedules. It read the short runtime guide 183 times without consulting the platform's working schedule example. The source checkout was also behind the deployed release. The review added automatic job notes, access to earlier receipts, an explicit pointer to the scheduling recipe, and a durable wait for repeated unchanged inspections after a warning. The live job was paused during rollout and resumed under the same ID. [Job context](../packages/workflows/src/job-context.ts) · [Platform scheduling recipe](../packages/platform/README.md#schedule-a-command)
+
+The room’s latest direction had narrowed the job to verifying the schedule and published page, then stopping. After the harness placed that instruction after the previous tool results, the original job switched from reading source to checking the schedule and the page. It eventually finished under its original ID, without a fresh operator instruction. The schedule list contained only the dream schedule, describing the haiku schedule returned “workflow not found,” and the page check found no haiku. Finishing the verification did not install the missing schedule. It still repeated some identical inspections before reporting.
+
+Replay of 926 archived shell receipts across 40 runs identified three places where the revised job loop would ask the worker to reconsider an unchanged read. New work and a different diagnostic remain available. After repeated identical read-only requests, another identical request can park before dispatch. Changed results, real edits and new steering let the worker continue. These intervention points do not establish a counterfactual completion time.
+
+The worker saved that final report correctly. Chat's attempt to rephrase it failed, and Discord received a generic model-error message. We recovered the actual worker report once through the original room's outbox and confirmed Discord acknowledged it. The new fallback can deliver a stored terminal result when a second inference fails, honors a previously confirmed identical update, and preserves the normal retry for a human question in the same batch.
+
+The reply that printed one paragraph twice had one Discord send and one model-generated text block already containing the duplicate. The correction requires an unsolicited job completion, a successful job lookup and an identical draft from the previous tool round. The captured 222-character response became 110 characters. Explicit public progress and the final result still have independent delivery receipts.
+
+## Inference and dreaming
+
+An identical cold tool prompt of roughly 4,458 tokens completed on the private Mac in 5.30 seconds and on TrashCan WSL in 48.08 seconds. Both returned a valid tool action with the same model alias. Interactive chat now prefers the Mac through RelayPool and can fall back to WSL. WSL advertised two concurrent requests for its single physical llama.cpp slot. Its advertisement was corrected to one. A real request used the Mac when free, and a separate one succeeded through WSL while the Mac was occupied. These are measured requests on two shared devices, not latency guarantees.
+
+Two adjacent Discord reaction decisions through the deployed harness both selected the right message and emoji. On the Mac, the first evaluated all 2,470 input tokens and completed in 3.49 seconds. The second evaluated 57 fresh tokens, reused 2,413, and completed in 0.73 seconds with its first delta at 262 ms. Eight organic job requests in the observed interval reused 20.3% of input tokens. Organic chat volume after the routing switch was insufficient for a corresponding average.
+
+Three isolated dreaming passes used real recent history and the private model on both devices. They used 404, 414 and 859 output tokens. The model embellished who had coined a nickname. The reviewer now retains the human source and exact quote, and only surfaces the quote when the conversation refers to relevant evidence. Restoring the actual delivery receipt suppressed a redundant follow-up while preserving the quote. The tests used temporary tables and left the production persona alone.
+
+## Repeating the checks
+
+Use `scripts/discord-model-replay.mjs` on a Linux staging host with access to the approved archive and inference pool. It uses an isolated Temporal server and namespace, a temporary Postgres schema and a disposable job workspace. `CLUNGUS_REPLAY_CASES` selects cases. The script reports model decisions, actual side effects and timings. Independently inspect the deliverable when the task asks for an artifact. [Discord replay](../scripts/discord-model-replay.mjs)
+
+For the existing-site case, `CLUNGUS_REPLAY_HOMEPAGE` points at the original 1998 checkout’s `index.html`. The verifier removes the single inserted link, compares the remaining page byte-for-byte, and inspects the accessibility media query. Both normal-pool and WSL runs showed avoidable extra inspection. The replay also uncovered differences between its private scratch filesystem and the production worker’s file permissions, which were corrected in the fixture. [Original page](https://github.com/BigClungus/1998/blob/4f50df1fd12edd42129aadde019d4a9129dc0337/index.html)
+
+Before promoting workflow changes, replay recorded histories from the target namespace with the built candidate. This checks old open, closed and continued runs without dispatching their commands. The runtime supervisor separately verifies that the promoted chat and job workers can execute a new canary. [Replay procedure](runtime.md#host-recovery)

@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import { readCommandOutput } from '../../platform/src/command-output.js'
 import { emptyObservations, headTail, observeWork, type JobDigest } from '../../workflows/src/job-context.js'
+import { actionLabel, toolReceipt } from '../../workflows/src/job-progress.js'
 
 type Entry = {id:number; at:string; event:string; activityId?:string; data?:unknown}
 
@@ -53,10 +54,20 @@ function recentToolReceipts(run:JobRun) {
   return run.events.filter(e=>e.activityId && /^(returned|unsuccessful) (shell|write_file|edit_file|read_file|post_thread_update)$/.test(e.event))
     .slice(-3).map(e=>{
       const request=requests.get(e.activityId)?.data as {args?:Record<string,unknown>} | undefined
-      const target=request?.args?.command ?? request?.args?.path
+      const args=request?.args ?? {}, target=args.command ?? args.path
+      const name=e.event.split(' ')[1]!, output=typeof e.data==='string'?e.data:JSON.stringify(e.data??null)
+      let label=actionLabel(name,args)
+      if (name==='shell' && typeof args.command==='string') {
+        // Expose a bounded operand of a known filesystem command, never arbitrary
+        // shell text, output, URLs, environment values or heredoc bodies.
+        const line=args.command.trim().replace(/^cd\s+[\w./~-]+\s*&&\s*/,'').split(/[\n;&|<>]/,1)[0]!
+        const operand=/^(mkdir|ls|cat|cp)\s+(?:-[a-zA-Z]+\s+)*(\/?[\w.-]+(?:\/[\w.-]+)*)\/?(?=\s|$)/.exec(line)
+        if (operand && operand[2]!.length<=100) label=`${operand[1]} \`${operand[2]}\``
+      }
       return {eventId:e.id,at:e.at,event:e.event,
+        summary:toolReceipt(label,name,output,e.event.startsWith('unsuccessful')),
         ...(typeof target==='string' && {request:headTail(target,260)}),
-        result:headTail(typeof e.data==='string'?e.data:JSON.stringify(e.data??null),420)}
+        result:headTail(output,420)}
     })
 }
 

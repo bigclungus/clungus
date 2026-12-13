@@ -28,6 +28,14 @@ const message = (room, content) => rooms[room].events.push({ seq: rooms[room].ev
 function call(name, args) {
   return { text:"", calls:[{id:name, name, args}], assistant:{role:"assistant", content:[{type:"toolCall",id:name,name,arguments:args}]} };
 }
+function shells(...commands) {
+  const calls=commands.map((command,index)=>({id:"shell"+index,name:"shell",args:{command}}));
+  return {text:"",calls,assistant:{role:"assistant",content:calls.map(c=>({type:"toolCall",id:c.id,name:c.name,arguments:c.args}))}};
+}
+const receiptRooms=["repeating-job","verification-job","mixed-work","new-action","changed-check"];
+const scheduleCheck="temporal schedule list";
+const siteCheck='curl -s http://fixture.invalid | grep haiku || echo "No matching text"';
+const gitCheck="git status --short";
 const activities = {
   async compactJobContext({objective,evidence}) {
     assert.ok(evidence.length);
@@ -44,7 +52,12 @@ const activities = {
   },
   async toolStep(op) {
     toolOps.push([op.roomId,op.name,op.operationId]);
-    if (op.roomId==="repeating-job") return JSON.stringify({status:"completed",exitCode:0,output:"No matching schedule."});
+    if (receiptRooms.includes(op.roomId)) {
+      let output="No matching schedule.";
+      if (op.args.command===siteCheck) output="No matching text";
+      if (op.args.command===gitCheck) output=Number(op.operationId.split("/step/")[1].split("/")[0])>=3?" M index.html":"";
+      return JSON.stringify({status:"completed",exitCode:0,output});
+    }
     return "recorded";
   },
   async jobState(input) { jobStates.push(input); },
@@ -56,13 +69,34 @@ const activities = {
   async modelStep({messages,tools,roomLayout,round}) {
     const room = messages[roomLayout.stateIndex].content;
     const result = text => ({text,calls:[]});
-    if (room==="repeating-job") {
-      assert.ok(tools.some(t=>t.name==="read_job_history"));
+    if (receiptRooms.includes(room)) {
       if (messages.some(m=>m.role==="user" && m.content.includes("close the investigation")))
         return result("Closed after guidance");
+      assert.ok(tools.some(t=>t.name==="shell") && tools.some(t=>t.name==="read_job_history"));
+      const review=messages.some(m=>m.role==="user" && m.content.includes("Review the outcome using your tool results"));
+      if (room==="mixed-work") {
+        assert.equal(review,false,"A write in the same batch invalidated old readbacks");
+        if (round===2) return shells(gitCheck,"touch index.html");
+        if (round<4) return shells(gitCheck);
+        return result("Edited the remaining file and checked git status");
+      }
+      if (room==="changed-check") {
+        // A previously seen read changes after a duplicate in the same batch.
+        if (round<2) return shells(scheduleCheck,gitCheck);
+        if (round===2) return shells(gitCheck);
+        if (round===3) return shells(scheduleCheck,gitCheck);
+        assert.equal(review,false,"A changed git status invalidated old readbacks");
+        return result("Observed the file change");
+      }
+      if (room==="new-action" && round===4) {
+        assert.equal(review,false);
+        return result("Verified the remaining artifact");
+      }
+      if (review && room==="new-action") return shells("cat published.html");
+      if (review && room==="verification-job") return result("Only the dream schedule exists. The page has no haiku.");
       if (messages.some(m=>m.role==="user" && m.content.includes("Repeated observation:"))) sawWarning=true;
-      repeatedReads++;
-      return call("shell",{command:"temporal schedule list"});
+      if (room==="repeating-job") repeatedReads++;
+      return shells(scheduleCheck,siteCheck);
     }
     if (room === "truncated-job") {
       if (!messages.some(m=>m.role==="tool" && m.name==="shell")) return call("shell",{command:"fixture"});
@@ -179,12 +213,25 @@ try {
     args:[{roomId:"repeating-job",jobId:"repeating-job/1",objective:"inspect the missing schedule"}]});
   handles.push(repeated);
   await waitFor(()=>jobStates.some(s=>s.roomId==="repeating-job" && s.status==="waiting"),"repeated readbacks to park");
-  assert.equal(repeatedReads,3);
+  assert.equal(repeatedReads,4);
+  assert.equal(toolOps.filter(([id])=>id==="repeating-job").length,6,"fourth identical batch was never dispatched");
   assert.ok(sawWarning);
   assert.match(jobStates.filter(s=>s.roomId==="repeating-job").at(-1).detail,/same result at steps/);
   await repeated.signal("steer",{id:"finished",text:"close the investigation",reportRejection:true});
   await repeated.result();
   assert.equal(jobStates.at(-1).detail,"Closed after guidance");
+  for (const [id,expected] of [
+    ["mixed-work","Edited the remaining file and checked git status"],
+    ["changed-check","Observed the file change"],
+    ["new-action","Verified the remaining artifact"],
+    ["verification-job","Only the dream schedule exists. The page has no haiku."],
+  ]) {
+    const h=await client.workflow.start("JobWorkflow",{workflowId:queue+"/"+id,taskQueue:queue,
+      args:[{roomId:id,jobId:id+"/1",objective:id}]});
+    handles.push(h);
+    await h.result();
+    assert.equal(jobStates.filter(s=>s.roomId===id).at(-1).detail,expected);
+  }
 
   const truncated = await client.workflow.start("JobWorkflow",{workflowId:queue+"/truncated",taskQueue:queue,
     args:[{roomId:"truncated-job",jobId:"truncated-job/1",objective:"edit a file"}]});

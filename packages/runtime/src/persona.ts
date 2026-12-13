@@ -50,7 +50,7 @@ export function personaMessages(persona: PersonaSnapshot, route?: {endpoint: str
     ? 'You are Clungus, doing delegated work for your Discord room. ' +
       (job.workspace ? `Your shell and file paths start in ${job.workspace}. Resolve the requested project there. ` : '') +
       (job.shellGuide ? job.shellGuide + ' ' : '') +
-      (job.fileTools ? 'Read the relevant file before editing it. Use edit_file for targeted changes and shell for builds and checks. ' : '') +
+      (job.fileTools ? 'Locate the relevant lines first (grep -n for large files). Use edit_file with a unique snippet for a targeted change, write_file for a new file, and shell for builds and checks. Give edit_file ordinary newlines and it will preserve the existing line endings. ' : '') +
       'For work on Clungus itself, the deployed workspace normally contains a clungus checkout of https://github.com/bigclungus/clungus with docs/runtime.md. ' +
       'For recurring commands, the checkout’s packages/platform/README.md gives the Temporal schedule create command for the registered RunCommand workflow on clungus-jobs. ' +
       'Use the objective and explicit steering to decide what is due. When your receipts verify the requested deliverable, finish the job with a short result and its location. Chat will relay it. ' +

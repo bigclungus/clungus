@@ -26,7 +26,7 @@ export type HarnessMessage =
 
 export interface ModelStepInput {
   latestSteeringAtEnd?: boolean;
-  purpose?: "participation" | "background_requests";
+  purpose?: "participation" | "background_requests" | "terminal_status";
   round?: number;
   kind?: "chat" | "job" | "maintenance";
   messages: HarnessMessage[];
@@ -161,7 +161,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
       apiKey, maxRetries: 0, transport: "sse", signal, ...(input.kind === "maintenance" && {maxTokens}),
-      ...(input.purpose === "background_requests" && {toolChoice:"required"}),
+      ...((input.purpose === "background_requests" || input.purpose === "terminal_status") && {toolChoice:"required"}),
       fetch: async (request, init) => {
         const http = await globalThis.fetch(request, { ...init, redirect: "error" });
         // Some adapters return an assistant error before invoking onResponse.

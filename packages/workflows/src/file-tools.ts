@@ -7,7 +7,7 @@ export const fileTools = [
     parameters: { type: "object", properties: { path, offset: { type: "integer", minimum: 0 } }, required: ["path"], additionalProperties: false }
   },
   {
-    name: "edit_file", description: "Apply targeted text replacements to a workspace file. Give unique oldText from the original file for each edit. All edits succeed together. Use this for changes to existing code.",
+    name: "edit_file", description: "Change specific text in an existing workspace file. Supply unique oldText copied from the file. Use ordinary newlines for replacements. The editor preserves original CRLF, BOM and surrounding bytes. All edits succeed together.",
     parameters: {
       type: "object", properties: {
         path, edits: {

@@ -112,6 +112,31 @@ function noLeaks(text) {
   for (const marker of forbidden) assert.ok(!text.includes(marker), `private or unshared source leaked: ${marker}`);
 }
 
+// Drive the real workflow and storage activities with captured model decisions.
+// The verification target must come from the receipt the workflow gave the model.
+let recall;
+function recallDecision({ messages, tools }) {
+  const call = (name, args) => ({ text: "", calls: [{ id: name, name, args }],
+    assistant: { role: "assistant", content: [{ type: "toolCall", id: name, name, arguments: args }] } });
+  if (tools.some(t => t.name === "mark_addressee")) return call("mark_addressee", { invitationSeq: 1 });
+  const names = tools.map(t => t.name);
+  const last = messages.filter(m => m.role === "tool").at(-1);
+  if (!last) return call("search_history", { query: recall.query, scope: "group" });
+  if (last.name === "search_history") {
+    recall.afterSearch = names;
+    const hits = JSON.parse(last.content);
+    const hit = hits.find(h => h.seq === recall.source.seq && h.roomId === recall.source.roomId);
+    if (hit) {
+      recall.hit = hit;
+      assert.ok(!hits.some(h => h.seq === recall.otherSeq && h.roomId === hit.roomId));
+      return call("read_around", { roomId: hit.roomId, seq: recall.reject ? recall.otherSeq : hit.seq, radius: 1 });
+    }
+  }
+  recall.afterVerification = names;
+  recall.receipt = last;
+  return { text: recall.done, calls: [], assistant: { role: "assistant", content: [{ type: "text", text: recall.done }] } };
+}
+
 async function importArchive() {
   const archive = join(folder, "test.jsonl");
   const original = "cobalt kettle ARCHIVE_MARKER\u2028雪";
@@ -186,6 +211,8 @@ try {
   const scheduler = createInferenceScheduler();
   const reviewer = dreamActivities(pool, [parent.channelId], scheduler);
   const activities = { ...activitiesFor("chat", store, pool, scheduler, []), ...createCompactionActivities(store, scheduler), ...reviewer };
+  const infer = activities.modelStep;
+  activities.modelStep = input => recall ? recallDecision(input) : infer(input);
   worker = await Worker.create({ connection: native, taskQueue: queue, workflowBundle, activities });
   run = worker.run();
   compactor = await client.workflow.start("CompactConversations", { workflowId: `compact-${nonce}`, taskQueue: queue, workflowExecutionTimeout: "45 seconds" });
@@ -267,6 +294,36 @@ try {
   await ingest(progressRoom,"This permit?",{replyToId:anchorId});
   const notes = JSON.parse((await store.loadJobMemory(room(progressRoom),"permit")).state).observationsWithSourceSequences;
   assert.deepEqual(notes,[{anchorSeq:1,citations:[1],speaker:"Pal",quote:dreamAnchor}]);
+  const source = {roomId: `archive:${parent.channelId}`, seq: 1, channel: parent.channelId};
+  const query = "ARCHIVE_MARKER";
+  const otherSeq = 2;
+  await pool.query(`INSERT INTO clungus_legacy_messages
+    (seq,message_id,channel_id,author_name,content,source_ts,created_at,provenance)
+    VALUES ($1,'100000000000001001',$2,'The Second Clungus','Put it on the shelf.','2020-03-10T00:00:01Z',
+      '2020-03-10T00:00:01Z','fixture')`, [otherSeq,source.channel]);
+  await pool.query("INSERT INTO clungus_legacy_grants(room_id,channel_id,reason) VALUES($1,$2,'recall smoke test')",
+    [room(parent),source.channel]);
+  const expected = JSON.parse(await store.readAround(room(origin),source.seq,1,source.roomId)).events;
+  assert.ok(expected.some(e => e.seq === otherSeq));
+  for (const reject of [false,true]) {
+    recall = {source, query, otherSeq, reject, done: `Verified recall trial ${reject}.`};
+    await ingest(origin,"Clungus, can you check what we were replying to in the old archive?",{addressedToClungus:true});
+    await handle.signal("wake");
+    await until(async () => (await pool.query("SELECT 1 FROM clungus_outbox WHERE room_id=$1 AND text=$2", [room(origin),recall.done])).rowCount);
+    assert.ok(recall.hit, "search must return the real anchor");
+    assert.ok(recall.afterSearch.includes("read_around"));
+    assert.ok(!recall.afterSearch.includes("search_history") && !recall.afterSearch.includes("read_history"));
+    assert.ok(!recall.afterVerification.includes("read_around"));
+    assert.equal(recall.receipt.name,"read_around");
+    if (reject) {
+      assert.equal(recall.receipt.isError,true);
+      assert.match(recall.receipt.content,/Only a returned search hit/);
+    } else {
+      assert.deepEqual(JSON.parse(recall.receipt.content).events,expected);
+    }
+  }
+  recall = undefined;
+  console.log("Verified source-linked archive lookup, adjacent messages, and rejection of an authorized but unreturned target.");
   console.log("Passed archive isolation, persona CAS/retry, scoped group reads, first inference grounding, compaction, and dream retry/window deduplication.");
 } finally {
   await compactor?.terminate("Smoke completed").catch(() => {});

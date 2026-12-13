@@ -50,6 +50,25 @@ function excerpt(text: string, limit: number): string {
   return bytes.subarray(0, limit - 3).toString("utf8").replace(/\uFFFD$/, "") + "…";
 }
 
+function eventContent(row: HistoryEvent): string {
+  const limit = 6200;
+  if (row.kind === "job_result" && Buffer.byteLength(row.content) > limit) {
+    // The workflow reads terminal fields for delivery if the chat model fails.
+    // Clip values before serializing so a long result is still a valid record.
+    try {
+      const result = JSON.parse(row.content);
+      if (typeof result?.detail === "string" && typeof result.jobId === "string") {
+        const objective = typeof result.objective === "string" ? excerpt(result.objective,400) : undefined;
+        for (let size=5000; size>=250; size=Math.floor(size/2)) {
+          const json = JSON.stringify({jobId:result.jobId,objective,status:result.status,detail:excerpt(result.detail,size)});
+          if (Buffer.byteLength(json)<=limit) return json;
+        }
+      }
+    } catch { /* Some historical job notices are unstructured. */ }
+  }
+  return excerpt(row.content,limit);
+}
+
 function recentContext(rows: HistoryEvent[], budget: number): string {
   const lines: string[] = [];
   let bytes = 0;
@@ -302,7 +321,7 @@ export class Store {
         `SELECT metadata->>'messageId' AS id FROM clungus_events
           WHERE room_id=$1 AND kind='delivered' AND (metadata->>'messageId')=ANY($2::text[])`, [roomId, replyIds],
       )).rows.map(row => row.id) : []);
-      const events = pending.map(row => ({ ...row, content: excerpt(row.content, 6200),
+      const events = pending.map(row => ({ ...row, content: eventContent(row),
         ...(row.kind==="job_result" && priorPosts.has(row.sourceId) && {priorPublicUpdate:priorPosts.get(row.sourceId)}),
         ...(repliedToClungus.has(replyId(row) ?? "") && { repliesToClungus: true }),
         createdAt: row.createdAt.toISOString() }));

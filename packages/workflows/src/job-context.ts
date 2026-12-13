@@ -46,7 +46,7 @@ export interface JobDigest {
 }
 
 export interface JobObservations {
-  reads: {operation:string; result:string; step:number}[];
+  reads: {operation:string; result:string; step:number; repeated?:boolean}[];
   counts: Record<string,number>;
   warning?:string;
   warnedAt?:number;
@@ -59,12 +59,13 @@ export function emptyObservations(): JobObservations {
 
 // This classifier only identifies observations eligible for a repeated-read
 // warning. Never infer that an arbitrary successful shell command had no effects.
-function isReadOnly(command:string): boolean {
+function isReadOnly(command:string, literalEcho=false): boolean {
   const scrubbed=command.trim().replace(/\s+2>(?:&1|\/dev\/null)/g,"");
   if (/[`$<>]/.test(scrubbed)) return false;
   return scrubbed.split(/&&|\|\||[;\n|]/).filter(s=>s.trim()).every(part=>{
     const c=part.trim();
     if (/^cd\s+[\w./-]+$|^echo(?:\s+[-=:]+)?$/.test(c)) return true;
+    if (literalEcho && /^echo\s+["']?[\w .:/=-]+["']?$/.test(c)) return true;
     if (/^curl\s/.test(c)) {
       // An ordinary GET/HEAD read. Exclude uploads, output files, config and arbitrary methods.
       return /^curl(?:\s+-[sSILf]+)*\s+https?:\/\/[^\s;&|]+$/.test(c);
@@ -73,15 +74,18 @@ function isReadOnly(command:string): boolean {
   });
 }
 
-export function observeWork(state:JobObservations, step:number, name:string, args:Record<string,unknown>, result:string):string|undefined {
+export function observeWork(state:JobObservations, step:number, name:string, args:Record<string,unknown>, result:string,
+    reviewMode=false):string|undefined {
   const label=actionLabel(name,args);
   const category=label.split(" (")[0]!;
   state.counts[category]=(state.counts[category]??0)+1;
-  const read = name === "shell" && typeof args.command==="string" && isReadOnly(args.command);
+  const read = name === "shell" && typeof args.command==="string" && isReadOnly(args.command,reviewMode);
   if (!read) {
     // A write, unknown shell command or deliberate wait can change the world.
-    if (!["read_job_history","read_history","search_history","read_around","open_attachment","read_file"].includes(name))
+    if (!["read_job_history","read_history","search_history","read_around","open_attachment","read_file"].includes(name)) {
       state.warning=undefined;
+      if (reviewMode) state.reads=[];
+    }
     return;
   }
   const operation=JSON.stringify([args.cwd??"",args.command]);
@@ -92,21 +96,35 @@ export function observeWork(state:JobObservations, step:number, name:string, arg
   } catch { return; }
   const index=state.reads.findIndex(r=>r.operation===operation);
   const previous=index<0 ? undefined : state.reads.splice(index,1)[0];
-  state.reads.push({operation,result,step});
+  if (reviewMode && previous && previous.result!==result) {
+    state.warning=undefined;
+    state.reads=[];
+  }
+  state.reads.push({operation,result,step,...(reviewMode && previous && previous.step!==step && previous.result===result && {repeated:true})});
   // The job's exact original results are separately retained in its work log.
   while (state.reads.length>64 || bytes(JSON.stringify(state.reads))>64_000) state.reads.shift();
   if (!previous || previous.step===step) return;
   if (previous.result!==result) { state.warning=undefined; return; }
   const repeated=`${label} returned the same result at steps ${previous.step} and ${step}.`;
   if (state.warning) {
-    if (operation===state.warnedOperation && step>(state.warnedAt??0))
+    if (operation===state.warnedOperation && step>(state.warnedAt??0)) {
+      if (reviewMode) {
+        state.warnedAt=step;
+        return state.warning+" "+repeated;
+      }
       return "Paused after repeated inspections with unchanged results. " + state.warning + " " + repeated +
         " Work is still open. Send guidance to resume.";
+    }
     return;
   }
   state.warning=repeated;
   state.warnedAt=step;
   state.warnedOperation=operation;
+}
+
+export function isUnchangedJobRead(state:JobObservations,call:{name:string;args:Record<string,unknown>}):boolean {
+  const operation=JSON.stringify([call.args.cwd??"",call.args.command]);
+  return call.name==="shell" && state.reads.some(read=>read.repeated && read.operation===operation);
 }
 
 export function workTally(observations:JobObservations):string {

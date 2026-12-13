@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, Connection } from '@temporalio/client'
+import { ApplicationFailure } from '@temporalio/common'
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker'
 import { applyDiscordAction } from '../dist/packages/discord/src/actions.js'
 
@@ -47,6 +48,8 @@ const cases = [
   ['start_job', {sourceSeq:16,objective:'Report in thread',threadName:'Work'}],
   ['delivered completion'],
   ['reply_to_message',{text:'One clear target.'}],
+  ['failed relay'],
+  ['duplicate failed relay'],
 ]
 const activities = {
   async loadRoom() {
@@ -56,6 +59,9 @@ const activities = {
     return { cursor: turns.length, context: '', isGuild: scenario !== 'DM', events: scenario ? [{
       seq: turns.length + 1, content: 'fixture', metadata, repliesToClungus: scenario === 'direct reply',
       kind: ['job result','delivered completion'].includes(scenario) ? 'job_result' : 'inbound',
+      ...(scenario.endsWith('failed relay') && {kind:'job_result',sourceId:jobId,
+        content:JSON.stringify({jobId,status:'completed',detail:'No schedule exists. The page has no haiku.'})}),
+      ...(scenario==='duplicate failed relay' && {priorPublicUpdate:{messageId:'119',text:'No schedule exists. The page has no haiku.'}}),
       ...(scenario === 'delivered completion' && {priorPublicUpdate:{messageId:'102',text:'Published, verified 200.'}}),
     }] : [] }
   },
@@ -72,6 +78,7 @@ const activities = {
     assert.equal(roomId, origin)
     assert.ok(operationId)
     if (name === 'read_history') return 'Found it.'
+    if (name === 'read_job_history') return 'Earlier Discord update confirmed the same deployment.'
     if (name === 'post_thread_update') { threadUpdates.push(args.text); return 'Update queued in the job thread.' }
     assert.equal(name, 'send_update')
     updates.push(args.text)
@@ -95,6 +102,10 @@ const activities = {
       assert.deepEqual(updates, ['Checking the archive.'])
       return toolCalls(['reply_to_message', {seq: 1, text: 'Found your message.'}])
     }
+    if (last.role === 'tool' && last.name === 'read_job_history') {
+      assert.ok(tools.some(t=>t.name==='stay_silent'))
+      return toolCalls(['stay_silent',{}])
+    }
     if (last.role === 'tool' && last.name === 'open_attachment') {
       assert.deepEqual(last.image, image)
       return { calls: [], text: 'saw pixels' }
@@ -103,11 +114,12 @@ const activities = {
     const job = tools.some(t => t.name === 'shell')
     const [name, args] = job ? ['set_nickname', { nickname: 'clung' }] : cases[turns.length]
     const silence = tools.find(t => t.name === 'stay_silent')
+    if (name.endsWith('failed relay')) throw ApplicationFailure.nonRetryable('Truncated', 'ModelOutputError')
     if (name==='delivered completion') {
       assert.ok(silence)
       assert.ok(!tools.some(t=>['reply_to_message','add_reaction','edit_persona','steer_job','start_job','stop_job'].includes(t.name)))
       assert.match(last.content,/Published, verified 200/)
-      return toolCalls(['stay_silent',{}])
+      return toolCalls(['read_job_history',{jobId}])
     }
     if (['mention', 'direct reply', 'DM', 'job result'].includes(name)) {
       assert.equal(silence, undefined)
@@ -182,6 +194,7 @@ try {
   assert.equal(turns[13], '')
   assert.equal(turns[16], '')
   assert.equal(turns[17], 'One clear target.')
+  assert.deepEqual(turns.slice(18),['No schedule exists. The page has no haiku.',''])
   assert.deepEqual(threads,['Progress','Work'])
   assert.equal(jobState,'running')
   await client.workflow.execute('JobWorkflow', { workflowId: queue + '/job', taskQueue: queue,
