@@ -22,7 +22,7 @@ import type { DiscordAction, DiscordActionActivities } from "../../discord/src/a
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { attachmentTool, chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools, staySilentTool } from "./tools.js";
+import { attachmentTool, chatTools, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, staySilentTool } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -45,6 +45,9 @@ const model = proxyActivities<Pick<Activities, "modelStep">>({
 const history = proxyActivities<Pick<Activities, "toolStep">>({
   startToCloseTimeout: "30 seconds",
   retry: { maximumAttempts: 3 },
+});
+const { resolveReplyTarget } = proxyActivities<Pick<Activities, "resolveReplyTarget">>({
+  startToCloseTimeout: "10 seconds", retry: { maximumAttempts: 3 },
 });
 const effects = proxyActivities<Pick<Activities, "toolStep">>({
   startToCloseTimeout: "7 minutes",
@@ -296,6 +299,10 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const allowSilence = batch.canStaySilent && patched("discord-stay-silent-v1") &&
       exchanges.every(block => block.every(m => m.role !== "tool" || contextTools.has(m.name)));
     if (allowSilence) tools = [...tools, staySilentTool];
+    const allowReply = !finishOnly && input.roomId.startsWith("discord:") && patched("discord-targeted-reply-v1");
+    if (allowReply) tools = [...tools, replyToMessageTool];
+    const allowUpdate = !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
+    if (allowUpdate) tools = [...tools, sendUpdateTool];
     const instructions: HarnessMessage = allowSilence
       ? { role: "system", content: chatInstructions + "\n" + silenceInstructions } : messages[0]!;
     const prompt = batch.memory
@@ -316,10 +323,33 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
       continue;
     }
     if (finishOnly) break;
+    if (allowReply && step.calls.some(call => call.name === replyToMessageTool.name)) {
+      let reply: {text: string; replyToId: string} | undefined;
+      const block = await toolRound(step, async ({args}) => {
+        if (step.calls.length !== 1) throw new Error("Call reply_to_message alone. No actions were dispatched.");
+        const {seq, messageId, text} = args;
+        if (typeof text !== "string" || !text.trim()) throw new Error("Supply your full reply text.");
+        if ((seq === undefined) === (messageId === undefined) ||
+            (seq !== undefined && !(typeof seq === "number" && Number.isInteger(seq) && seq > 0 && seq <= 2147483647)) ||
+            (messageId !== undefined && !(typeof messageId === "string" && /^[1-9][0-9]{0,19}$/.test(messageId)))) {
+          throw new Error("Choose one local seq or one Discord messageId string.");
+        }
+        const id = await resolveReplyTarget(input.roomId, {seq, messageId});
+        if (!id) throw new Error("No matching Discord message in this room. Check the target or answer normally.");
+        reply = {text, replyToId: id};
+        return "Reply target resolved.";
+      });
+      if (reply) return reply;
+      exchanges.push(block);
+      continue;
+    }
     let reactionOnly = false;
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (allowUpdate && call.name === sendUpdateTool.name) {
+        return history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args});
+      }
       if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
       if (allowDiscord && isDiscordAction(call.name)) {
         const result = await actOnDiscord({ roomId: input.roomId, name: call.name, args: call.args });
@@ -433,9 +463,9 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       }
       turn = { batch: roomBatch(room), exchanges: [] };
     }
-    let text: string;
+    let response: string | {text: string; replyToId: string};
     try {
-      text = await chatTurn(input, turn, gate.wait, forward);
+      response = await chatTurn(input, turn, gate.wait, forward);
     } catch (error) {
       if (isCancellation(error)) throw error;
       const delay = capacityDelay(error, failures);
@@ -445,10 +475,10 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
         await sleep(delay);
         continue;
       }
-      text = failureReply(error);
+      response = failureReply(error);
     }
     await gate.wait();
-    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, text });
+    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...(typeof response === "string" ? {text: response} : response) });
     turn = undefined;
     failures = 0;
     dirty = true; // Drain any remaining page, including messages received during this turn.
@@ -544,6 +574,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       let tools = memory ? jobMemoryTools : jobTools;
       if (allowDiscord) tools = [...tools, ...discordTools];
       if (allowImages) tools = [...tools, attachmentTool];
+      const allowUpdate = input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
+      if (allowUpdate) tools = [...tools, sendUpdateTool];
       runRounds++;
       try {
         const prompt = memory
@@ -571,6 +603,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
         const operationId = `${input.jobId}/step/${round}/${index}`;
+        if (allowUpdate && call.name === sendUpdateTool.name) {
+          return history.toolStep({roomId: input.roomId, jobId: input.jobId, operationId, name: call.name, args: call.args});
+        }
         if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
         if (allowDiscord && isDiscordAction(call.name)) {
           return actOnDiscord({ roomId: input.roomId, jobId: input.jobId, name: call.name, args: call.args });

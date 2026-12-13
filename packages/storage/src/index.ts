@@ -15,6 +15,7 @@ export interface OutboxItem {
   route: Route;
   text: string;
   leaseToken: string;
+  replyToId: string | null;
 }
 
 interface JobState {
@@ -266,7 +267,25 @@ export class Store {
     }, true);
   }
 
-  async finishTurn({roomId, cursor, text}: {roomId: string; cursor: number; text: string}): Promise<void> {
+  async queueUpdate(roomId: string, key: string, text: string): Promise<void> {
+    await this.pool.query(`INSERT INTO clungus_outbox (room_id,kind,update_key,text) VALUES ($1,'send',$2,$3)
+      ON CONFLICT (room_id,update_key) WHERE update_key IS NOT NULL DO NOTHING`, [roomId, key, text]);
+  }
+
+  async resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null> {
+    const id = "CASE WHEN kind='inbound' THEN source_id ELSE metadata->>'messageId' END";
+    const result = await this.pool.query<{id: string}>(target.seq !== undefined
+      ? `SELECT ${id} AS id FROM clungus_events WHERE room_id=$1 AND seq=$2 AND kind IN ('inbound','delivered')`
+      : `SELECT $2::text AS id WHERE EXISTS (
+          SELECT 1 FROM clungus_events WHERE room_id=$1 AND kind IN ('inbound','delivered') AND ${id}=$2
+          UNION ALL SELECT 1 FROM clungus_discord_history WHERE message_id=$2 AND 'discord:'||channel_id=$1
+          UNION ALL SELECT 1 FROM clungus_legacy_messages WHERE message_id=$2 AND 'discord:'||channel_id=$1)`,
+    [roomId, target.seq ?? target.messageId]);
+    const match = result.rows[0]?.id;
+    return match && /^[1-9][0-9]{0,19}$/.test(match) ? match : null;
+  }
+
+  async finishTurn({roomId, cursor, text, replyToId}: {roomId: string; cursor: number; text: string; replyToId?: string}): Promise<void> {
     await this.transaction(async db => {
       const room = await db.query<{ cursor: number }>(
         "SELECT cursor FROM clungus_rooms WHERE room_id = $1 FOR UPDATE", [roomId]);
@@ -278,9 +297,10 @@ export class Store {
       if (!event.rowCount) throw new Error("Invalid conversation cursor");
       await advanceRoomCursor(db,roomId,cursor);
       if (text.trim()) {
-        await db.query(`INSERT INTO clungus_outbox (room_id,kind,text,turn_cursor)
-          SELECT $1,'send',part,$3 FROM unnest($2::text[]) WITH ORDINALITY AS chunks(part,n) ORDER BY n`,
-          [roomId, chunks(text), cursor]);
+        await db.query(`INSERT INTO clungus_outbox (room_id,kind,text,turn_cursor,reply_to_id)
+          SELECT $1,'send',part,$3,CASE WHEN n=1 THEN $4::text END
+          FROM unnest($2::text[]) WITH ORDINALITY AS chunks(part,n) ORDER BY n`,
+          [roomId, chunks(text), cursor, replyToId]);
       }
     });
   }
@@ -420,7 +440,7 @@ export class Store {
       UPDATE clungus_outbox o SET state='leased', attempts=attempts+1, lease_token=$1,
         lease_until=now()+interval '2 minutes'
       FROM candidate c, clungus_rooms r WHERE o.id=c.id AND r.room_id=o.room_id
-      RETURNING o.id::text, o.kind, o.room_id AS "roomId", r.route, o.text, o.lease_token AS "leaseToken"`,
+      RETURNING o.id::text, o.kind, o.room_id AS "roomId", r.route, o.text, o.lease_token AS "leaseToken", o.reply_to_id AS "replyToId"`,
         [randomUUID(), kind]);
       return result.rows[0] ?? null;
     });
@@ -434,7 +454,7 @@ export class Store {
         [item.id, item.leaseToken, messageId]);
       const row = delivered.rows[0];
       if (row?.kind === "send") {
-        await appendEvent(db, row.room_id, "delivered", item.id, "Clungus", row.text, {messageId});
+        await appendEvent(db, row.room_id, "delivered", item.id, "Clungus", row.text, {messageId, ...(item.replyToId && {replyToId: item.replyToId})});
       }
     });
   }

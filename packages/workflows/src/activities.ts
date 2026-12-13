@@ -12,7 +12,8 @@ export interface Activities {
     memory?: RoomMemory;
     isGuild?: boolean;
   }>;
-  finishTurn(input: RoomInput & { cursor: number; text: string }): Promise<void>;
+  finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string }): Promise<void>;
+  resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;
   modelStep(input: ModelStepInput & { jobRoomId?: string }): Promise<ModelStepResult>;
   toolStep(input: RoomInput & {
     jobId?: string;

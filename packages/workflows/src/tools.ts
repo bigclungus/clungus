@@ -49,5 +49,13 @@ export const attachmentTool = tool("open_attachment",
   "See an attached Discord image as pixels. Open it when someone asks about an upload or replies to a screenshot. Use the original message seq from this room, including a replied-to message. For multiple uploads, provide the exact filename or attachment ID.",
   { seq: { type: "integer" }, name: text }, ["seq"]);
 
+export const replyToMessageTool = tool("reply_to_message",
+  "Finish this turn with a native Discord reply when it helps show which message you are answering. Call alone with your full response and either the current room's message seq or a Discord messageId string. For ordinary chat just answer normally.",
+  { seq: { type: "integer" }, messageId: text, text }, ["text"]);
+
+export const sendUpdateTool = tool("send_update",
+  "Post a brief progress message in this Discord room and continue working. Use it for a meaningful update during a longer task. You can call it first alongside a lookup or other work in the same step. Give the final answer when ready.",
+  { text }, ["text"]);
+
 export const staySilentTool = tool("stay_silent",
   "Finish this Discord chat turn silently. Call with {} and no other tool calls, text, or reactions when nobody needs a response.", {});

@@ -39,6 +39,7 @@ export function activitiesFor(
   return {
     loadRoom: roomId => store.loadRoom(roomId),
     finishTurn: input => store.finishTurn(input),
+    resolveReplyTarget: (roomId, target) => store.resolveReplyTarget(roomId, target),
     jobState: input => store.jobState(input),
     loadJobContext: (roomId, jobId) => store.loadJobContext(roomId, jobId),
     loadJobMemory: (roomId, jobId) => store.loadJobMemory(roomId, jobId),
@@ -78,6 +79,12 @@ export function activitiesFor(
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
+      if (name === 'send_update') {
+        if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
+        await assertAllowed(control, roomId, jobId)
+        await store.queueUpdate(roomId, operationId, args.text)
+        return 'Update queued for this room. Continue with the task.'
+      }
       const sourceRoom = typeof args.roomId === 'string' ? args.roomId : undefined
       if (name === 'edit_persona' && kind === 'chat' && !jobId) {
         if (typeof args.expectedRevision !== 'string' || typeof args.text !== 'string') return 'Supply expectedRevision and text.'

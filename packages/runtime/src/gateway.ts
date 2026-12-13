@@ -31,11 +31,7 @@ async function main() {
       async performDiscordAction(action) {
         const room = await services.control.query('SELECT route FROM clungus_rooms WHERE room_id=$1', [action.roomId])
         if (!room.rows.length) throw new Error('Unknown Discord room.')
-        const resolveMessage = async (seq: number) => {
-          const result = await services.control.query(`SELECT CASE WHEN kind='inbound' THEN source_id ELSE metadata->>'messageId' END AS id
-            FROM clungus_events WHERE room_id=$1 AND seq=$2 AND kind IN ('inbound','delivered')`, [action.roomId, seq])
-          return result.rows[0]?.id
-        }
+        const resolveMessage = async (seq: number) => (await services.store.resolveReplyTarget(action.roomId, {seq})) ?? undefined
         return performAction(room.rows[0].route, action, resolveMessage,
           () => assertAllowed(services.control, action.roomId, action.jobId),
           AbortSignal.any([Context.current().cancellationSignal, AbortSignal.timeout(40_000)]))

@@ -80,6 +80,9 @@ CREATE TABLE IF NOT EXISTS clungus_outbox (
     receipt text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS reply_to_id text;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS update_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS clungus_outbox_update_key ON clungus_outbox(room_id,update_key) WHERE update_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS clungus_outbox_pending ON clungus_outbox (available_at, id) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS clungus_outbox_leases ON clungus_outbox (lease_until) WHERE state = 'leased';
 CREATE INDEX IF NOT EXISTS clungus_outbox_sends ON clungus_outbox (room_id, id)

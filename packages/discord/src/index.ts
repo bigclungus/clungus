@@ -247,7 +247,7 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
         await client.rest.post(Routes.channelTyping(route.channelId), { signal: AbortSignal.timeout(3000) });
       }
     },
-    async send(route: Route, text: string, deliveryId: string): Promise<string> {
+    async send(route: Route, text: string, deliveryId: string, replyToId?: string): Promise<string> {
       if (!isAllowed(route, allowed) || !deliveryId || !text.trim() || text.length > 2000) {
         throw new DiscordDeliveryError('Invalid Discord route, delivery ID, or message length', false);
       }
@@ -263,7 +263,10 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
       }
       const nonce = createHash('sha256').update(`${route.channelId}/${deliveryId}`).digest('hex').slice(0, 25);
       try {
-        const sent = await channel.send({ content: text, nonce, enforceNonce: true, allowedMentions: { parse: [] } });
+        const sent = await channel.send({ content: text, nonce, enforceNonce: true,
+          allowedMentions: { parse: [], repliedUser: false },
+          ...(replyToId && {reply: {messageReference: replyToId, failIfNotExists: true}}),
+        });
         return sent.id;
       } catch (cause) {
         const rejected = cause instanceof DiscordAPIError && cause.status >= 400 && cause.status < 500 && cause.status !== 408;
