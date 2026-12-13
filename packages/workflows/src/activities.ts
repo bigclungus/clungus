@@ -7,6 +7,7 @@ import type { ChatModelSource } from "../../core/src/feedback.js";
 export type JobStatus = "running" | "waiting" | "completed" | "failed" | "cancelled" | "needs_attention";
 
 export interface Activities {
+  foregroundTool(input: RoomInput & { operationId:string; name:string; args:Record<string,unknown>; deadline:number }): Promise<string>;
   compactJobContext(input:JobDigest & {objective:string}):Promise<string | null>;
   restoreJobContext(roomId:string,jobId:string):Promise<{digest:JobDigest; observations:JobObservations}>;
   loadRoom(roomId: string): Promise<{
@@ -20,7 +21,7 @@ export interface Activities {
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string; servedModel?:string; sources?:number[]; modelSource?:ChatModelSource }): Promise<void>;
   resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;
-  modelStep(input: ModelStepInput & { jobRoomId?: string }): Promise<ModelStepResult>;
+  modelStep(input: ModelStepInput & { jobRoomId?: string; foregroundRoomId?: string }): Promise<ModelStepResult>;
   toolStep(input: RoomInput & {
     servedModel?:string;
     modelSource?:ChatModelSource;

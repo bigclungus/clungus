@@ -12,6 +12,7 @@ function tool(
 }
 
 const text = { type: "string" };
+export const shellTool = tool("shell", "Run Bash in the shared workspace. Inspect command output and exit status.", { command: text, cwd: text }, ["command"]);
 export const stopJobTool = tool("stop_job",
   "Cancel the specific running or waiting job a person asks you to stop. Resolve the exact job ID from the room or its linked thread. Ask if the target is ambiguous. A stop request is acknowledged immediately and the final status is delivered to the job's room.",
   { jobId: text }, ["jobId"]);
@@ -28,7 +29,7 @@ export const chatTools = [
 
 export const jobTools = [
   ...history,
-  tool("shell", "Run bash in the job workspace. Inspect command output and exit status.", { command: text, cwd: text }, ["command"]),
+  {...shellTool,description:"Run bash in the job workspace. Inspect command output and exit status."},
 ];
 
 const recall = [

@@ -27,7 +27,7 @@ export type HarnessMessage =
 
 export interface ModelStepInput {
   latestSteeringAtEnd?: boolean;
-  purpose?: "participation" | "background_requests" | "terminal_status";
+  purpose?: "participation" | "background_requests" | "terminal_status" | "foreground_handoff";
   round?: number;
   kind?: "chat" | "job" | "maintenance";
   messages: HarnessMessage[];

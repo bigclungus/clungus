@@ -1,6 +1,6 @@
 # Operating the Clungus runtime
 
-Discord chat reads the room and its job records. Jobs run Bash in the persistent workspace, can use the Temporal CLI, and share a writable Git checkout at `/var/lib/clungus/workspace/clungus`. Use a job for investigations. Its Temporal history and result stay linked to the initiating request.
+Discord chat reads the room and its job records. In shell-enabled rooms, chat and jobs both run Bash and file tools in the persistent workspace and share a writable Git checkout at `/var/lib/clungus/workspace/clungus`. Chat has one minute from its first workspace call, including follow-up inference and tool calls. Delegate extended investigations directly. At expiry the worker stops the active foreground command and starts a regular job with the original request and recent tool receipts. The job checks any partial effects before deciding how to continue. Discord confirms the handoff with the job ID, and the job gets the usual history and progress card.
 
 For recurring work, put the executable in the persistent workspace and use the registered `RunCommand` workflow on the `clungus-jobs` queue. The platform manual gives the full `temporal schedule create` command and its JSON input. Verify the first occurrence and its resulting artifact. [Schedule a command](../packages/platform/README.md#schedule-a-command)
 

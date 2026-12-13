@@ -33,7 +33,7 @@ export function activitiesFor(
   kind: 'chat' | 'job', store: Store, control: Pool,
   schedule: ReturnType<typeof createInferenceScheduler>, shellChannels: string[], client?:Client,
 ): Activities {
-  const shellGuide = kind === 'job' ? shellToolGuide() : undefined
+  const shellGuide = shellToolGuide()
   async function shellRestriction(roomId: string) {
     if (process.env.CLUNGUS_ENABLE_SHELL !== 'true') return 'Shell execution is disabled on this worker.'
     const route = await control.query(
@@ -42,7 +42,42 @@ export function activitiesFor(
     )
     if (!route.rowCount) return 'Shell execution is disabled for this room.'
   }
+  async function workspaceStep(roomId:string,operationId:string,name:string,args:Record<string,unknown>,jobId?:string,deadline?:number) {
+    if (name !== 'shell' && !isFileTool(name)) return 'Tool unavailable in this context.'
+    if (name === 'shell' && (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string')))
+      return 'Supply command text and an optional working directory.'
+    const restriction = await shellRestriction(roomId)
+    if (restriction) return restriction
+    try {
+      await assertAllowed(control, roomId, jobId)
+    } catch (error) {
+      if (error instanceof ControlHold)
+        throw ApplicationFailure.nonRetryable(error.message, error.state === 'paused' ? 'ControlPaused' : 'ControlStopped')
+      throw error
+    }
+    const ctx=Context.current()
+    const remaining=deadline===undefined ? undefined : Math.min(60_000,deadline-Date.now())
+    if (remaining!==undefined && remaining<=0)
+      return JSON.stringify({status:'failed',exitCode:null,output:'The foreground budget expired before this tool started.'})
+    const signal=remaining===undefined ? ctx.cancellationSignal :
+      AbortSignal.any([ctx.cancellationSignal,AbortSignal.timeout(remaining)])
+    ctx.heartbeat()
+    let latest:Buffer|undefined,totalBytes=0
+    const heartbeat=setInterval(()=>ctx.heartbeat(latest && {
+      operationId,totalBytes,outputTail:latest.subarray(-1200).toString('utf8')
+    }),2000)
+    try {
+      const result=isFileTool(name) ? await runFileTool(name,args,operationId,signal) :
+        await runCommand({operationId,command:args.command as string,cwd:args.cwd as string|undefined},
+          signal,(tail,size)=>{latest=tail;totalBytes=size})
+      ctx.cancellationSignal.throwIfAborted()
+      if (result.status==='unknown') throw new Error(result.output)
+      return JSON.stringify(result)
+    } finally {clearInterval(heartbeat)}
+  }
   return {
+    foregroundTool:({roomId,operationId,name,args,deadline})=>kind==='chat' && Number.isSafeInteger(deadline)
+      ? workspaceStep(roomId,operationId,name,args,undefined,deadline) : Promise.resolve('Tool unavailable in this context.'),
     restoreJobContext:(roomId,jobId)=>restoreArchivedContext(control,roomId,jobId),
     async compactJobContext(input) {
       const ctx=Context.current()
@@ -69,15 +104,20 @@ export function activitiesFor(
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
         const { messages, images } = recentImages(input.messages)
-        const restriction = kind === 'job' && input.jobRoomId !== undefined && input.tools.some(t => t.name === 'shell')
-          ? await shellRestriction(input.jobRoomId) : undefined
+        const workspaceRoom = kind === 'job' ? input.jobRoomId : input.foregroundRoomId
+        const workspaceTools = workspaceRoom !== undefined && input.tools.some(t => t.name === 'shell' || isFileTool(t.name))
+        const restriction = workspaceTools ? await shellRestriction(workspaceRoom) : undefined
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           admitted = Date.now()
           endpoint = backend.id
           const prefix = kind === 'chat' && input.purpose ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
             kind === 'job' ? {workspace:restriction ? undefined : process.env.CLUNGUS_WORKSPACE, shellGuide:restriction ? undefined : shellGuide,
               fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined)
-          if (restriction) prefix.push({ role: 'system', content: restriction + ' If the objective requires shell access, report this blocker and finish the job.' })
+          if (restriction) prefix.push({ role: 'system', content: restriction + (kind==='job'
+            ? ' If the objective requires shell access, report this blocker and finish the job.'
+            : ' Jobs obey the same room shell permissions. If the request requires workspace access, report the blocker.') })
+          if (kind==='chat' && workspaceTools && !restriction)
+            prefix.push({role:'system',content:'Chat can use Bash and file tools in the same workspace as jobs. Start known long work as a background job. '+shellGuide})
           const layout = input.roomLayout
           const result=await inferOnBackend(backend, {
             ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && !isFileTool(t.name)) : input.tools,
@@ -168,35 +208,8 @@ export function activitiesFor(
       }
       if (name === 'search_history' && typeof args.query === 'string')
         return store.searchHistory(roomId, args.query, args.scope === 'group' ? 'group' : 'room')
-      if ((name !== 'shell' && !isFileTool(name)) || kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
-      if (name === 'shell' && (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string')))
-        return 'Supply command text and an optional working directory.'
-      const restriction = await shellRestriction(roomId)
-      if (restriction) return restriction
-      try {
-        await assertAllowed(control, roomId, jobId)
-      } catch (error) {
-        if (error instanceof ControlHold)
-          throw ApplicationFailure.nonRetryable(error.message, error.state === 'paused' ? 'ControlPaused' : 'ControlStopped')
-        throw error
-      }
-      const ctx = Context.current()
-      ctx.heartbeat()
-      let latest: Buffer | undefined
-      let totalBytes = 0
-      const heartbeat = setInterval(() => ctx.heartbeat(latest && {
-        operationId, totalBytes, outputTail: latest.subarray(-1200).toString('utf8')
-      }), 2000)
-      try {
-        const result = isFileTool(name) ? await runFileTool(name,args,operationId,ctx.cancellationSignal) :
-          await runCommand({ operationId, command: args.command as string, cwd: args.cwd as string | undefined },
-            ctx.cancellationSignal,(tail,size) => { latest = tail; totalBytes = size })
-        ctx.cancellationSignal.throwIfAborted()
-        if (result.status === 'unknown') throw new Error(result.output)
-        return JSON.stringify(result)
-      } finally {
-        clearInterval(heartbeat)
-      }
+      if (kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
+      return workspaceStep(roomId,operationId,name,args,jobId)
     },
   }
 }

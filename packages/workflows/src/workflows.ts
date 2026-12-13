@@ -20,7 +20,7 @@ import type { HarnessMessage, ModelStepInput, ModelStepResult } from "../../harn
 import type { Activities, JobStatus } from "./activities.js";
 import { fileTools, isFileTool } from "./file-tools.js";
 import { actionLabel, toolReceipt } from "./job-progress.js";
-import { boundJobExchange, emptyObservations, fallbackDigest, isUnchangedJobRead, jobEvidence, observeWork, workTally,
+import { boundJobExchange, emptyObservations, fallbackDigest, headTail, isUnchangedJobRead, jobEvidence, observeWork, workTally,
   type JobDigest, type JobObservations } from "./job-context.js";
 import { ownJobHistoryTool } from "./tools.js";
 import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob, stopJobTool } from "./tools.js";
@@ -30,7 +30,7 @@ import { backgroundRequests, participationChoice, participationDecision, partici
 import { assembleRoomPrompt } from "./room-memory.js";
 import { terminalStatusQuery, terminalStatusReport } from "./terminal-status.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
+import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, shellTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -368,6 +368,68 @@ interface WaitingTurn {
   backgroundSources?:number[];
   reviewingStep?:ModelStepResult;
   consideredTerminalStatus?:boolean;
+  foreground?: {source:number; deadline:number; evidence:string[]};
+}
+
+const foregroundBudget = 60_000;
+const foregroundTools = [shellTool,...fileTools].map(tool=>({
+  ...tool,
+  parameters:{...tool.parameters,properties:{...tool.parameters.properties,sourceSeq:{type:"integer",
+    description:"The current human message requesting this work. Optional when there is only one."}}}
+}));
+const isWorkspaceCall = (name:string) => name==="shell" || isFileTool(name);
+
+async function handoffForeground(input:RoomInput,turn:WaitingTurn,reason:string,next?:string) {
+  const work=turn.foreground!;
+  const request=turn.batch.requests?.find(row=>row.seq===work.source)?.content ??
+    "Continue the work requested in Discord message sequence "+work.source+".";
+  const job:JobInput={...input,jobId:`${input.roomId}/${work.source}/foreground`,objective:request,
+    previousResult:"Continue the same task from the shared workspace. Prior commands and receipts follow. "+
+      "Keep completed work. A command interrupted or lacking a receipt may have made partial changes. Inspect its effects before retrying it.\n"+
+      work.evidence.join("\n")+(next ? "\nSuggested next action from chat: "+headTail(next,800) : "")};
+  try {
+    await startChild(JobWorkflow,{workflowId:jobWorkflowId(job.jobId),args:[job],taskQueue:"clungus-jobs",
+      parentClosePolicy:ParentClosePolicy.ABANDON,workflowIdReusePolicy:"REJECT_DUPLICATE"});
+  } catch (error) {
+    if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+  }
+  await db.jobState({...job,status:"running",detail:""});
+  const receipt=reason+" The work moved to background job "+job.jobId+
+    ". Track or steer it like any other job using this ID or its progress card.";
+  // Give the model the durable handoff receipt. Limit the status-only pass
+  // independently so saturated inference cannot delay the acknowledgement.
+  try {
+    const step=await CancellationScope.withTimeout(4_000,()=>model.modelStep({purpose:"foreground_handoff",tools:[],messages:[
+      {role:"system",content:"Report this confirmed handoff to Discord in one short message. Include the exact job ID. Do not claim the work is complete."},
+      {role:"user",content:receipt},
+    ]}));
+    if (!step.calls.length && step.text.includes(job.jobId) && step.text.trim().length<420) return step.text;
+  } catch (error) {
+    if (CancellationScope.current().consideredCancelled && isCancellation(error)) throw error;
+  }
+  return reason+" Moved the work to background job `"+job.jobId+"`. You can ask me for its status or use its progress card.";
+}
+
+async function foregroundStep(input:RoomInput,turn:WaitingTurn,step:ModelStepResult,round:number) {
+  const block=await toolRound(step,async (call,index)=>{
+    if (!isWorkspaceCall(call.name)) throw new Error("Call workspace tools separately from other tools. This action did not run.");
+    const source=call.args.sourceSeq ?? turn.foreground?.source ?? (turn.batch.sources.length===1 ? turn.batch.sources[0] : undefined);
+    if (typeof source!=="number" || !turn.batch.sources.includes(source) || (turn.foreground && source!==turn.foreground.source))
+      throw new Error("Choose the same current human request with sourceSeq for all workspace work in this turn.");
+    turn.foreground ??= {source,deadline:Date.now()+foregroundBudget,evidence:[]};
+    const remaining=turn.foreground.deadline-Date.now();
+    if (remaining<=0) throw new Error("The foreground budget expired before this tool started.");
+    const {sourceSeq:_,...args}=call.args;
+    return proxyActivities<Pick<Activities,"foregroundTool">>({
+      scheduleToCloseTimeout:remaining+2000,heartbeatTimeout:"6 seconds",retry:{maximumAttempts:1},
+    }).foregroundTool({...input,operationId:`foreground/${input.roomId}/${turn.batch.cursor}/${round}/${index}`,
+      name:call.name,args,deadline:turn.foreground.deadline});
+  });
+  if (turn.foreground) {
+    turn.foreground.evidence.push(jobEvidence(round+1,block));
+    if (turn.foreground.evidence.length>5) turn.foreground.evidence.shift();
+  }
+  turn.exchanges.push(block.map(m=>m.role==="tool" ? {...m,content:headTail(m.content,4400)} : m));
 }
 
 function nextAttachmentPage(exchanges: HarnessMessage[][]) {
@@ -470,11 +532,15 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
     { role: "user", content: batch.context },
     { role: "user", content: turn.priorTurn ? batch.events + "\nA member appears to be following up on this earlier message of yours: " + JSON.stringify(turn.priorTurn) : batch.events },
   ];
+  const foregroundEnabled=input.roomId.startsWith("discord:") && batch.sources.length>0 && !batch.recovered &&
+    patched("discord-foreground-workspace-v1");
+  const budgetExhausted = "I hit the one-minute foreground work limit.";
   // Bound synchronous room work so new messages and other jobs keep moving.
-  for (let round = exchanges.length; round < 7; round++) {
+  for (let round = exchanges.length; round < 7 || !!turn.foreground; round++) {
     await gate();
-    const finishOnly = round === 6;
-    let tools = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
+    if (turn.foreground && Date.now()>=turn.foreground.deadline) return handoffForeground(input,turn,budgetExhausted);
+    const finishOnly = round === 6 && !turn.foreground;
+    let tools:ModelStepInput["tools"] = finishOnly ? [] : batch.memory ? roomMemoryTools : chatTools;
     const allowDiscord = patched("discord-self-actions-v1");
     if (allowDiscord && !finishOnly) tools = [...tools, ...discordTools];
     const allowImages = patched("discord-attachments-v1");
@@ -509,23 +575,45 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
     if (allowReply) tools = [...tools, replyToMessageTool];
     const allowUpdate = !notificationOnly && !updated && !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
     if (allowUpdate) tools = [...tools, sendUpdateTool];
+    const allowForeground=foregroundEnabled && !finishOnly && (turn.foreground || !turn.backgroundSources?.length);
+    if (allowForeground) tools = turn.foreground
+      ? [...foregroundTools,startRequestedJob] : [...tools,...foregroundTools];
     const instructions: HarnessMessage = {role:"system", content:chatInstructions +
       (quick ? " Answer ordinary questions, make jokes, and report job status yourself. Use job_status for the last verified action when the room lacks the receipt. A failed attempt leaves the current state of an external site unknown unless someone checked it. Delegate extended work someone asks you to perform." : "") +
       (anchors?.size ? " If a search excerpt needs context, use read_around once with a returned roomId and seq. Radius 0 reads the source, radius 1 or 2 includes nearby messages." : "") +
       (allowSilence && batch.canStaySilent && !notificationOnly ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
       (managed ? " You handle public updates. Use existing room jobs for status or steering. Running means the worker is active; claim a schedule exists, a site was published, or a job was restarted only with a receipt for that specific action. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "") +
       (notificationOnly ? " This batch contains job notifications only. Report the recorded outcome or blocker briefly. A waiting job can resume on guidance. A closed job retains its history. Only describe follow-up work as underway if you have a receipt that it started." : "") +
+      (allowForeground ? " Bash and workspace file tools are for quick checks and short tasks. You have one minute total from the first workspace call, including subsequent thinking and commands. Delegate open-ended work directly. During foreground work, call start_job to continue early in the background, or answer as soon as you have a verified result. At expiry work moves to a trackable job automatically." : "") +
+      (turn.foreground ? ` Remaining foreground time: ${Math.ceil((turn.foreground.deadline-Date.now())/1000)} seconds.` : "") +
       (allowSilence && notificationOnly ? " Compare each result with its priorPublicUpdate, the message Discord already delivered for that job. If it covers the result, call stay_silent alone. Share any new outcome or blocker." : "")};
     const prompt = batch.memory
       ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
           ? sourceInstructions : recallInstructions }],
           [messages[2]!], exchanges, tools)
       : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
-    if (turn.backgroundSources?.length===0) prompt.tools = prompt.tools.filter(t=>t.name!=="start_job");
-    const step = turn.reviewingStep ?? await model.modelStep(managed ? {...prompt,round} : prompt);
+    if (turn.backgroundSources?.length===0 && !turn.foreground) prompt.tools = prompt.tools.filter(t=>t.name!=="start_job");
+    const infer=()=>model.modelStep({...prompt,...(managed && {round}),...(allowForeground && {foregroundRoomId:input.roomId})});
+    let step:ModelStepResult;
+    try {
+      step=turn.reviewingStep ?? (turn.foreground
+        ? await CancellationScope.withTimeout(Math.max(1,turn.foreground.deadline-Date.now()),infer) : await infer());
+    } catch (error) {
+      if (turn.foreground && Date.now()>=turn.foreground.deadline && !CancellationScope.current().consideredCancelled)
+        return handoffForeground(input,turn,budgetExhausted);
+      throw error;
+    }
+    if (turn.foreground && Date.now()>=turn.foreground.deadline) return handoffForeground(input,turn,budgetExhausted);
     const source=batch.humanOnly ? step.modelSource : undefined;
     if (!step.calls.length) {
       return {text:step.text,servedModel:step.servedModel,modelSource:source};
+    }
+    const delegate=turn.foreground && step.calls.find(call=>call.name==="start_job");
+    if (delegate) return handoffForeground(input,turn,"This needs more time.",
+      typeof delegate.args.objective==="string" ? delegate.args.objective : undefined);
+    if (allowForeground && step.calls.some(call=>isWorkspaceCall(call.name))) {
+      await foregroundStep(input,turn,step,round);
+      continue;
     }
     if (allowStop && step.calls.length === 1 && step.calls[0]!.name === stopJobTool.name)
       return stopRoomJob(input.roomId, requiredText(step.calls[0]!.args,"jobId"));
@@ -783,7 +871,7 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       if (delay !== undefined && !notice?.coversBatch) {
         failures++;
         capacityWaits++;
-        await sleep(delay);
+        await sleep(turn.foreground ? Math.max(1,Math.min(delay,turn.foreground.deadline-Date.now())) : delay);
         continue;
       }
       response = notice?.coversBatch ? notice.text : [notice?.text,failureReply(error)].filter(Boolean).join("\n\n");

@@ -42,6 +42,10 @@ const shellDir = await mkdtemp(join(tmpdir(),"clungus-stop-"));
 const stopTarget = "discord:"+parent.channelId+"/stop-fixture";
 const stopCommand = "grep -n 'fixture-private-pattern' /dev/null || true; echo $$ > shell.pid; sleep 180 & echo $! > child.pid; echo 'fixture build is compiling'; wait";
 const diffCommand = "git -c color.ui=false diff --no-index -- before.ts after.ts";
+const foregroundRequest="foreground timeout fixture";
+const foregroundCommand="printf 'partial foreground work\\n' > foreground.txt; sleep 180 & echo $! > foreground.pid; wait";
+const verifyForegroundCommand="cat foreground.txt";
+const foregroundReceipt=Promise.withResolvers();
 const working = new Set();
 const gate = Promise.withResolvers();
 const closing = Promise.withResolvers();
@@ -70,13 +74,39 @@ function modelResult(text, calls = []) {
 }
 
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
-async function modelStep({ messages, tools, roomLayout, purpose }) {
+async function modelStep({ messages, tools, roomLayout, purpose,jobRoomId,foregroundRoomId }) {
+  if (purpose==="foreground_handoff") {
+    const receipt=messages.at(-1).content;
+    assert.match(receipt,/one-minute foreground work limit/);
+    assert.match(receipt,/job .*\/foreground/);
+    foregroundReceipt.resolve(receipt);
+    return modelResult(receipt);
+  }
+  const current=messages.filter(m=>m.role==="user").at(-1)?.content??"";
+  if (!jobRoomId && current.includes(foregroundRequest) && foregroundRoomId && !messages.some(m=>m.role==="tool")) {
+    assert.ok(tools.some(t=>t.name==="write_file"));
+    return modelResult("",[
+      {name:"shell",id:"short",args:{command:"echo quick-foreground-proof"}},
+      {name:"shell",id:"long",args:{command:foregroundCommand}},
+      {name:"shell",id:"skipped",args:{command:"touch ran-after-deadline"}},
+    ]);
+  }
+  if (jobRoomId && messages.some(m=>m.role==="user" && m.content===foregroundRequest)) {
+    const r=messages.find(m=>m.role==="tool" && m.name==="shell");
+    if (r) {
+      assert.match(r.content,/partial foreground work/);
+      return modelResult("Verified and continued the foreground work.");
+    }
+    assert.ok(messages.some(m=>m.role==="user" && /quick-foreground-proof/.test(m.content) &&
+      /partial changes/.test(m.content) && /foreground\.txt/.test(m.content)));
+    return modelResult("",[{name:"shell",id:"verify-foreground",args:{command:verifyForegroundCommand}}]);
+  }
   if (purpose === "background_requests") {
     const pending = JSON.parse(messages.at(-1).content).pending;
     return modelResult("",[{id:"classify",name:"assign_work",
       args:{assignments:pending.map(row=>({seq:row[0],executor:row[2]===request ? "worker" : "chat"}))}}]);
   }
-  if (tools.some(tool => tool.name === "shell")) {
+  if (jobRoomId && tools.some(tool => tool.name === "shell")) {
     if (messages.some(m=>m.role==="user" && m.content==="card guidance fixture")) {
       if (!messages.some(m=>m.role==="user" && m.content.includes("Explicit job guidance") && m.content.includes(guidance)))
         return modelResult("",[{name:"wait_for_input",id:"wait",args:{reason:"Which color should the card fixture use?"}}]);
@@ -174,8 +204,8 @@ function runWorker(worker) {
   runs.push(worker.run().catch(error => { workerFailure = error; }));
 }
 
-async function until(description, ready) {
-  const deadline = Date.now() + 45_000;
+async function until(description, ready, limit=45_000) {
+  const deadline = Date.now() + limit;
   const send = async (route, text, id) => {
     deliveries.push({ route, text, id });
     return `fake-discord-${id}`;
@@ -217,7 +247,7 @@ try {
     const realTool = activities.toolStep;
     activities.toolStep = async op => {
       if (op.name !== "shell") return realTool(op);
-      if (op.args.command === stopCommand || op.args.command === diffCommand) return realTool(op);
+      if ([stopCommand,diffCommand,verifyForegroundCommand].includes(op.args.command)) return realTool(op);
       assert.equal(kind,"job");
       assert.equal(op.args.command,"simulate-long-command");
       working.add("red report");
@@ -353,6 +383,23 @@ try {
     await assert.rejects(readOutput({outputRef:"../../etc/passwd"}),/Use the outputRef/);
     console.log(`Recovered the beginning of a ${firstPage.totalBytes}-byte Git diff from job and chat history; retained ${firstPage.retainedBytes} bytes outside Temporal.`);
     await exerciseJobCards({client,pool,store,parent,thread,until,heard,guidance});
+    const began=Date.now();
+    await message(thread,foregroundRequest);
+    await until("real foreground shell started",()=>readFile(join(shellDir,"foreground.pid"),"utf8").catch(e=>{
+      if(e.code!=="ENOENT")throw e; return "";
+    }));
+    await message(parent,"other thread during foreground");
+    await until("unrelated room stays responsive",()=>heard(parent,"other thread during foreground"),15_000);
+    await until("one-minute handoff acknowledgement",()=>heard(thread,"one-minute foreground work limit"),78_000);
+    assert.ok(Date.now()-began>=59_000);
+    const handoff=(await pool.query("SELECT job_id FROM clungus_jobs WHERE objective=$1",[foregroundRequest])).rows;
+    assert.equal(handoff.length,1);
+    assert.match(await foregroundReceipt.promise,new RegExp(handoff[0].job_id));
+    await until("job outcome",()=>heard(thread,"Verified and continued the foreground work."));
+    assert.equal((await store.lookupJob(roomId,handoff[0].job_id)).status,"completed");
+    assert.equal(await running("foreground.pid"),false);
+    await assert.rejects(readFile(join(shellDir,"ran-after-deadline")),{code:"ENOENT"});
+    console.log("Passed the real foreground deadline, process teardown, partial-work handoff, model receipt, and normal job completion.");
   }
   console.log("Passed duplicate delivery, chat during a blocked shell, durable input waits, offline job steering, worker restart and thread-bound completion.");
 } finally {
