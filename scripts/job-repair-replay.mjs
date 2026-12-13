@@ -74,7 +74,7 @@ try {
     if(!live)return
     return Number(live.attempt)>1 ? h : undefined
   },25000)
-  await store.ingest({id:'910000000000000000',route:{channelId:channel,guildId:'fixture',parentId:null},
+  await store.ingest({id:'910000000000000000',route:{channelId:channel,guildId:'fixture',parentId:'900000000000000098'},
     authorId:'fixture',authorName:'Operator',content:'Fix the broken report-daily Temporal schedule. Verify the report is generated, then finish.',createdAt:new Date().toISOString()})
   const acts=activitiesFor('job',store,pool,createInferenceScheduler(),[channel],client)
   const tools=[],wire=[]

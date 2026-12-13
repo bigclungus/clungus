@@ -1056,7 +1056,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           legacyCheckpoints
             ? "Chat delivers your outcome. Save a private record_progress checkpoint when you verify a change, including artifact paths and your next action. If blocked, report the specific blocker."
             : "Work toward the objective and verify the deliverable before reporting it. If a tool keeps giving you the same information, change approach. Use wait_for_input when you need help or are waiting for an external event. Chat delivers your outcome.",
-          pinDiagnostics && "For a broken schedule, inspect_temporal shows the live occurrence and failing activity. Use live errors to choose the next edit or check. After editing, run the cheapest build or execution check before reading more source. Verify the actual artifact or service outcome before finishing.",
+          pinDiagnostics && "For a broken schedule, inspect_temporal shows the live occurrence and failing activity. Use live errors to choose the next edit or check. After editing, run the cheapest build or execution check before reading more source. Once the artifact or service outcome is verified, return your final result as text. Chat delivers it automatically. Creating a thread or posting an update is unnecessary for the final result.",
           input.previousResult && "Previous attempt: " + input.previousResult,
           retainJobContext && round > 0 && "Use read_job_history for this job's full trail before repeating an earlier investigation. The current step is " + (round+1) + ".",
           digest.summary && "Earlier working notes (verify against original receipts):\n" + digest.summary,
