@@ -12,7 +12,7 @@ The displayed memory carries original room IDs and event sequences. Its `missing
 | --- | --- |
 | `room:<roomId>` | One serialized conversation. Separate rooms can run concurrently. |
 | `job:<jobId>` | One `JobWorkflow({roomId, jobId, objective})` on `clungus-jobs`. The child ID includes the originating room, consumed cursor, model round and tool slot. |
-| `start_job({objective})` | Waits for Temporal to record child startup. The child continues independently when its parent rotates. |
+| `start_job({objective,sourceSeq,deliverable?,retryOf?})` | Identifies work by human message and deliverable position (default 1), returns existing work on repeated calls, and links explicitly requested retries to their prior result. The child continues independently when its parent rotates. |
 | `steer_job({jobId,text})` | Sends `steer({id,text})` to a job in the current room. A receipt confirms acceptance or reports that the job is closing. After five seconds the chat can report the submission as unconfirmed. |
 | `pauseRoom()`, `resumeRoom()`, `pauseJob()`, `resumeJob()` | Hold or release workflow dispatch at a model, tool or output boundary. An Activity already dispatched can finish. New inbound messages stay in the room mailbox. |
 | Temporal cancellation | Stops the selected job and records a cancellation result. If a shell command was already running, the result calls out the need to inspect its effects. |

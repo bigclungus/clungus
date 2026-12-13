@@ -68,8 +68,9 @@ async function modelStep({ tools, messages }) {
   }
   const last = messages.at(-1);
   if (last.role === "tool") return result("started");
-  const events = last.content.split("\n").map(line => JSON.parse(line));
-  if (events.some(e => e.content === request)) return result("", "start_job", { objective: "run two shell steps" });
+  const events = last.content.split("\n").filter(line=>line.startsWith("{")).map(line => JSON.parse(line));
+  const source = events.find(e=>e.content === request);
+  if (source) return result("", "start_job", { sourceSeq:source.seq, objective: "run two shell steps" });
   return result(events.map(e => e.kind === "job_result" ? JSON.parse(e.content).detail : e.content).join("\n"));
 }
 

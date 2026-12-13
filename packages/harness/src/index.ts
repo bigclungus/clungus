@@ -25,6 +25,7 @@ export type HarnessMessage =
   | { role: "tool"; id: string; name: string; content: string; isError?: boolean; image?: DiscordImageRef };
 
 export interface ModelStepInput {
+  round?: number;
   kind?: "chat" | "job";
   messages: HarnessMessage[];
   tools: Tool<Record<string, unknown>>[];
@@ -130,7 +131,12 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
       apiKey, maxRetries: 0, transport: "sse", signal, maxTokens,
-      fetch: (request, init) => globalThis.fetch(request, { ...init, redirect: "error" }),
+      fetch: async (request, init) => {
+        const http = await globalThis.fetch(request, { ...init, redirect: "error" });
+        // Some adapters return an assistant error before invoking onResponse.
+        response = {status:http.status,headers:Object.fromEntries(http.headers.entries())};
+        return http;
+      },
       onResponse: metadata => { response = metadata; },
       ...(input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp" && {
         onPayload: async (payload: unknown) => {
@@ -153,6 +159,21 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
       const limit = providerLimit(response, assistant.errorMessage ?? "");
       if (limit) throw limit;
+      if (backend.provider === "openai-compatible" && (response?.status === 400 || response?.status === 404) &&
+          /model.{0,180}(?:not found|does not exist)|model_not_found/i.test(assistant.errorMessage ?? "")) {
+        let health = "model list unavailable";
+        try {
+          const listing = await fetch(model.baseUrl!.replace(/\/+$/, "") + "/models", {
+            headers:backend.apiKeyEnv ? {Authorization:`Bearer ${apiKey}`} : {}, redirect:"error",
+            signal:AbortSignal.any([signal,AbortSignal.timeout(3000)]),
+          });
+          if (listing.ok) {
+            const models = (await listing.json() as {data?:{id:string}[]}).data;
+            if (Array.isArray(models)) health = models.some(m=>m.id===model.id) ? "model listed but generation refused" : "model absent from listing";
+          }
+        } catch { signal.throwIfAborted(); }
+        throw new InferenceConfigError(`Endpoint ${backend.id} rejected model ${model.id} (${health})`);
+      }
     }
     const slotOverflow = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i.exec(assistant.errorMessage ?? "");
     const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&

@@ -12,6 +12,7 @@ export interface Activities {
     memory?: RoomMemory;
     isGuild?: boolean;
     priorReplies?: {throughSeq:number; state:string; text:string}[];
+    recentJobs?: string;
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string }): Promise<void>;
   resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;
@@ -22,7 +23,8 @@ export interface Activities {
     name: string;
     args: Record<string, unknown>;
   }): Promise<string>;
-  jobState(input: JobInput & { status: JobStatus; detail: string }): Promise<void>;
+  jobState(input: JobInput & { status: JobStatus; detail: string; milestone?:boolean }): Promise<void>;
+  lookupJob(roomId:string, jobId:string, latestAttempt?:boolean): Promise<{jobId:string; status:string; detail:string; objective:string} | null>;
   loadJobContext(roomId: string, jobId: string): Promise<string>;
   loadJobMemory(roomId: string, jobId: string): Promise<RoomMemory>;
 }

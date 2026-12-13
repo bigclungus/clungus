@@ -19,6 +19,8 @@ export interface OutboxItem {
 }
 
 interface JobState {
+  milestone?: boolean;
+  retryOf?: string;
   roomId: string;
   jobId: string;
   objective: string;
@@ -92,7 +94,7 @@ async function wake(db: PoolClient, roomId: string): Promise<void> {
 
 async function listJobs(db: PoolClient, roomId: string): Promise<string> {
   const result = await db.query(`SELECT job_id AS "jobId", left(objective,240) AS objective,
-    status FROM clungus_jobs WHERE room_id = $1
+    status,left(detail,240) AS latest,retry_of AS "retryOf" FROM clungus_jobs WHERE room_id = $1
     ORDER BY (status = 'running') DESC, updated_at DESC, job_id LIMIT 48`, [roomId]);
   const entries: unknown[] = [];
   let bytes = 2;
@@ -248,7 +250,8 @@ export class Store {
         WHERE room_id = $1 AND (seq < $2 OR kind = 'delivered') ORDER BY seq DESC LIMIT 32`, [roomId, pending[0]!.seq]);
       const queued = await db.query(`SELECT id::text,state,left(text,256) AS text FROM clungus_outbox
         WHERE room_id=$1 AND kind='send' AND state <> 'done' ORDER BY id DESC LIMIT 4`, [roomId]);
-      const header = `Room ${roomId}${await this.threadStarter(db, roomId)}\nJobs ${await listJobs(db, roomId)}` +
+      const recentJobs = await listJobs(db, roomId);
+      const header = `Room ${roomId}${await this.threadStarter(db, roomId)}\nJobs ${recentJobs}` +
         `\nReplies awaiting confirmed delivery ${excerpt(JSON.stringify(queued.rows), 440)}\nRecent history\n`;
       const context = header + recentContext(recent.rows, 5900 - Buffer.byteLength(header));
       const replyId = (row: HistoryEvent) => (row.metadata as {replyToId?:string}).replyToId;
@@ -270,7 +273,7 @@ export class Store {
         WHERE room_id=$1 AND kind='send' AND turn_cursor <= $2
         ORDER BY turn_cursor DESC, id LIMIT 3`, [roomId,cursor]);
       const priorReplies = replies.rows.reverse().map(row=>({...row, text:excerpt(row.text,320)}));
-      return { cursor, events, context, memory, isGuild, priorReplies };
+      return { cursor, events, context, memory, isGuild, priorReplies, recentJobs };
     }, true);
   }
 
@@ -312,19 +315,39 @@ export class Store {
     });
   }
 
-  async jobState({roomId, jobId, objective, status, detail = ""}: JobState): Promise<void> {
+  async lookupJob(roomId:string, jobId:string, latestAttempt=false) {
+    const result = await this.pool.query<{jobId:string; status:string; detail:string; objective:string}>(`
+      WITH RECURSIVE attempts(id,depth) AS (
+        SELECT job_id,0 FROM clungus_jobs WHERE room_id=$1 AND job_id=$2
+        UNION ALL SELECT j.job_id,a.depth+1 FROM attempts a
+          JOIN clungus_jobs j ON j.room_id=$1 AND j.retry_of=a.id WHERE $3::boolean
+      ) SELECT j.job_id AS "jobId",j.status,left(j.detail,1200) AS detail,left(j.objective,1200) AS objective
+        FROM attempts a JOIN clungus_jobs j ON j.room_id=$1 AND j.job_id=a.id ORDER BY depth DESC LIMIT 1`,
+      [roomId,jobId,latestAttempt]);
+    return result.rows[0] ?? null;
+  }
+
+  async jobState({roomId, jobId, objective, status, detail = "", retryOf, milestone}: JobState): Promise<void> {
     await this.transaction(async db => {
       // Lock the room first, the same order used when recording a terminal event.
       await db.query("SELECT 1 FROM clungus_rooms WHERE room_id = $1 FOR UPDATE", [roomId]);
-      const changed = await db.query(`INSERT INTO clungus_jobs (room_id,job_id,objective,status,detail)
-        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (room_id,job_id) DO UPDATE
+      const changed = await db.query(`INSERT INTO clungus_jobs (room_id,job_id,objective,status,detail,retry_of)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (room_id,job_id) DO UPDATE
         SET objective=excluded.objective,status=excluded.status,detail=excluded.detail,updated_at=now()
-        WHERE clungus_jobs.status='running' AND (clungus_jobs.objective,clungus_jobs.status,clungus_jobs.detail)
-          IS DISTINCT FROM (excluded.objective,excluded.status,excluded.detail)`, [roomId, jobId, objective, status, detail]);
+        WHERE clungus_jobs.status='running' AND (excluded.status<>'running' OR excluded.detail<>'')
+          AND (clungus_jobs.objective,clungus_jobs.status,clungus_jobs.detail)
+          IS DISTINCT FROM (excluded.objective,excluded.status,excluded.detail)`, [roomId, jobId, objective, status, detail,retryOf]);
       if (changed.rowCount && status !== "running") {
         await appendEvent(db, roomId, "job_result", jobId, `Job ${jobId}`,
           JSON.stringify({jobId, objective, status, detail}), {});
         await wake(db, roomId);
+      } else if (changed.rowCount && milestone && status === "running") {
+        const source = jobId + "/milestone";
+        const exists = await db.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND kind='job_result' AND source_id=$2",[roomId,source]);
+        if (!exists.rowCount) {
+          await appendEvent(db,roomId,"job_result",source,`Job ${jobId}`,JSON.stringify({jobId,status,detail}),{jobMilestone:true});
+          await wake(db,roomId);
+        }
       }
     });
   }

@@ -40,12 +40,13 @@ const cases = [
   ['acknowledge_recovery', {}],
   ['send_update', { text: 'Checking the archive.' }],
   ['reply_to_message', { seq: 99, text: 'invalid target' }],
+  ['answered by update'],
 ]
 const activities = {
   async loadRoom() {
     const scenario = cases[turns.length]?.[0]
     const metadata = scenario === 'acknowledge_recovery' ? { recoveredFromDiscord: true, recoveryBatch: 'fixture' }
-      : scenario === 'mention' ? { addressedToClungus: true } : {}
+      : ['mention','answered by update'].includes(scenario) ? { addressedToClungus: true } : {}
     return { cursor: turns.length, context: '', isGuild: scenario !== 'DM', events: scenario ? [{
       seq: turns.length + 1, content: 'fixture', metadata, repliesToClungus: scenario === 'direct reply',
       kind: scenario === 'job result' ? 'job_result' : 'inbound',
@@ -73,6 +74,11 @@ const activities = {
   async jobState(input) { jobState = input.status },
   async modelStep({ messages, tools }) {
     const last = messages.at(-1)
+    if (last.role === 'tool' && last.name === 'send_update') {
+      assert.ok(tools.some(t=>t.name === 'stay_silent'))
+      assert.ok(!tools.some(t=>t.name === 'send_update'))
+      return toolCalls(['stay_silent',{}])
+    }
     if (last.role === 'tool' && last.name === 'read_history') {
       assert.deepEqual(updates, ['Checking the archive.'])
       return toolCalls(['reply_to_message', {seq: 1, text: 'Found your message.'}])
@@ -100,9 +106,10 @@ const activities = {
       assert.ok(silence)
       return toolCalls(['stay_silent', {}], ['start_job', { objective: 'must not dispatch' }])
     }
+    if (name === 'answered by update') return toolCalls(['send_update',{text:'Your link is ready.'}])
     assert.ok(tools.some(t => t.name === name))
     if (name === 'send_update') return toolCalls([name,args], ['read_history',{}])
-    if (job) return toolCalls(['send_update',{text:'Checking the nickname.'}], [name,args])
+    if (job) assert.equal(tools.some(t=>t.name === 'send_update'),false)
     return toolCalls([name, args])
   },
 }
@@ -145,11 +152,12 @@ try {
   assert.equal(turns[10], '')
   assert.equal(turns[11], 'Found your message.')
   assert.match(turns[12], /No matching Discord message/)
+  assert.equal(turns[13], '')
   assert.equal(jobState, undefined)
   await client.workflow.execute('JobWorkflow', { workflowId: queue + '/job', taskQueue: queue,
     workflowExecutionTimeout: '45 seconds', args: [{ roomId: origin, jobId, objective: 'change nickname' }] })
   assert.equal(jobState, 'completed')
-  assert.deepEqual(updates, ['Checking the archive.', 'Checking the nickname.'])
+  assert.deepEqual(updates, ['Checking the archive.', 'Your link is ready.'])
   assert.deepEqual(actions, [...cases.slice(0, 3).map(() => ['add_reaction', undefined]), ['set_nickname', jobId]])
   assert.deepEqual(writes, ['/channels/456/messages/100/reactions/%F0%9F%91%80/@me',
     '/channels/456/messages/100/reactions/dance%3A123/@me', ['/guilds/123/members/@me', { nick: 'clung' }]])

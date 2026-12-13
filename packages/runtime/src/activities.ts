@@ -41,16 +41,23 @@ export function activitiesFor(
     finishTurn: input => store.finishTurn(input),
     resolveReplyTarget: (roomId, target) => store.resolveReplyTarget(roomId, target),
     jobState: input => store.jobState(input),
+    lookupJob: (roomId,jobId,latestAttempt) => store.lookupJob(roomId,jobId,latestAttempt),
     loadJobContext: (roomId, jobId) => store.loadJobContext(roomId, jobId),
     loadJobMemory: (roomId, jobId) => store.loadJobMemory(roomId, jobId),
     async modelStep(input) {
       const ctx = Context.current()
+      const started = Date.now()
+      let admitted: number | undefined
+      let endpoint: string | undefined
+      let outcome = 'completed'
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
         const { messages, images } = recentImages(input.messages)
         const restriction = kind === 'job' && input.jobRoomId !== undefined && input.tools.some(t => t.name === 'shell')
           ? await shellRestriction(input.jobRoomId) : undefined
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
+          admitted = Date.now()
+          endpoint = backend.id
           const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
           if (restriction) prefix.push({ role: 'system', content: restriction + ' If the objective requires shell access, report this blocker and finish the job.' })
           const layout = input.roomLayout
@@ -67,6 +74,7 @@ export function activitiesFor(
           })
         }, images)
       } catch (error) {
+        outcome = error instanceof Error ? error.constructor.name : 'error'
         if (error instanceof InferenceCapacityError)
           throw ApplicationFailure.nonRetryable(error.message, 'InferenceCapacity', {retryAfterMs: error.retryAfterMs, reason: error.reason})
         if (error instanceof InferenceQuotaError)
@@ -76,10 +84,15 @@ export function activitiesFor(
         throw error
       } finally {
         clearInterval(heartbeat)
+        const ended = Date.now()
+        console.info(JSON.stringify({event:'inference_step',kind,workflow:ctx.info.workflowExecution?.workflowId,
+          activity:ctx.info.activityId,attempt:ctx.info.attempt,round:input.round,endpoint,outcome,
+          workerWaitMs:(admitted ?? ended)-started,modelServiceMs:admitted === undefined ? 0 : ended-admitted}))
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
       if (name === 'send_update') {
+        if (jobId) return 'Chat handles public updates. Continue working and return the outcome to the room.'
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
         await assertAllowed(control, roomId, jobId)
         await store.queueUpdate(roomId, operationId, args.text)

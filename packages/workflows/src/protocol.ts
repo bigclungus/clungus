@@ -5,6 +5,8 @@ export interface RoomInput {
 export interface JobInput extends RoomInput {
   jobId: string;
   objective: string;
+  retryOf?: string;
+  previousResult?: string;
 }
 
 export interface Steering {

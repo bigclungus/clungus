@@ -40,6 +40,14 @@ export const roomMemoryTools = [
 ];
 export const jobMemoryTools = [...recall, ...jobTools.slice(history.length)];
 
+export const startRequestedJob = tool("start_job",
+  "Start work requested by a current human message. Use its sourceSeq. Deliverable is its 1-based position in that message (normally 1). Keep that number on repeated calls. For an explicit retry, set retryOf to the failed job ID. Steer running work instead.",
+  { sourceSeq:{type:"integer"}, deliverable:{type:"integer"}, retryOf:text, objective:text }, ["objective","sourceSeq"]);
+
+export const checkpointTool = tool("record_progress",
+  "Save a private checkpoint after a verified change. Include files changed or concrete results, and the next action. Optionally flag one user-visible milestone after a successful tool check for chat to consider sharing.",
+  { verified:text, next:text, milestone:{type:"boolean"} }, ["verified","next"]);
+
 export const discordTools = [
   tool("set_nickname", "Change your own nickname in this Discord server. Up to 32 characters. Use an empty string to clear it.", { nickname: text }, ["nickname"]),
   tool("add_reaction", "React to a message in this channel or thread with one Unicode or custom emoji. Supply its local seq or its Discord messageId as a string. In chat a successful reaction alone finishes your reply. Set replyWithText to true to also speak.", { emoji: text, seq: { type: "integer" }, messageId: text, replyWithText: { type: "boolean" } }, ["emoji"]),

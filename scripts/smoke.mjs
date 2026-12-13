@@ -73,12 +73,15 @@ async function modelStep({ messages, tools, roomLayout }) {
   const last = messages.at(-1);
   if (last.role === "tool") {
     assert.ok(!last.isError, last.content);
+    if (last.name === "start_job" && !last.content.startsWith("Existing job")) {
+      return modelResult("", [{name:"start_job",id:"red-again",args:{sourceSeq:1,deliverable:1,objective:"red report, reworded"}}]);
+    }
     return modelResult(last.name === "start_job" ? "both jobs started" : "steering processed");
   }
-  const events = last.content.split("\n").map(line => JSON.parse(line));
+  const events = last.content.split("\n").filter(line=>line.startsWith("{")).map(line => JSON.parse(line));
   if (events.some(event => event.content === request)) {
     return modelResult("", ["red report", "blue report"].map((objective, i) =>
-      ({ name: "start_job", args: { objective }, id: `start-${i}` })));
+      ({ name: "start_job", args: { objective,sourceSeq:events[0].seq,deliverable:i+1 }, id: `start-${i}` })));
   }
   if (events.some(event => event.content === guidance)) {
     const state = JSON.parse(messages[roomLayout.stateIndex].content);
@@ -163,6 +166,16 @@ try {
     { objective: "blue report", status: "completed", detail: "finished violet" },
     { objective: "red report", status: "completed", detail: "finished red report" },
   ]);
+  const roomId = "discord:" + thread.channelId;
+  const seed = {roomId,objective:"retry fixture"};
+  await store.jobState({...seed,jobId:"original",status:"failed",detail:"ModelOutputError: truncated"});
+  await store.jobState({...seed,jobId:"attempt",retryOf:"original",status:"running",detail:""});
+  await store.jobState({...seed,jobId:"attempt",retryOf:"original",status:"running",detail:"File verified",milestone:true});
+  await store.jobState({...seed,jobId:"attempt",retryOf:"original",status:"running",detail:"Second result",milestone:true});
+  await store.jobState({...seed,jobId:"attempt",status:"running",detail:""});
+  assert.equal((await store.lookupJob(roomId,"original",true)).detail,"Second result");
+  assert.equal((await store.lookupJob(roomId,"original")).status,"failed");
+  assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND metadata->>'jobMilestone'='true'",[roomId])).rowCount,1);
   console.log("Passed: duplicate delivery, concurrent jobs, chat-worker restart, live chat in parent and thread, job history access, plain-message steering, thread-bound completion.");
 } finally {
   gate.resolve();

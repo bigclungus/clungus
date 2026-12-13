@@ -44,6 +44,12 @@ const activities = {
     if (tools.some(t => t.name === "shell")) {
       if (!messages.some(m => m.role === "tool" && m.name === "shell")) return call("shell",{command:"fixture"});
       if (++jobRefusals === 1) throw capacity();
+      if (jobRefusals === 2) throw ApplicationFailure.nonRetryable("Model output was truncated","ModelOutputError");
+      if (jobRefusals === 3) {
+        assert.ok(messages.some(m=>m.role==="user" && m.content.includes("one smaller edit")));
+        return call("record_progress",{verified:"Report verified",next:"Finish in blue"});
+      }
+      assert.ok(messages.some(m=>m.role==="user" && m.content.includes("Latest checkpoint: Report verified")));
       assert.ok(messages.some(m => m.role === "user" && m.content.includes("use blue")));
       return result("blue");
     }
@@ -116,6 +122,7 @@ try {
   await job.signal("steer",{id:"correction",text:"use blue"});
   await job.result();
   assert.equal(jobStates.at(-1).detail,"blue");
+  assert.ok(jobStates.some(s=>s.status==="running" && s.detail.includes("Report verified")));
   assert.equal(toolOps.filter(op => op[1] === "shell").length,1);
   console.log("429 mailbox coalescing, worker replacement, concurrent rooms, post-tool retries and job steering passed.");
 } finally {

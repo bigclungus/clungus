@@ -112,6 +112,21 @@ test("HTTP 429 schedules retry regardless of body; other statuses cannot manufac
   await assert.rejects(infer(), error => !(error instanceof InferenceCapacityError));
 });
 
+test("a missing model checks the same route's model listing", async t => {
+  configure(t)(fixtures, ["a"]);
+  const endpoint = await createInferenceScheduler()("chat", AbortSignal.timeout(1000), async selected => selected);
+  const paths = [];
+  t.mock.method(globalThis,"fetch", async url => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    return path.endsWith("/models") ? Response.json({data:[]}) :
+      Response.json({error:{message:"model 'fixture' not found"}},{status:400});
+  });
+  await assert.rejects(inferOnBackend(endpoint,{messages:[{role:"user",content:"fixture"}],tools:[]},AbortSignal.timeout(5000)),
+    /model absent from listing/);
+  assert.ok(paths.at(-1).endsWith("/models"));
+});
+
 test("a quota 429 preserves a day-long cooldown and leaves running maintenance alone", async t => {
   configure(t)(fixtures, ["a"]);
   const run = createInferenceScheduler();

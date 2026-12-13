@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS clungus_jobs (
     PRIMARY KEY (room_id, job_id)
 );
 
+ALTER TABLE clungus_jobs ADD COLUMN IF NOT EXISTS retry_of text;
+CREATE UNIQUE INDEX IF NOT EXISTS clungus_job_successor ON clungus_jobs (room_id,retry_of) WHERE retry_of IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS clungus_outbox (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     room_id text NOT NULL REFERENCES clungus_rooms,
