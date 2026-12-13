@@ -42,19 +42,19 @@ export function participationChoice(transcript:string) {
   return {purpose:"participation" as const,messages,tools:[mark]};
 }
 
-interface PriorTurn { pendingSeq:number; priorSeq:number; priorClungusMessage:string }
+interface PriorTurn { pendingSeq?:number; priorSeq:number; priorClungusMessage:string }
 export function participationDecision(transcript:string, args:Record<string,unknown>):{silent:boolean;priorTurn?:PriorTurn} {
-  if (args.invitationSeq===0) return {silent:true};
   const {botSequences,earlier,justSaid} = JSON.parse(transcript) as {
     botSequences?:number[]; earlier:[number,string,string][]; justSaid:[number,string,string][];
   };
   // Older in-flight batches have no botSequences. Their recorded invitation decision stands.
-  if (!botSequences || typeof args.respondsToSeq!=="number" || args.respondsToSeq<=0) return {silent:false};
+  if (!botSequences || typeof args.respondsToSeq!=="number" || args.respondsToSeq<=0)
+    return {silent:args.invitationSeq===0};
   if (!botSequences.includes(args.respondsToSeq)) return {silent:true};
   const prior = earlier.find(([seq])=>seq===args.respondsToSeq);
   const pending = justSaid.find(([seq])=>seq===args.invitationSeq);
-  return prior && pending
-    ? {silent:false, priorTurn:{pendingSeq:pending[0],priorSeq:prior[0],priorClungusMessage:prior[2]}}
+  return prior
+    ? {silent:false, priorTurn:{pendingSeq:pending?.[0],priorSeq:prior[0],priorClungusMessage:prior[2]}}
     : {silent:false};
 }
 
