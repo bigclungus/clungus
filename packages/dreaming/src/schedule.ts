@@ -1,5 +1,19 @@
 import { ScheduleAlreadyRunning, type Client } from '@temporalio/client'
 
+export async function ensureHaikuSchedule(client: Client): Promise<void> {
+  try {
+    await client.schedule.create({
+      scheduleId: 'haiku-daily',
+      spec: { calendars: [{ minute: 0, hour: 4 }], timezone: 'America/Los_Angeles' },
+      action: { type: 'startWorkflow', workflowType: 'dailyHaikuWorkflow', taskQueue: 'clungus-jobs',
+        workflowExecutionTimeout: '10 minutes' },
+      policies: { overlap: 'SKIP', catchupWindow: '12 hours' },
+    })
+  } catch (error) {
+    if (!(error instanceof ScheduleAlreadyRunning)) throw error
+  }
+}
+
 export async function ensureDreamSchedule(client: Client): Promise<void> {
   try {
     await client.schedule.create({

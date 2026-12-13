@@ -99,5 +99,11 @@ export const jobThreadUpdateTool = tool("post_thread_update",
   "Post a verified milestone in this job's progress thread. Jobs started in a thread use that thread. Send a new result or a useful change, then continue working. Your final result goes to the thread automatically.",
   {text}, ["text"]);
 
+export interface DailyHaikuOptions {
+  topic: string;
+  generateHaiku: (input: { topic: string; seed: string }) => Promise<string>;
+  publishHaiku: (input: { haiku: string; day: string }) => Promise<boolean>;
+}
+
 export const staySilentTool = tool("stay_silent",
   "Let the conversation continue quietly. Use when others are talking to each other, a question has already been answered, or your update covered the request. Call alone with {}.", {});
