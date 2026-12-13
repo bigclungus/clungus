@@ -192,6 +192,12 @@ install_runtime_tools() {
   visudo -cf "$policy" >/dev/null
   mv -Tf "$policy" /etc/sudoers.d/clungus-logs
   bash "$src/install-checkout.sh"
+  # Directory-only .gitignore rules do not cover the managed dependency symlink.
+  runuser -u clungus -- bash -ec '
+    cd /var/lib/clungus/workspace/clungus
+    exclude=$(git rev-parse --git-path info/exclude)
+    grep -qxF /node_modules "$exclude" || printf "\n/node_modules\n" >>"$exclude"
+  '
   "$tools/clungus-promote" --under-provision-lock reconcile "$sha"
 }
 
