@@ -7,7 +7,7 @@ import { readPools } from '../../../dist/packages/harness/src/backends.js';
 import { inferOnBackend } from '../../../dist/packages/harness/src/index.js';
 import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
-import { assembleRoomPrompt, prepareRoomPrompt, fitRoomPrompt, roomMessagesForInference, estimateTokens } from '../../../dist/packages/workflows/src/room-memory.js';
+import { automaticRecentRows, assembleRoomPrompt, prepareRoomPrompt, fitRoomPrompt, roomMessagesForInference, estimateTokens } from '../../../dist/packages/workflows/src/room-memory.js';
 
 const model = {
   api: 'openai-completions', provider: 'test', id: 'fixture', name: 'fixture', baseUrl: 'https://fixture.invalid/v1',
@@ -79,6 +79,24 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
 const rows = Array.from({length: 100}, (_, i) => ({
   seq: i + 1, roomId: 'thread-A', authorName: 'someone', content: 'hello there '.repeat(30) + i,
 }));
+
+test('automatic recall prioritizes recent and linked evidence rather than filling the native window',()=>{
+  const summaries=[
+    {fromSeq:1,throughSeq:10,text:'Unrelated history'},
+    {fromSeq:20,throughSeq:29,text:'Linked earlier work'},
+    {fromSeq:70,throughSeq:88,text:'Preceding conversation'},
+  ];
+  const memory={roomId:'thread-A',firstSeq:1,throughSeq:100,recent:rows,summaries,state:'{}',
+    references:[rows[23]],evidence:[rows[25]]};
+  const draft=prepareRoomPrompt(memory,[],[{role:'user',content:'Current request'}],[],[tool]);
+  const fitted=fitRoomPrompt(draft,{contextWindow:65536,maxOutputTokens:4096});
+  const recalled=JSON.parse(roomMessagesForInference(fitted)[0].content);
+  assert.deepEqual([...recalled.earlierRecent,...recalled.recent],rows.slice(-automaticRecentRows));
+  assert.deepEqual(recalled.summaries,summaries.slice(1));
+  assert.deepEqual(recalled.references,[rows[23]]);
+  assert.deepEqual(recalled.evidence,[rows[25]]);
+  assert.ok(recalled.missing.length);
+});
 const input = assembleRoomPrompt({
   roomId: 'thread-A', state: 'Room state', firstSeq: 1, throughSeq: 100, recent: rows, summaries: [], evidence: [],
 }, [{ role: 'system', content: 'Stable identity' }, { role: 'user', content: 'Short voice document' }],

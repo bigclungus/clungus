@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type { Route } from "../../core/src/types.js";
-import type { MemorySource, RoomMemory } from "../../workflows/src/room-memory.js";
+import { automaticRecentRows, type MemorySource, type RoomMemory } from "../../workflows/src/room-memory.js";
 import { authorizedLegacyRoomIds, legacyReferences, readLegacyAround, readLegacyPage, selectLegacyEvidence, type DiscordReference } from "./legacy.js";
 import { semanticMatches } from "./semantic.js";
 
@@ -299,7 +299,7 @@ export async function assembleMemory(db: PoolClient, rooms: Room[], throughSeq: 
   const summaries = await db.query<{fromSeq:number;throughSeq:number;text:string}>(`SELECT from_seq AS "fromSeq",through_seq AS "throughSeq",summary AS text
     FROM clungus_compactions WHERE room_id=$1 AND through_seq <= $2 ORDER BY through_seq DESC LIMIT 64`, [roomId,throughSeq]);
   // Retrieve from outside the newest verbatim window; the packer may select a shorter tail.
-  const cutoff = {roomId,seq:Math.max(1,throughSeq-12),asOf};
+  const cutoff = {roomId,seq:Math.max(1,throughSeq-automaticRecentRows),asOf};
   const refs = await references(db,rooms,replyIds,query,throughSeq,asOf);
   const active = await db.query<{objective:string}>(`SELECT left(objective,180) AS objective FROM clungus_jobs
     WHERE room_id=$1 AND status IN ('running','waiting') ORDER BY updated_at DESC LIMIT 2`, [roomId]);

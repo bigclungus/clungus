@@ -30,6 +30,20 @@ export interface RoomMemory {
   state: string;
 }
 
+// Search older history beyond the same conversational tail sent by default.
+export const automaticRecentRows = 12;
+
+function focusRoomMemory(memory:RoomMemory):RoomMemory {
+  const recent=memory.recent.slice(-automaticRecentRows);
+  const before=recent[0]?.seq ?? memory.throughSeq+1;
+  const previous=memory.summaries.findLast(summary=>summary.fromSeq<before);
+  const anchors=[...(memory.references??[]),...memory.evidence]
+    .filter(row=>row.roomId===memory.roomId).map(row=>row.seq);
+  const summaries=memory.summaries.filter(summary=>summary===previous ||
+    anchors.some(seq=>seq>=summary.fromSeq && seq<=summary.throughSeq));
+  return {...memory,recent,summaries};
+}
+
 interface PromptBudget {
   contextWindow: number;
   maxOutputTokens: number;
@@ -337,7 +351,8 @@ export function fitRoomPrompt(input: ModelStepInput, options: PromptBudget): Mod
   if (!input.roomLayout.unpacked && cost <= options.contextWindow - options.maxOutputTokens &&
     (!options.memoryLimit || count(state.content) + count(body.content) <= options.memoryLimit)) return input;
   const memory = JSON.parse(body.content) as VisibleMemory;
-  return {...input,...assembleRoomPrompt({ ...memory, state: state.content }, input.messages.slice(0, stateIndex),
+  const source={...memory,state:state.content};
+  return {...input,...assembleRoomPrompt(input.roomLayout.unpacked ? focusRoomMemory(source) : source, input.messages.slice(0, stateIndex),
     input.messages.slice(stateIndex + 2, pinnedEnd), groupExchanges(input.messages.slice(pinnedEnd)), input.tools, options)};
 }
 

@@ -212,7 +212,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     const {input:inputTokens,output,cacheRead,cacheWrite,totalTokens} = assistant.usage;
     observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,...effort,
       receivedThinking:assistant.content.some(block => block.type === "thinking" && !!block.thinking),
-      ...(kind==="job" && {prompt:{window,reservedOutput:maxTokens,inputToolResults:input.messages.filter(m=>m.role==="tool").length,
+      ...(input.roomLayout && {prompt:{window,reservedOutput:maxTokens,inputToolResults:input.messages.filter(m=>m.role==="tool").length,
         sentToolResults:rendered.filter(m=>m.role==="tool").length,sentDiagnosticNotes:rendered.filter(m=>
           m.role==="user" && m.content.startsWith("Unresolved diagnostics from this job's tool receipts.")).length}}),
       ...(totalTokens > 0 && {usage:{input:inputTokens,output,cacheRead,cacheWrite}})});
