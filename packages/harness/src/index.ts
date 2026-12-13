@@ -32,7 +32,7 @@ export interface ModelStepInput {
   kind?: "chat" | "job" | "maintenance";
   messages: HarnessMessage[];
   tools: Tool<Record<string, unknown>>[];
-  roomLayout?: { stateIndex: number; pinnedEnd: number };
+  roomLayout?: { stateIndex: number; pinnedEnd: number; unpacked?:boolean };
 }
 
 export interface ModelStepResult {
@@ -116,7 +116,7 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
         "Use native tool calls for available actions. If the action is unavailable, answer briefly with its actual status."};
       const layout = input.roomLayout;
       request = {...input,messages:[correction,...input.messages],
-        ...(layout && {roomLayout:{stateIndex:layout.stateIndex+1,pinnedEnd:layout.pinnedEnd+1}})};
+        ...(layout && {roomLayout:{...layout,stateIndex:layout.stateIndex+1,pinnedEnd:layout.pinnedEnd+1}})};
     }
   }
 }
@@ -151,18 +151,14 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   }
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
-  let window = Math.min(32_768, model.contextWindow);
+  let window = model.contextWindow;
   let assistant: AssistantMessage;
   const provenance: {servedModel?:string} = {};
   for (let attempt = 0; ; attempt++) {
     delete provenance.servedModel;
     let packed: ModelStepInput;
     try {
-      // Ordinary chat on a small local slot should not prefill the entire
-      // window each time. Leave room for explicit history reads and tool results.
-      const memoryLimit = input.kind && backend.provider === "openai-compatible" && model.contextWindow <= 16384
-        ? Math.min(input.kind === "chat" ? 1900 : 3200, Math.floor(window / 3)) : undefined;
-      packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens, memoryLimit });
+      packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens });
     } catch (error) {
       throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
     }

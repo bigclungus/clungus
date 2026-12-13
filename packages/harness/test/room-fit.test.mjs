@@ -7,7 +7,7 @@ import { readPools } from '../../../dist/packages/harness/src/backends.js';
 import { inferOnBackend } from '../../../dist/packages/harness/src/index.js';
 import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
-import { assembleRoomPrompt, fitRoomPrompt, roomMessagesForInference } from '../../../dist/packages/workflows/src/room-memory.js';
+import { assembleRoomPrompt, prepareRoomPrompt, fitRoomPrompt, roomMessagesForInference, estimateTokens } from '../../../dist/packages/workflows/src/room-memory.js';
 
 const model = {
   api: 'openai-completions', provider: 'test', id: 'fixture', name: 'fixture', baseUrl: 'https://fixture.invalid/v1',
@@ -20,6 +20,28 @@ const client = createProvider({
   auth: { apiKey: { name: 'test', resolve: async () => ({ auth: {} }) } },
 });
 const tool = { name: 'read_history', description: 'Read archive', parameters: { type: 'object', properties: {} } };
+
+test('workflow evidence reaches a native 64K route beyond the old 32K ceiling', async t => {
+  const wide={...model,contextWindow:65536,maxTokens:4096};
+  const provider=createProvider({id:'test',models:[wide],api:openAICompletionsApi(),
+    auth:{apiKey:{name:'test',resolve:async()=>({auth:{}})}}});
+  const backend={id:'fixture',model:wide,client:provider,provider:'openai-compatible',slots:1,capacityKey:wide.baseUrl};
+  const memory={roomId:'job',firstSeq:1,throughSeq:100,recent:[],summaries:[],evidence:[],state:''};
+  const evidence=Array.from({length:120},(_,i)=>[{role:'user',content:('Evidence '+i+' from the job workspace. ').repeat(160)}]);
+  const draft=prepareRoomPrompt(memory,[],[{role:'user',content:'PINNED_RUNTIME_FAILURE'}],evidence,[tool]);
+  t.mock.method(globalThis,'fetch',async (_,init)=>{
+    const wire=JSON.parse(init.body);
+    const sent=wire.messages.reduce((n,m)=>n+estimateTokens(m.content??''),0);
+    assert.ok(sent>32768 && sent<65536,sent);
+    assert.ok(wire.messages.some(m=>m.content==='PINNED_RUNTIME_FAILURE'));
+    assert.ok(!('max_tokens' in wire));
+    return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]})+'\n\n',
+      {headers:{'Content-Type':'text/event-stream'}});
+  });
+  const traces=[];
+  await inferOnBackend(backend,{...draft,kind:'job'},AbortSignal.timeout(10000),undefined,tag=>traces.push(tag));
+  assert.equal(traces[0].prompt.window,65536);
+});
 
 test('chat and jobs send supported reasoning effort on the native RelayPool request', async t => {
   const dir=mkdtempSync(join(tmpdir(),'clungus-effort-'));

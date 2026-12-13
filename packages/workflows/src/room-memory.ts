@@ -230,6 +230,28 @@ function groupExchanges(messages: HarnessMessage[]): HarnessMessage[][] {
   return blocks;
 }
 
+function fitToolResult(message:Extract<HarnessMessage,{role:"tool"}>,budget:number,count:Counter):string {
+  if (count(message.content)<=budget) return message.content;
+  if (message.name==="shell") {
+    try {
+      const value=JSON.parse(message.content);
+      if (typeof value.output==="string") {
+        const {output,...receipt}=value;
+        const encode=(text:string)=>JSON.stringify({...receipt,output:text});
+        const room=budget-count(encode(""));
+        if (room>16) {
+          for (let width=Math.floor(room/2);width>16;width=Math.floor(width*0.75)) {
+            const fitted=encode(clip(output,width,count)+"\n[…]\n"+Array.from(output).slice(-width).join(""));
+            if(count(fitted)<=budget) return fitted;
+          }
+          return encode("… [output excerpt omitted]");
+        }
+      }
+    } catch { /* An ordinary tool error is plain text. */ }
+  }
+  return clip(message.content,budget,count);
+}
+
 function selectExchanges(blocks: HarnessMessage[][], budget: number, count: Counter): HarnessMessage[] {
   const chosen: HarnessMessage[][] = [];
   for (let i = blocks.length - 1; i >= 0; i--) {
@@ -247,7 +269,7 @@ function selectExchanges(blocks: HarnessMessage[][], budget: number, count: Coun
       const resultRoom = budget - messageCost(head, count) - calls.length * 16 - imageCost;
       if (head.role === "model" && calls.length && resultRoom >= calls.length * 32) {
         chosen.push([head, ...calls.map(m => ({ ...m,
-          content: clip(m.content, Math.floor(resultRoom / calls.length), count) }))]);
+          content: fitToolResult(m, Math.floor(resultRoom / calls.length), count) }))]);
       } else {
         const perCall = Math.max(20, Math.floor((budget - 48) / Math.max(1, calls.length)));
         const text = calls.map(m => clip(`${m.name} (${m.id}): ${m.content}`, perCall, count)).join("\n");
@@ -260,6 +282,17 @@ function selectExchanges(blocks: HarnessMessage[][], budget: number, count: Coun
 }
 
 const normal: PromptBudget = { contextWindow: 32_768, maxOutputTokens: 4096 };
+
+// The workflow has not selected an inference backend yet. Retain its source rows
+// and exchanges so the activity can fit them to the actual admitted model.
+export function prepareRoomPrompt(
+  memory: RoomMemory, prefix: HarnessMessage[], pinned: HarnessMessage[], blocks: HarnessMessage[][],
+  tools: ModelStepInput["tools"],
+): ModelStepInput {
+  const {state,...sources}=memory;
+  return { messages:[...prefix,{role:"user",content:state},{role:"user",content:JSON.stringify(sources)},...pinned,...blocks.flat()],
+    tools,roomLayout:{stateIndex:prefix.length,pinnedEnd:prefix.length+2+pinned.length,unpacked:true} };
+}
 export class RoomPromptBudgetError extends Error {}
 
 // Schema of the memory message is also its repacking format. The activity history
@@ -269,15 +302,16 @@ export function assembleRoomPrompt(
   tools: ModelStepInput["tools"], options: PromptBudget = normal,
 ): ModelStepInput {
   const count = options.count ?? estimateTokens;
-  const contextWindow = Math.min(32_768, options.contextWindow);
+  const contextWindow = options.contextWindow;
   const fixed = [...prefix, ...pinned].reduce((sum, m) => sum + messageCost(m, count), 0)
     + count(JSON.stringify(tools)) + count(options.systemText ?? "") + 400;
   const available = contextWindow - options.maxOutputTokens - fixed;
   if (available < 256) throw new RoomPromptBudgetError("The selected model window cannot hold the current instructions and tools.");
-  const exchangeLimit = Math.min(12_000, Math.floor(available * 0.65));
+  const exchangeLimit = options.memoryLimit===undefined ? available-256 : Math.floor(available * 0.65);
   const exchanges = selectExchanges(blocks, exchangeLimit, count);
-  const memoryLimit = Math.min(options.memoryLimit ?? 21_000, available - exchanges.reduce((sum, m) => sum + messageCost(m, count), 0));
-  const state = fitState(memory.state, Math.min(2000, Math.floor(memoryLimit * 0.22)), count);
+  const memoryAvailable = available - exchanges.reduce((sum, m) => sum + messageCost(m, count), 0);
+  const memoryLimit = Math.min(options.memoryLimit ?? memoryAvailable, memoryAvailable);
+  const state = fitState(memory.state, Math.floor(memoryLimit * 0.22), count);
   const allowance = Math.max(0, memoryLimit - count(state) - 32);
   let target = allowance;
   let visible = selectMemory(memory, target, count);
@@ -300,7 +334,7 @@ export function fitRoomPrompt(input: ModelStepInput, options: PromptBudget): Mod
   const { stateIndex, pinnedEnd } = input.roomLayout;
   const state = input.messages[stateIndex], body = input.messages[stateIndex + 1];
   if (state?.role !== "user" || body?.role !== "user") throw new Error("Invalid room prompt layout.");
-  if (cost <= options.contextWindow - options.maxOutputTokens &&
+  if (!input.roomLayout.unpacked && cost <= options.contextWindow - options.maxOutputTokens &&
     (!options.memoryLimit || count(state.content) + count(body.content) <= options.memoryLimit)) return input;
   const memory = JSON.parse(body.content) as VisibleMemory;
   return {...input,...assembleRoomPrompt({ ...memory, state: state.content }, input.messages.slice(0, stateIndex),

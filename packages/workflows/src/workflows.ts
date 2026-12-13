@@ -28,7 +28,7 @@ import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, s
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack, repeatedNoticeDraft } from "./context.js";
 import { backgroundRequests, participationChoice, participationDecision, participationTranscript } from "./discord-participation.js";
-import { assembleRoomPrompt } from "./room-memory.js";
+import { assembleRoomPrompt, prepareRoomPrompt } from "./room-memory.js";
 import { terminalStatusQuery, terminalStatusReport } from "./terminal-status.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
 import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, shellTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
@@ -588,8 +588,9 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       (allowForeground ? " Bash and workspace file tools are for quick checks and short tasks. You have one minute total from the first workspace call, including subsequent thinking and commands. Delegate open-ended work directly. During foreground work, call start_job to continue early in the background, or answer as soon as you have a verified result. At expiry work moves to a trackable job automatically." : "") +
       (turn.foreground ? ` Remaining foreground time: ${Math.ceil((turn.foreground.deadline-Date.now())/1000)} seconds.` : "") +
       (allowSilence && notificationOnly ? " Compare each result with its priorPublicUpdate, the message Discord already delivered for that job. If it covers the result, call stay_silent alone. Share any new outcome or blocker." : "")};
+    const roomPrompt = batch.memory && patched("admitted-backend-context-v1") ? prepareRoomPrompt : assembleRoomPrompt;
     const prompt = batch.memory
-      ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
+      ? roomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
           ? sourceInstructions : recallInstructions }],
           [messages[2]!], exchanges, tools)
       : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
@@ -912,10 +913,13 @@ interface JobCheckpoint {
   waiting?: { reason:string; resumeAt?:number };
 }
 
-function appendBlock(blocks: HarnessMessage[][], block: HarnessMessage[]): void {
+function appendBlock(blocks: HarnessMessage[][], block: HarnessMessage[], nativeContext=false): void {
   blocks.push(block);
   // Evict complete exchanges only. Earlier Activity inputs/outputs stay in Temporal.
-  while (blocks.length > 1 && (blocks.length > 24 || bytes(JSON.stringify(blocks)) > 32_000)) {
+  // New runs leave the model budget to admission. This byte limit is for the
+  // durable payload shared with Temporal, whose event payload limit is 2 MiB.
+  while (blocks.length > 1 && (nativeContext ? bytes(JSON.stringify(blocks)) > 900_000 :
+    blocks.length > 24 || bytes(JSON.stringify(blocks)) > 32_000)) {
     blocks.shift();
   }
 }
@@ -1086,6 +1090,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           : "") + "Explicit job guidance in chronological order:\n" + excerpt(JSON.stringify(guidance), 4_000) });
       }
       let step: ModelStepResult;
+      const nativeContext = !!memory && patched("admitted-job-context-v1");
       const allowDiscord = patched("discord-self-actions-v1");
       const allowImages = patched("discord-attachments-v1");
       let tools: ModelStepInput["tools"] = memory ? jobMemoryTools : jobTools;
@@ -1107,7 +1112,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       if (visible) await liveStatus(truncations ? "requesting a smaller model response after truncation" : "awaiting inference");
       try {
         const prompt = memory
-          ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
+          ? (nativeContext ? prepareRoomPrompt : assembleRoomPrompt)(memory, [messages[0]!, { role: "system", content: recallInstructions }],
               messages.slice(2), blocks, tools)
           : { messages: pack(messages, blocks), tools };
         if (currentSteering && !memory) {
@@ -1248,7 +1253,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       } : undefined);
       if (retainJobContext) {
         digest.evidence.push(jobEvidence(round+1,exchange));
-        appendBlock(blocks,boundJobExchange(exchange,round+1,workflowInfo().runId));
+        appendBlock(blocks,nativeContext ? exchange : boundJobExchange(exchange,round+1,workflowInfo().runId),nativeContext);
       } else appendBlock(blocks,exchange);
       round++;
       if (repeatedReads && observations.warning && !pending.length && !waiting) {
