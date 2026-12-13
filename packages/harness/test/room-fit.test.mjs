@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readPools } from '../../../dist/packages/harness/src/backends.js';
 import { inferOnBackend } from '../../../dist/packages/harness/src/index.js';
 import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -16,6 +20,39 @@ const client = createProvider({
   auth: { apiKey: { name: 'test', resolve: async () => ({ auth: {} }) } },
 });
 const tool = { name: 'read_history', description: 'Read archive', parameters: { type: 'object', properties: {} } };
+
+test('chat and jobs send supported reasoning effort on the native RelayPool request', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'clungus-effort-'));
+  const path=join(dir,'inference.json'), prior=process.env.CLUNGUS_INFERENCE_CONFIG;
+  t.after(()=>{
+    if (prior===undefined) delete process.env.CLUNGUS_INFERENCE_CONFIG;
+    else process.env.CLUNGUS_INFERENCE_CONFIG=prior;
+    rmSync(dir,{recursive:true,force:true});
+  });
+  process.env.CLUNGUS_INFERENCE_CONFIG=path;
+  writeFileSync(path,JSON.stringify({endpoints:{relay:{provider:'openai-compatible',baseUrl:'https://fixture.invalid/v1',
+    model:'fixture',slots:1}},pools:{chat:['relay'],job:['relay']}}));
+  writeFileSync(path+'.relay-pools.json',JSON.stringify({relay:'voice'}));
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async (_,init)=>{
+    sent.push(JSON.parse(init.body));
+    const data={choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]};
+    return new Response('data: '+JSON.stringify(data)+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  });
+  async function step(kind) {
+    const b=readPools()[kind][0];
+    const result=await inferOnBackend(b,{kind,tools:[],messages:[{role:'user',content:'hi'}]},AbortSignal.timeout(5000));
+    assert.equal(sent.at(-1).model,'pool:voice:fixture');
+    assert.equal(sent.at(-1).reasoning_effort,result.route.reasoningEffort);
+    return sent.at(-1).reasoning_effort;
+  }
+  assert.equal(await step('chat'),undefined);
+  writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'fixture',chat:'low',job:'high'}}));
+  assert.equal(await step('chat'),'low');
+  assert.equal(await step('job'),'high');
+  writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'another',chat:'medium'}}));
+  assert.equal(await step('chat'),undefined);
+});
 const rows = Array.from({length: 100}, (_, i) => ({
   seq: i + 1, roomId: 'thread-A', authorName: 'someone', content: 'hello there '.repeat(30) + i,
 }));

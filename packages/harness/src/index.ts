@@ -13,7 +13,7 @@ import {
   type Tool,
 } from "@earendil-works/pi-ai";
 import type { DiscordImageRef } from "../../core/src/types.js";
-import { InferenceConfigError, type Backend } from "./backends.js";
+import { InferenceConfigError, type Backend, type ReasoningEffort } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
@@ -38,7 +38,7 @@ export interface ModelStepResult {
   text: string;
   calls: { id: string; name: string; args: Record<string, unknown> }[];
   assistant: AssistantMessage;
-  route: { endpoint: string; provider: Backend["provider"]; model: string; api: string; relayPool?: string };
+  route: { endpoint: string; provider: Backend["provider"]; model: string; api: string; relayPool?: string; reasoningEffort?: ReasoningEffort };
 }
 
 export class ModelOutputError extends Error {}
@@ -47,6 +47,8 @@ export interface InferenceTiming {
   elapsedMs:number;
   firstDeltaMs?:number;
   stopReason:string;
+  reasoningEffort?:ReasoningEffort;
+  receivedThinking?:boolean;
   usage?:{input:number; output:number; cacheRead:number; cacheWrite:number};
 }
 
@@ -90,7 +92,7 @@ async function toPiMessage(message: HarnessMessage, model: Model<Api>,
 const directScheduler = createInferenceScheduler();
 
 export function modelStep(input: ModelStepInput, signal = new AbortController().signal): Promise<ModelStepResult> {
-  return directScheduler("chat", signal, backend => inferOnBackend(backend, input, signal));
+  return directScheduler(input.kind ?? "chat", signal, backend => inferOnBackend(backend, input, signal));
 }
 
 export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal,
@@ -130,6 +132,10 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   loadImage?: (image: DiscordImageRef) => Promise<ImageContent>, observe?: (request:InferenceTiming)=>void): Promise<ModelStepResult | {validationFeedback: HarnessMessage[]}> {
   signal.throwIfAborted();
   const model = backend.model;
+  const kind = input.kind ?? "chat";
+  const level = model.reasoning && kind !== "maintenance"
+    ? backend.effort?.[kind] ?? "default" : "default";
+  const effort = level === "default" ? {} : { reasoningEffort: level };
   const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
   if (!apiKey) throw new InferenceConfigError(`Missing ${backend.apiKeyEnv} for endpoint ${backend.id}`);
   const tools = input.tools.map((tool) => ({
@@ -160,7 +166,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
-      apiKey, maxRetries: 0, transport: "sse", signal, ...(input.kind === "maintenance" && {maxTokens}),
+      apiKey, maxRetries: 0, transport: "sse", signal, ...effort, ...(input.kind === "maintenance" && {maxTokens}),
       ...((input.purpose === "background_requests" || input.purpose === "terminal_status") && {toolChoice:"required"}),
       fetch: async (request, init) => {
         const http = await globalThis.fetch(request, { ...init, redirect: "error" });
@@ -197,7 +203,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     }
     assistant = await stream.result();
     const {input:inputTokens,output,cacheRead,cacheWrite,totalTokens} = assistant.usage;
-    observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,
+    observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,...effort,
+      receivedThinking:assistant.content.some(block => block.type === "thinking" && !!block.thinking),
       ...(totalTokens > 0 && {usage:{input:inputTokens,output,cacheRead,cacheWrite}})});
     signal.throwIfAborted();
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
@@ -264,6 +271,6 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   }
   return { text, calls, assistant, route: {
     endpoint: backend.id, provider: backend.provider, model: model.id, api: model.api,
-    ...(backend.relayPool && {relayPool:backend.relayPool}),
+    ...(backend.relayPool && {relayPool:backend.relayPool}), ...effort,
   } };
 }

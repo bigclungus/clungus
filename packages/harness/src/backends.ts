@@ -6,6 +6,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 
 export type Kind = "chat" | "job";
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
 export class InferenceConfigError extends Error {}
 export interface Backend {
   id: string;
@@ -17,6 +18,7 @@ export interface Backend {
   apiKeyEnv?: string;
   tokenizer?: "llama.cpp";
   relayPool?: string;
+  effort?: Partial<Record<Kind, ReasoningEffort | "default">>;
 }
 export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
 
@@ -83,7 +85,7 @@ function backend(id: string, value: unknown): Backend {
     id: name, name, provider: providerId, api: "openai-completions", baseUrl,
     reasoning: true, input: config.images ? ["text", "image"] : ["text"], contextWindow, maxTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    compat: { maxTokensField: "max_tokens", supportsStore: false, supportsReasoningEffort: false, supportsDeveloperRole: false },
+    compat: { maxTokensField: "max_tokens", supportsStore: false, supportsReasoningEffort: true, supportsDeveloperRole: false },
   };
   const client = createProvider({
     id: providerId, baseUrl, models: [model], api: openAICompletionsApi(),
@@ -101,7 +103,12 @@ function localBackend(slots?: number): Backend {
   });
 }
 
-let lastConfig: { source: string; routing: string; pools: Pools } | undefined;
+function optionalSettings(path: string): string {
+  try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return "{}"; throw error; }
+}
+
+let lastConfig: { source: string; routing: string; reasoning: string; pools: Pools } | undefined;
 
 export function readPools(singleEndpointSlots?: number): Pools {
   const path = process.env.CLUNGUS_INFERENCE_CONFIG;
@@ -111,27 +118,43 @@ export function readPools(singleEndpointSlots?: number): Pools {
   }
   let source: string;
   let routing = "{}";
+  let reasoning: string;
   let data: unknown;
   let preferences: unknown;
+  let reasoningConfig: unknown;
   try {
     source = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
-    try { routing = readFileSync(path + ".relay-pools.json", "utf8").replace(/^\uFEFF/, ""); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    if (lastConfig?.source === source && lastConfig.routing === routing) return lastConfig.pools;
+    routing = optionalSettings(path + ".relay-pools.json");
+    reasoning = optionalSettings(path + ".reasoning.json");
+    if (lastConfig?.source === source && lastConfig.routing === routing && lastConfig.reasoning === reasoning) return lastConfig.pools;
     data = JSON.parse(source);
     preferences = JSON.parse(routing);
+    reasoningConfig = JSON.parse(reasoning);
   } catch {
     throw new InferenceConfigError(`Could not read valid JSON from CLUNGUS_INFERENCE_CONFIG (${path})`);
   }
   const config = object(data, "config", ["endpoints", "pools"]);
   const definitions = object(config.endpoints, "endpoints");
   const relayPools = object(preferences, "relayPools");
+  const routeEfforts = object(reasoningConfig, "endpoint reasoning settings");
   const endpoints = new Map<string, Backend>();
   const capacities = new Map<string, number>();
   const apiRoots = new Map<string, string>();
   for (const [id, value] of Object.entries(definitions)) {
     if (!id.trim() || id.trim() !== id) throw new InferenceConfigError("Invalid endpoint ID");
     const entry = backend(id, value);
+    if (Object.hasOwn(routeEfforts, id)) {
+      const overrides = object(routeEfforts[id], "reasoning for " + id, ["model","chat","job"]);
+      const selectedModel = string(overrides.model, "reasoning model for " + id);
+      entry.effort = {};
+      for (const kind of ["chat","job"] as const) {
+        const level = overrides[kind];
+        if (level === undefined) continue;
+        if (level !== "low" && level !== "medium" && level !== "high" && level !== "xhigh" && level !== "default")
+          throw new InferenceConfigError("Unknown " + kind + " reasoning effort for " + entry.model.id);
+        if (selectedModel === entry.model.id) entry.effort[kind] = level;
+      }
+    }
     if (Object.hasOwn(relayPools, id)) {
       const pool = string(relayPools[id], `relayPools.${id}`);
       if (entry.provider !== "openai-compatible" || !/^[A-Za-z0-9_-]{1,96}$/.test(pool))
@@ -162,6 +185,6 @@ export function readPools(singleEndpointSlots?: number): Pools {
     });
   }
   const resolved = { chat: members("chat"), job: members("job"), vision: members("vision") };
-  lastConfig = { source, routing, pools: resolved };
+  lastConfig = { source, routing, reasoning, pools: resolved };
   return resolved;
 }
