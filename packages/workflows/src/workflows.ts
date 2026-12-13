@@ -239,12 +239,17 @@ function recoveryRows(rows: PendingEvent[]): string {
 
 function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   const rows: PendingEvent[] = room.events;
+  // Older loadRoom results replay with the original event formatting.
+  const turnHeader = room.priorReplies === undefined ? "" :
+    `Already processed through room seq ${room.cursor}. Your recent final reply excerpts (done means delivered):\n` +
+    JSON.stringify(room.priorReplies) +
+    "\nCurrent events to handle now. Use earlier exchanges as context. Only revisit an earlier answer if a current event calls for it.\n";
   const recoveryId = rows[0]?.metadata?.recoveryBatch;
   if (typeof recoveryId === "string" && recoveryId.length && rows.every(row =>
     row.metadata?.recoveredFromDiscord === true && row.metadata.recoveryBatch === recoveryId
   ) && patched("coherent-discord-recovery-v1")) {
     return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
-      events: recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false };
+      events: turnHeader + recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false };
   }
   const events: string[] = [];
   let cursor = room.cursor;
@@ -260,7 +265,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     remaining -= bytes(encoded) + 1;
     canStaySilent &&= event.kind === "inbound" && !event.metadata?.addressedToClungus && !event.repliesToClungus;
   }
-  return { cursor, context: excerpt(room.context, 6_000), events: events.join("\n"), memory: room.memory,
+  return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
     recovered: false, canStaySilent };
 }
 

@@ -60,6 +60,20 @@ try {
   assert.equal(await store.resolveReplyTarget(room,{seq:3}), '702')
   const event = await pool.query("SELECT metadata FROM clungus_events WHERE room_id=$1 AND seq=3",[room])
   assert.equal(event.rows[0].metadata.replyToId,'500')
+  // A new message arrives during inference. Its history cutoff predates the answer
+  // even after delivery. The next turn must keep the prior answer in both states.
+  await store.ingest({...message,id:'600',content:'First question'})
+  const first = (await store.loadRoom(room)).events[0].seq
+  await store.ingest({...message,id:'601',content:'New topic'})
+  await store.finishTurn({roomId:room,cursor:first,text:'First answer'})
+  for (const state of ['pending','done']) {
+    if (state === 'done') assert.ok(await dispatch())
+    const next = await store.loadRoom(room)
+    assert.deepEqual(next.events.map(e=>e.content),['New topic'])
+    assert.equal(next.memory.recent.some(e=>e.content === 'First answer'),false)
+    assert.deepEqual(next.priorReplies.at(-1),{throughSeq:first,state,text:'First answer'})
+    assert.deepEqual(next.priorReplies.map(r=>r.throughSeq),[1,first])
+  }
   console.log('Progress, deduplication, room scoping, reply payload and multipart delivery passed.')
 } finally {
   Client.prototype.login = login

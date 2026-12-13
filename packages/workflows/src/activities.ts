@@ -11,6 +11,7 @@ export interface Activities {
     context: string;
     memory?: RoomMemory;
     isGuild?: boolean;
+    priorReplies?: {throughSeq:number; state:string; text:string}[];
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string }): Promise<void>;
   resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;

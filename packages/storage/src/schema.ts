@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS clungus_outbox (
 );
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS reply_to_id text;
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS update_key text;
+CREATE INDEX IF NOT EXISTS clungus_outbox_turn_replies ON clungus_outbox (room_id, turn_cursor DESC, id)
+    WHERE turn_cursor IS NOT NULL AND kind='send';
 CREATE UNIQUE INDEX IF NOT EXISTS clungus_outbox_update_key ON clungus_outbox(room_id,update_key) WHERE update_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS clungus_outbox_pending ON clungus_outbox (available_at, id) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS clungus_outbox_leases ON clungus_outbox (lease_until) WHERE state = 'leased';

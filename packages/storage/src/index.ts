@@ -263,7 +263,14 @@ export class Store {
       const rooms = await authorizedRooms(db, roomId, this.admittedChannelIds, this.memoryGroups);
       const memory = await assembleMemory(db, rooms, events[0]!.seq - 1,
         pending.map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.at(-1)!.createdAt);
-      return { cursor, events, context, memory, isGuild };
+      // A reply can be committed or delivered after newer user messages have already
+      // arrived. It belongs to the previous turn even when it falls outside memory's cutoff.
+      const replies = await db.query<{throughSeq:number; state:string; text:string}>(`SELECT DISTINCT ON (turn_cursor)
+        turn_cursor AS "throughSeq", state, left(text,320) AS text FROM clungus_outbox
+        WHERE room_id=$1 AND kind='send' AND turn_cursor <= $2
+        ORDER BY turn_cursor DESC, id LIMIT 3`, [roomId,cursor]);
+      const priorReplies = replies.rows.reverse().map(row=>({...row, text:excerpt(row.text,320)}));
+      return { cursor, events, context, memory, isGuild, priorReplies };
     }, true);
   }
 
