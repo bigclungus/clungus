@@ -74,7 +74,41 @@ try {
     assert.deepEqual(next.priorReplies.at(-1),{throughSeq:first,state,text:'First answer'})
     assert.deepEqual(next.priorReplies.map(r=>r.throughSeq),[1,first])
   }
-  console.log('Progress, deduplication, room scoping, reply payload and multipart delivery passed.')
+  // One progress message and one identical final in the same turn share a send,
+  // whether the gateway is about to send it, is transmitting it, or already sent it.
+  for (const [index, phase] of ['pending','leased','done'].entries()) {
+    const id = String(900 + index)
+    await store.ingest({...message,id,content:'Status?'})
+    const cursor = (await store.loadRoom(room)).events.at(-1).seq
+    const before = sent.length
+    const text = 'Looking into it.'
+    await store.queueUpdate(room,room+'/'+cursor+'/1/0',text)
+    let leased
+    if (phase === 'done') assert.ok(await dispatch())
+    if (phase === 'leased') leased = await store.claim('send')
+    const final = {roomId:room,cursor,text:text+'\n',replyToId:id}
+    if (leased) {
+      await Promise.all([store.finishTurn(final),store.ack(leased,'1010')])
+    } else {
+      await store.finishTurn(final)
+    }
+    await store.finishTurn(final)
+    while (await dispatch()) {}
+    assert.equal(sent.length-before,phase === 'leased' ? 0 : 1)
+    if (phase !== 'leased') assert.equal(sent.at(-1).message_reference?.message_id,phase === 'pending' ? id : undefined)
+    const rows = await pool.query("SELECT state,reply_to_id FROM clungus_outbox WHERE room_id=$1 AND turn_cursor=$2",[room,cursor])
+    assert.deepEqual(rows.rows,[{state:'done',reply_to_id:phase === 'pending' ? id : null}])
+  }
+  // Repeating an earlier turn's text is legitimate. A legacy background update
+  // can also share this cursor prefix without belonging to this chat turn.
+  await store.ingest({...message,id:'990',content:'Another question'})
+  const cursor = (await store.loadRoom(room)).events.at(-1).seq
+  const before = sent.length
+  await store.queueUpdate(room,room+'/'+cursor+'/0/0/step/1/0','Looking into it.')
+  await store.finishTurn({roomId:room,cursor,text:'Looking into it.'})
+  while (await dispatch()) {}
+  assert.equal(sent.length-before,2)
+  console.log('Distinct progress and final replies, same-turn duplicate suppression, reply payload and multipart delivery passed.')
 } finally {
   Client.prototype.login = login
   await adapter?.close()

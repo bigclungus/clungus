@@ -97,7 +97,7 @@ export function activitiesFor(
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
         await assertAllowed(control, roomId, jobId)
         await store.queueUpdate(roomId, operationId, args.text)
-        return 'Update queued for this room. Continue with the task.'
+        return 'Update queued for this room. That text is already your public response. Continue the work, then share a new result or call stay_silent.'
       }
       const sourceRoom = typeof args.roomId === 'string' ? args.roomId : undefined
       if (name === 'edit_persona' && kind === 'chat' && !jobId) {

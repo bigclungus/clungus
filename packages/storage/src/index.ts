@@ -308,6 +308,20 @@ export class Store {
       if (!event.rowCount) throw new Error("Invalid conversation cursor");
       await advanceRoomCursor(db,roomId,cursor);
       if (text.trim()) {
+        // A model can send a progress update and repeat it as its final (possibly
+        // targeted) reply. Reuse the original delivery, including its receipt or
+        // ambiguous state. Only an unattempted send can still acquire a reply target.
+        if (text.trim().length <= 2000) {
+          const reused = await db.query(`UPDATE clungus_outbox
+            SET turn_cursor=$2, reply_to_id=CASE WHEN state='pending' AND attempts=0 THEN $5 ELSE reply_to_id END
+            WHERE id=(
+              SELECT id FROM clungus_outbox WHERE room_id=$1 AND kind='send' AND turn_cursor IS NULL
+                AND starts_with(update_key,$3) AND substr(update_key,length($3)+1) ~ '^[0-9]+/[0-9]+$'
+                AND btrim(text, E' \\t\\n\\r') = btrim($4, E' \\t\\n\\r')
+              ORDER BY id LIMIT 1
+            )`, [roomId,cursor,`${roomId}/${cursor}/`,text,replyToId]);
+          if (reused.rowCount) return;
+        }
         await db.query(`INSERT INTO clungus_outbox (room_id,kind,text,turn_cursor,reply_to_id)
           SELECT $1,'send',part,$3,CASE WHEN n=1 THEN $4::text END
           FROM unnest($2::text[]) WITH ORDINALITY AS chunks(part,n) ORDER BY n`,
@@ -494,6 +508,9 @@ export class Store {
 
   async ack(item: OutboxItem, messageId?: string): Promise<void> {
     await this.transaction(async db => {
+      // finishTurn can adopt this send while recording the turn. Both writers
+      // lock the room before the outbox row and its delivered event.
+      if (item.kind === "send") await db.query("SELECT 1 FROM clungus_rooms WHERE room_id=$1 FOR UPDATE", [item.roomId]);
       const delivered = await db.query<{kind: string; text: string; room_id: string}>(`
         UPDATE clungus_outbox SET state='done', receipt=$3, lease_until=NULL, lease_token=NULL, last_error=NULL
         WHERE id=$1 AND lease_token=$2 AND state IN ('leased','parked') RETURNING kind,text,room_id`,

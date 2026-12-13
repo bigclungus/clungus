@@ -66,7 +66,7 @@ export const replyToMessageTool = tool("reply_to_message",
   { seq: { type: "integer" }, messageId: text, text }, ["text"]);
 
 export const sendUpdateTool = tool("send_update",
-  "Post a brief progress message in this Discord room and continue working. Use it for a meaningful update during a longer task. You can call it first alongside a lookup or other work in the same step. Give the final answer when ready.",
+  "Post a brief progress message in this Discord room during a longer task. Announce actions such as creating a thread or starting a job only after the tool confirms them. Follow up when you have a new result.",
   { text }, ["text"]);
 
 export const staySilentTool = tool("stay_silent",
