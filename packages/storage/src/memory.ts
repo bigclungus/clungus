@@ -240,7 +240,8 @@ async function liveState(db: PoolClient, rooms: Room[], throughSeq: number, jobI
   const here = rooms[0]!;
   const roomIds = rooms.map(r=>r.room_id);
   const jobs = await db.query(`SELECT room_id AS "roomId",job_id AS "jobId",status,
-    CASE WHEN room_id=$2 THEN left(objective,240) END AS objective,
+    CASE WHEN room_id=$2 OR thread_room_id=$2 THEN left(objective,240) END AS objective,
+    CASE WHEN room_id=$2 OR thread_room_id=$2 THEN thread_room_id END AS "updatesIn",
     CASE WHEN room_id=$2 THEN left(detail,256) END AS detail,updated_at AS "updatedAt" FROM clungus_jobs WHERE room_id=ANY($1::text[])
     ORDER BY (room_id=$2 AND job_id IS NOT DISTINCT FROM $3) DESC,(status IN ('running','waiting')) DESC,
       (room_id=$2) DESC,updated_at DESC,job_id LIMIT 16`, [roomIds,here.room_id,jobId]);

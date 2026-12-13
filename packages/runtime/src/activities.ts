@@ -92,6 +92,11 @@ export function activitiesFor(
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
+      if (name === 'post_thread_update' && kind === 'job' && jobId) {
+        if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
+        await assertAllowed(control,roomId,jobId)
+        return store.queueJobThreadUpdate(roomId,jobId,operationId,args.text)
+      }
       if (name === 'send_update') {
         if (jobId) return 'Chat handles public updates. Continue working and return the outcome to the room.'
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'

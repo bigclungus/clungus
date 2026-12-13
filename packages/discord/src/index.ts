@@ -220,8 +220,28 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
         (channel.isThread() ? channel.parentId : null) !== route.parentId) {
       throw new Error('Discord room no longer matches the recorded route.');
     }
+    return channel;
   }
   return {
+    async createThread(route: Route, anchor: string, name: string, check: () => Promise<void>, signal: AbortSignal): Promise<Route> {
+      const parent = await verifyRoute(route);
+      if (parent.type !== ChannelType.GuildText && parent.type !== ChannelType.GuildAnnouncement)
+        throw new Error('Start a thread on a message in a server text or announcement channel.');
+      // Discord gives a message-started thread the starter's ID. An uncertain POST
+      // or a concurrent create can therefore be reconciled by reading the same ID.
+      await check();
+      let thread;
+      try {
+        thread = await client.rest.post(Routes.threads(parent.id,anchor), {body:{name},signal});
+      } catch (error) {
+        thread = await client.rest.get(Routes.channel(anchor), {signal}).catch(() => { throw error; });
+      }
+      const t = thread as {id:string; guild_id:string; parent_id:string; type:number; name:string};
+      if (t.id !== anchor || t.guild_id !== parent.guildId || t.parent_id !== parent.id ||
+          (t.type !== ChannelType.PublicThread && t.type !== ChannelType.AnnouncementThread))
+        throw new Error('Discord did not confirm the thread on this message.');
+      return {guildId:t.guild_id, channelId:t.id, parentId:t.parent_id, visibility:'public', displayName:t.name};
+    },
     async performAction(route: Route, action: DiscordAction, resolveMessage: (seq: number) => Promise<string | undefined>,
       check: () => Promise<void>, signal: AbortSignal): Promise<string> {
       if (action.roomId !== 'discord:' + route.channelId) throw new Error('Room is not enabled.');

@@ -18,6 +18,7 @@ const origin = 'discord:456'
 const jobId = origin + '/job'
 const writes = [], actions = [], turns = []
 const updates = []
+const threads = [], threadUpdates = []
 const image = { roomId: origin, seq: 1, attachmentId: '42' }
 const deciding = Promise.withResolvers()
 const laterMessage = Promise.withResolvers()
@@ -41,6 +42,8 @@ const cases = [
   ['send_update', { text: 'Checking the archive.' }],
   ['reply_to_message', { seq: 99, text: 'invalid target' }],
   ['answered by update'],
+  ['create_thread', {seq:15,name:'Progress'}],
+  ['start_job', {sourceSeq:16,objective:'Report in thread',threadName:'Work'}],
 ]
 const activities = {
   async loadRoom() {
@@ -65,13 +68,18 @@ const activities = {
     assert.equal(roomId, origin)
     assert.ok(operationId)
     if (name === 'read_history') return 'Found it.'
+    if (name === 'post_thread_update') { threadUpdates.push(args.text); return 'Update queued in the job thread.' }
     assert.equal(name, 'send_update')
     updates.push(args.text)
     return 'Update queued.'
   },
   async loadJobMemory() { return undefined },
   async loadJobContext() { return '' },
-  async jobState(input) { jobState = input.status },
+  async lookupJob() { return null },
+  async jobState(input) {
+    if (input.objective === 'Report in thread') assert.equal(input.threadRoomId,'discord:101')
+    jobState = input.status
+  },
   async modelStep({ messages, tools }) {
     const last = messages.at(-1)
     if (last.role === 'tool' && last.name === 'send_update') {
@@ -109,7 +117,12 @@ const activities = {
     if (name === 'answered by update') return toolCalls(['send_update',{text:'Your link is ready.'}])
     assert.ok(tools.some(t => t.name === name))
     if (name === 'send_update') return toolCalls([name,args], ['read_history',{}])
-    if (job) assert.equal(tools.some(t=>t.name === 'send_update'),false)
+    if (job) {
+      assert.equal(tools.some(t=>t.name === 'send_update'),false)
+      assert.ok(tools.some(t=>t.name === 'post_thread_update'))
+      return toolCalls(['post_thread_update',{text:'First result'}],[name,args])
+    }
+    if (name === 'start_job') assert.ok(tools.find(t=>t.name===name).parameters.properties.threadName)
     return toolCalls([name, args])
   },
 }
@@ -120,6 +133,10 @@ function toolCalls(...calls) {
   }
 }
 const gateway = {
+  async createDiscordThread(input) {
+    threads.push(input.name)
+    return {channelId:'101',receipt:'Discord confirmed thread <#101>.'}
+  },
   async performDiscordAction(action) {
     assert.equal(action.roomId, origin)
     actions.push([action.name, action.jobId])
@@ -153,10 +170,12 @@ try {
   assert.equal(turns[11], 'Found your message.')
   assert.match(turns[12], /No matching Discord message/)
   assert.equal(turns[13], '')
-  assert.equal(jobState, undefined)
+  assert.deepEqual(threads,['Progress','Work'])
+  assert.equal(jobState,'running')
   await client.workflow.execute('JobWorkflow', { workflowId: queue + '/job', taskQueue: queue,
     workflowExecutionTimeout: '45 seconds', args: [{ roomId: origin, jobId, objective: 'change nickname' }] })
   assert.equal(jobState, 'completed')
+  assert.deepEqual(threadUpdates,['First result'])
   assert.deepEqual(updates, ['Checking the archive.', 'Your link is ready.'])
   assert.deepEqual(actions, [...cases.slice(0, 3).map(() => ['add_reaction', undefined]), ['set_nickname', jobId]])
   assert.deepEqual(writes, ['/channels/456/messages/100/reactions/%F0%9F%91%80/@me',

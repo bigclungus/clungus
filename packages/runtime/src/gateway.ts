@@ -26,8 +26,29 @@ async function main() {
     const client = new Client({ connection, namespace })
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       onMessage: message => services.store.ingest(message) })
-    const { send, showTyping, updatePresence, performAction, findImage } = discord
+    const { send, showTyping, updatePresence, performAction, findImage, createThread } = discord
     const actions: DiscordActionActivities = {
+      async createDiscordThread({roomId, seq, name, jobId}) {
+        if (!Number.isSafeInteger(seq) || seq < 1 || typeof name !== 'string' || !name.trim() || [...name.trim()].length > 100)
+          throw new Error('Supply a starter message seq and a thread name of 1–100 characters.')
+        const check = () => assertAllowed(services.control,roomId,jobId)
+        await check()
+        if (jobId !== undefined) {
+          const job = await services.control.query('SELECT thread_room_id FROM clungus_jobs WHERE room_id=$1 AND job_id=$2',[roomId,jobId])
+          if (!job.rowCount) throw new Error('Choose an existing job from this channel.')
+          if (job.rows[0].thread_room_id) {
+            const channelId = job.rows[0].thread_room_id.slice('discord:'.length)
+            return {channelId,receipt:'Job already linked to <#'+channelId+'>.'}
+          }
+        }
+        const room = await services.control.query('SELECT route FROM clungus_rooms WHERE room_id=$1',[roomId])
+        const anchor = await services.store.resolveReplyTarget(roomId,{seq})
+        if (!room.rows.length || !anchor) throw new Error('Unknown starter message in this channel.')
+        const thread = await createThread(room.rows[0].route,anchor,name.trim(),check,
+          AbortSignal.any([Context.current().cancellationSignal,AbortSignal.timeout(35_000)]))
+        await services.store.registerJobThread(roomId,thread,jobId)
+        return {channelId:thread.channelId,receipt:'Discord confirmed thread <#'+thread.channelId+'>.' + (jobId ? ' Job '+jobId+' linked.' : '')}
+      },
       async performDiscordAction(action) {
         const room = await services.control.query('SELECT route FROM clungus_rooms WHERE room_id=$1', [action.roomId])
         if (!room.rows.length) throw new Error('Unknown Discord room.')

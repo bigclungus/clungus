@@ -18,6 +18,7 @@ import {
 } from "@temporalio/workflow";
 import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
 import type { Activities, JobStatus } from "./activities.js";
+import { createThreadTool, jobThreadUpdateTool, startThreadedJob } from "./tools.js";
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
@@ -81,6 +82,19 @@ async function actOnDiscord(action: DiscordAction) {
     if (isCancellation(error)) throw error;
     const reason = modelFailure(error)?.message;
     throw new Error(reason || "Could not confirm the Discord action.");
+  }
+}
+
+async function openProgressThread(roomId:string, args:Call["args"], owner?:string) {
+  const seq = args.seq;
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) throw new Error("Choose a starter message seq from this channel.");
+  const name = requiredText(args,"name");
+  const jobId = owner ?? (args.jobId === undefined ? undefined : requiredText(args,"jobId"));
+  try {
+    return await discord.createDiscordThread({roomId,seq,name,jobId});
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    throw new Error(modelFailure(error)?.message || "Thread creation could not be confirmed. Retry with the same starter seq.");
   }
 }
 
@@ -317,6 +331,8 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const managed = patched("room-task-ownership-v1") && !!batch.sources;
     if (managed) tools = tools.flatMap(t => t.name !== "start_job" ? [t] : batch.sources.length ? [startRequestedJob] : []);
     const notificationOnly = managed && !batch.sources.length && patched("job-notification-report-only-v1");
+    const threadActions = !finishOnly && !notificationOnly && input.roomId.startsWith("discord:") && patched("job-progress-threads-v1");
+    if (threadActions) tools = [...tools.map(t => t === startRequestedJob ? startThreadedJob : t),createThreadTool];
     if (notificationOnly) tools = tools.filter(t => t.name !== "steer_job");
     const updated = managed && exchanges.some(block=>block.some(m=>m.role==="tool" && m.name==="send_update" && !m.isError && m.content.startsWith("Update queued")));
     const allowSilence = updated || (batch.canStaySilent && patched("discord-stay-silent-v1") &&
@@ -375,6 +391,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args)).receipt;
       if (quick && lookupTools.has(call.name) && (searched || ++lookups > 2))
         throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");
       if (allowUpdate && call.name === sendUpdateTool.name) {
@@ -409,6 +426,10 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
             job.retryOf = previous.jobId;
             job.previousResult = `${previous.objective}\n${previous.status}: ${previous.detail}`;
           }
+          if (threadActions && call.args.threadName !== undefined) {
+            const thread = await openProgressThread(input.roomId,{seq:source,name:call.args.threadName});
+            job.threadRoomId = 'discord:'+thread.channelId;
+          }
         }
         try {
           await startChild(JobWorkflow, {
@@ -425,12 +446,13 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
         // Make the job discoverable before the next room turn, even with its worker offline.
         // The store preserves a terminal state if the child already finished.
         await db.jobState({ ...job, status: "running", detail: "" });
-        return `Started job ${job.jobId}.`;
+        return `Started job ${job.jobId}.` + (job.threadRoomId ? ` Updates in <#${job.threadRoomId.slice(8)}>.` : "");
       }
       if (call.name === "steer_job") {
         if (notificationOnly) throw new Error("Steering requires a current human message. Report the recorded job status.");
         const jobId = requiredText(call.args, "jobId");
-        if (!jobId.startsWith(`${input.roomId}/`)) throw new Error("Choose a job from this room.");
+        if (!jobId.startsWith(`${input.roomId}/`) && !(threadActions && await db.lookupJob(input.roomId,jobId)))
+          throw new Error("Choose a job from this room or linked to this thread.");
         const text = requiredText(call.args, "text");
         return forward(jobId, { id: slot, text });
       }
@@ -690,6 +712,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const allowDiscord = patched("discord-self-actions-v1");
       const allowImages = patched("discord-attachments-v1");
       let tools = memory ? jobMemoryTools : jobTools;
+      const threadActions = input.roomId.startsWith("discord:") && patched("job-progress-threads-v1");
+      if (threadActions) tools = [...tools,createThreadTool,jobThreadUpdateTool];
       if (allowDiscord) tools = [...tools, ...discordTools];
       if (allowImages) tools = [...tools, attachmentTool];
       const allowUpdate = !managed && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
@@ -749,6 +773,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           return "Wait recorded. Continue when new guidance arrives or the scheduled check is due.";
         }
         const operationId = `${input.jobId}/step/${round}/${index}`;
+        if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args,input.jobId)).receipt;
+        if (threadActions && call.name === jobThreadUpdateTool.name)
+          return history.toolStep({roomId:input.roomId,jobId:input.jobId,operationId,name:call.name,args:call.args});
         if (legacyCheckpoints && call.name === checkpointTool.name) {
           const verified = requiredText(call.args,"verified").trim();
           const next = requiredText(call.args,"next").trim();

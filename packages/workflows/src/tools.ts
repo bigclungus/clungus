@@ -44,6 +44,12 @@ export const startRequestedJob = tool("start_job",
   "Start work requested by a current human message. Use its sourceSeq. Deliverable is its 1-based position in that message (normally 1). Keep that number on repeated calls. For an explicit retry, set retryOf to the failed job ID. Steer running work instead.",
   { sourceSeq:{type:"integer"}, deliverable:{type:"integer"}, retryOf:text, objective:text }, ["objective","sourceSeq"]);
 
+export const startThreadedJob = {
+  ...startRequestedJob,
+  description: startRequestedJob.description + " To track a new job in a thread, supply threadName. Its thread opens on the source message before work begins.",
+  parameters:{...startRequestedJob.parameters,properties:{...startRequestedJob.parameters.properties,threadName:text}}
+};
+
 export const checkpointTool = tool("record_progress",
   "Save a private checkpoint after a verified change. Include files changed or concrete results, and the next action. Optionally flag one user-visible milestone after a successful tool check for chat to consider sharing.",
   { verified:text, next:text, milestone:{type:"boolean"} }, ["verified","next"]);
@@ -68,6 +74,14 @@ export const replyToMessageTool = tool("reply_to_message",
 export const sendUpdateTool = tool("send_update",
   "Post a brief progress message in this Discord room during a longer task. Announce actions such as creating a thread or starting a job only after the tool confirms them. Follow up when you have a new result.",
   { text }, ["text"]);
+
+export const createThreadTool = tool("create_thread",
+  "Create or reuse a Discord thread on a message in this parent channel. Supply the starter seq and a short name. In chat, include the existing jobId to route its progress, questions and result there. For new work use start_job with threadName. A background job links itself automatically. Use the confirmed thread link in your reply.",
+  {seq:{type:"integer"}, name:text, jobId:text}, ["seq","name"]);
+
+export const jobThreadUpdateTool = tool("post_thread_update",
+  "Post a verified milestone in this job's progress thread. Jobs started in a thread use that thread. Send a new result or a useful change, then continue working. Your final result goes to the thread automatically.",
+  {text}, ["text"]);
 
 export const staySilentTool = tool("stay_silent",
   "Finish this Discord chat turn silently. Call with {} and no other tool calls, text, or reactions when nobody needs a response.", {});

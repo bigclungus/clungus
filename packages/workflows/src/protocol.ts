@@ -3,6 +3,7 @@ export interface RoomInput {
 }
 
 export interface JobInput extends RoomInput {
+  threadRoomId?: string;
   jobId: string;
   objective: string;
   retryOf?: string;

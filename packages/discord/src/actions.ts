@@ -9,6 +9,7 @@ export interface DiscordAction {
 }
 
 export interface DiscordActionActivities {
+  createDiscordThread(input: {roomId:string; seq:number; name:string; jobId?:string}): Promise<{channelId:string; receipt:string}>
   performDiscordAction(action: DiscordAction): Promise<string>
   openDiscordImage(action: { roomId: string; jobId?: string; seq: number; name?: string }):
     Promise<{ content: string; image: DiscordImageRef }>

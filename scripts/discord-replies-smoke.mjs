@@ -1,6 +1,6 @@
 // Run against a disposable database. Discord login and HTTP delivery are intercepted.
 import assert from 'node:assert/strict'
-import { Client, MessagePayload } from 'discord.js'
+import { ChannelType, Client, MessagePayload } from 'discord.js'
 import { Pool } from 'pg'
 import { Store } from '../dist/packages/storage/src/index.js'
 import { initControl } from '../dist/packages/operator/src/control.js'
@@ -25,7 +25,18 @@ try {
   await store.init()
   await initControl(pool)
   Client.prototype.login = async function () {
+    const thread = {id:'456',parent_id:'321',guild_id:'123',type:ChannelType.PublicThread,name:'Progress'}
+    let created = false
+    this.rest.post = async (url,{body}) => {
+      assert.equal(url,'/channels/321/messages/456/threads')
+      assert.equal(body.name,thread.name)
+      if (created) throw Error('Thread already exists')
+      created=true
+      return thread
+    }
+    this.rest.get = async url => { assert.equal(url,'/channels/456'); return thread }
     this.channels.fetch = async id => {
+      if (id === '321') return {id,guildId:'123',type:ChannelType.GuildText,isThread:()=>false}
       assert.equal(id, route.channelId)
       return {
         ...route, client:this, isThread:()=>true, isSendable:()=>true, messages:{resolveId:id=>id},
@@ -108,6 +119,25 @@ try {
   await store.finishTurn({roomId:room,cursor,text:'Looking into it.'})
   while (await dispatch()) {}
   assert.equal(sent.length-before,2)
+  const parent = {channelId:'321',guildId:'123',parentId:null,visibility:'public'}
+  const parentRoom = 'discord:321', job = {roomId:parentRoom,jobId:parentRoom+'/1/task/1',objective:'work'}
+  await store.ingest({...message,id:'456',route:parent,content:'Track this'})
+  const create = () => adapter.createThread(parent,'456','Progress',async()=>{},new AbortController().signal)
+  const thread = await create()
+  assert.deepEqual(await create(),thread)
+  await store.jobState({...job,status:'running'})
+  await store.registerJobThread(parentRoom,thread,job.jobId)
+  assert.ok(await store.lookupJob(room,job.jobId))
+  assert.equal(await store.lookupJob('discord:unrelated',job.jobId),null)
+  const count = sent.length
+  for (let i=0;i<2;i++) await store.queueJobThreadUpdate(parentRoom,job.jobId,job.jobId+'/step/0/0','Milestone')
+  while (await dispatch()) {}
+  assert.equal(sent.length,count+1)
+  assert.equal(sent.at(-1).content,'Milestone')
+  await store.jobState({...job,status:'waiting',waitRound:1,detail:'Need input'})
+  await store.jobState({...job,status:'completed',detail:'Done'})
+  const results = await pool.query("SELECT room_id, content::jsonb->>'status' AS status FROM clungus_events WHERE kind='job_result' ORDER BY seq")
+  assert.deepEqual(results.rows,[{room_id:room,status:'waiting'},{room_id:room,status:'completed'}])
   console.log('Distinct progress and final replies, same-turn duplicate suppression, reply payload and multipart delivery passed.')
 } finally {
   Client.prototype.login = login
