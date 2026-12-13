@@ -10,8 +10,8 @@ $local = Join-Path $stateDir 'runtime-supervisor'
 $null = [IO.Directory]::CreateDirectory($local)
 if ($Install) {
     $name = 'Clungus runtime supervisor ' + (Get-FileHash -LiteralPath (Join-Path $stateDir 'operator-ed25519.pub')).Hash.Substring(0,10)
-    $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'pwsh.exe') -Argument (
-        '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{0}" -Config "{1}"' -f $PSCommandPath,$profileFile)
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument (
+        '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{0}" -Config "{1}"' -f (Join-Path $PSScriptRoot 'RunRuntimeSupervisor.ps1'),$profileFile)
     $trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::Now.AddMinutes(1)) -RepetitionInterval ([timespan]::FromMinutes(1))
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([timespan]::FromMinutes(15)) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
@@ -57,6 +57,9 @@ try {
         $record.receiptPending = $true
         Save
         $line = "$($record.request) $($record.revision) $Outcome"
+        if ($record.stage -in @('base','backup','activation','canary','confirmation','health') -and $Outcome -ne 'accepted') {
+            $line += " $($record.stage)"
+        }
         $dir = '/var/lib/clungus/operator-runtime-status'
         Remote "printf '%s\n' '$line' | sudo tee $dir/result.new >/dev/null && sudo chmod 0644 $dir/result.new && sudo mv -fT $dir/result.new $dir/result"
         $record.receiptPending = $false
@@ -91,6 +94,7 @@ try {
             if ($record.failures -lt 2) { throw }
             $bad = $status.active
             $status = Tool "rollback $bad"
+            $record.stage='health'
             if ($record.revision -ceq $bad) { Receipt 'rolled-back' }
             $record.failures=0
         }
@@ -103,10 +107,11 @@ try {
     if ($request -isnot [string] -or $request -cnotmatch '^([a-f0-9]{40}) ([a-f0-9]{64}) ([a-f0-9]{64}) ([a-f0-9]{32})$') { throw 'Malformed runtime request' }
     $rev,$sha,$parent,$id = $Matches[1],$Matches[2],$Matches[3],$Matches[4]
     if ($record.request -ceq $id) { return }
-    $record.revision=$rev; $record.request=$id; $record.outcome='checking'
+    $record.revision=$rev; $record.request=$id; $record.outcome='checking'; $record.stage='base'
     Save
     try {
         if ($base -cne $parent) { throw 'Rebuild against the current operator release' }
+        $record.stage='backup'
         $stage='/var/lib/clungus/operator-candidates/candidate.tar'
         # Only the service account reads its own export. Bound the copy and verify
         # its digest before accepting any bytes into the operator's archive.
@@ -115,14 +120,23 @@ try {
         & scp @sshOpts -P $cfg.sshPort "${guest}:$stage" "$backup.new"
         if ($LASTEXITCODE -or (Get-FileHash -LiteralPath "$backup.new").Hash -ne $sha) { throw 'Candidate backup verification failed' }
         [IO.File]::Move("$backup.new",$backup,$true)
+        $record.stage='activation'
         $trial = Tool "activate $rev $sha $base"
+        $record.stage='canary'
         Probe $rev
+        $record.stage='confirmation'
         $status = Tool "confirm $rev"
     } catch {
         $reason=$_
         $now = Tool 'status'
         if ($now.pending -ceq $rev) { $null = Tool "rollback $rev"; Receipt 'rolled-back' }
         else { Receipt 'rejected' }
+        $remaining = Tool 'status'
+        if ($backup -and $rev -notin @($remaining.active,$remaining.previous)) {
+            foreach ($path in @($backup,"$backup.new")) {
+                if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
+            }
+        }
         throw $reason
     }
     $record.failures=0; $record.nextCheck=[datetime]::UtcNow.AddMinutes(5).Ticks
