@@ -5,6 +5,7 @@ import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
 import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
+import { discordJobCards, type CardHandler } from './job-cards.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
@@ -13,6 +14,7 @@ export interface DiscordOptions {
   onMessage: (message: InboundMessage) => Promise<void>;
   onDelivery?: (route: Route, nonce: string, messageId: string) => Promise<void>;
   recovery?: RecoveryStore;
+  onCard?: CardHandler;
 }
 
 export interface PresenceActivity {
@@ -82,7 +84,7 @@ function incoming(message: Message, allowed: Set<string>, botId: string | undefi
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -215,6 +217,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   client.on(Events.ClientReady, scan);
   client.on(Events.Error, error => console.error('Discord client error', error));
   client.on(Events.MessageCreate, receive);
+  const cards = discordJobCards(client,verifyRoute,onCard);
   try {
     await client.login(token);
     if (recovery) {
@@ -237,6 +240,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     return channel;
   }
   return {
+    publishCard:cards.publish,
     async createThread(route: Route, anchor: string, name: string, check: () => Promise<void>, signal: AbortSignal): Promise<Route> {
       const parent = await verifyRoute(route);
       await check();
@@ -309,6 +313,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
       }
     },
     async close(): Promise<void> {
+      cards.close();
       client.off(Events.MessageCreate, receive);
       clearInterval(timer);
       stopping.abort();

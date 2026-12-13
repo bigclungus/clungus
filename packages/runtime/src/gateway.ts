@@ -7,6 +7,7 @@ import { attachmentActivity } from './attachment.js'
 import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
+import { jobCardsService } from './job-cards.js'
 import { address, ids, namespace, openServices } from './services.js'
 
 async function main() {
@@ -24,7 +25,9 @@ async function main() {
   try {
     connection = await Connection.connect({ address })
     const client = new Client({ connection, namespace })
+    const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
+      onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
@@ -127,7 +130,7 @@ async function main() {
       }
     }
     console.log('Discord gateway ready')
-    await Promise.all([actionWorker.run().finally(stop), drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity()])
+    await Promise.all([actionWorker.run().finally(stop), drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity(),cards.run(discord,()=>stopping)])
   } finally {
     await actionConnection?.close()
     try { await discord?.close() } finally {

@@ -69,6 +69,25 @@ CREATE TABLE IF NOT EXISTS clungus_jobs (
 ALTER TABLE clungus_jobs ADD COLUMN IF NOT EXISTS retry_of text;
 ALTER TABLE clungus_jobs ADD COLUMN IF NOT EXISTS thread_room_id text REFERENCES clungus_rooms(room_id);
 CREATE INDEX IF NOT EXISTS clungus_jobs_thread ON clungus_jobs(thread_room_id) WHERE thread_room_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS clungus_job_cards (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_id text NOT NULL,
+    job_id text NOT NULL,
+    message_id text,
+    attempted_at timestamptz,
+    fingerprint text,
+    rendered_version text,
+    stopping boolean NOT NULL DEFAULT false,
+    settled boolean NOT NULL DEFAULT false,
+    next_check timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (room_id, job_id),
+    FOREIGN KEY (room_id, job_id) REFERENCES clungus_jobs(room_id, job_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS clungus_job_cards_due ON clungus_job_cards(next_check,id) WHERE NOT settled;
+INSERT INTO clungus_job_cards(room_id,job_id)
+    SELECT j.room_id,j.job_id FROM clungus_jobs j JOIN clungus_rooms r USING(room_id)
+    WHERE j.status IN ('running','waiting') AND r.route->>'guildId' IS NOT NULL
+    ON CONFLICT (room_id,job_id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS clungus_job_runs (
     job_id text NOT NULL,
     run_id text NOT NULL,

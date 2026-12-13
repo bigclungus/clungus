@@ -7,6 +7,7 @@ import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import { readCommandOutput } from '../../platform/src/command-output.js'
 import { emptyObservations, headTail, observeWork, type JobDigest } from '../../workflows/src/job-context.js'
 import { actionLabel, toolReceipt } from '../../workflows/src/job-progress.js'
+import type { CardHistory, CardStep } from '../../core/src/job-card.js'
 
 type Entry = {id:number; at:string; event:string; activityId?:string; data?:unknown}
 
@@ -92,6 +93,61 @@ export async function jobStatusEvidence(client:Client,db:Pool,jobId:string,close
 }
 
 function badCursor(message:string) { return ApplicationFailure.nonRetryable(message,'ToolInputError') }
+
+// Discord cards are visible to the thread. Show command names, common development
+// verbs and filenames, keeping environment values, heredocs and raw output private.
+function cardCommand(name:string,args:Record<string,unknown>) {
+  if (name!=='shell' || typeof args.command!=='string') return actionLabel(name,args)
+  const line=args.command.trim().replace(/^cd\s+[\w./~-]+\s*&&\s*/,'')
+  const program=/^(?:[\w./-]+\/)?([a-zA-Z][\w.-]{0,45})(?=\s|$)/.exec(line)?.[1]
+  const verb=/^(git|npm|pnpm|cargo|temporal|systemctl|clungus-app)\s+(status|diff|log|test|build|run|check|schedule|workflow|publish|list|show|is-active)\b(?:\s+(build|test|check|dev|list|describe|show)\b)?/.exec(line)
+  if (verb) return verb[0]
+  const label=actionLabel(name,args)
+  return label==='shell' ? program || 'shell' : label
+}
+
+export async function jobCardHistory(client:Client,db:Pool,jobId:string,runId?:string,before?:number,limit=8):Promise<CardHistory> {
+  return client.connection.withDeadline(Date.now()+6000,async()=>{
+    let run = runId ? await archivedRun(db,jobId,runId) : undefined
+    if (!run) {
+      try { run=await fetchRun(client,jobId,runId) }
+      catch (error) {
+        if (!(error instanceof WorkflowNotFoundError) || runId) throw error
+        run=await archivedRun(db,jobId)
+        if (!run) throw error
+      }
+    }
+    const steps:CardStep[]=[]
+    const pending=new Map<string,CardStep>()
+    for (const e of run.events) {
+      if (!e.activityId) continue
+      const input=e.data as {operationId?:string; args?:Record<string,unknown>}|undefined
+      if (e.event.startsWith('scheduled ') && (input?.args || e.event==='scheduled createDiscordThread' || e.event==='scheduled openDiscordImage')) {
+        const number=/\/step\/(\d+)\/\d+$/.exec(input?.operationId??'')
+        const step={eventId:e.id,step:number ? Number(number[1])+1 : undefined,
+          command:cardCommand(e.event.slice(10),input?.args??{}),outcome:'started'}
+        steps.push(step)
+        pending.set(e.activityId,step)
+      } else {
+        const step=pending.get(e.activityId)
+        if (!step || !/^(returned|unsuccessful) /.test(e.event)) continue
+        step.outcome=e.event.startsWith('unsuccessful') ? 'interrupted' : 'done'
+        if (typeof e.data==='string') {
+          try { const result=JSON.parse(e.data)
+            if (Number.isInteger(result?.exitCode)) step.outcome='exit '+result.exitCode
+            else if (result?.status==='failed') step.outcome='failed'
+          } catch { /* Other tools return plain text. */ }
+        }
+        pending.delete(e.activityId)
+      }
+    }
+    const current=run.header.status==='RUNNING' ? [...pending.values()].at(-1)?.command : undefined
+    const filtered=before===undefined ? steps : steps.filter(s=>s.eventId<before)
+    const page=filtered.slice(-limit)
+    return {runId:run.header.runId,previousRun:run.header.previousRun,steps:page,current,
+      ...(filtered.length>page.length && {older:page[0]!.eventId})}
+  })
+}
 
 // The caller authorizes the job against its owner or bound progress thread.
 // Resolve a fixed run before reading so continuation cannot change page IDs.

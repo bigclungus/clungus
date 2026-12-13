@@ -16,6 +16,7 @@ import { activitiesFor } from "../dist/packages/runtime/src/activities.js";
 import { archiveJobRuns } from "../dist/packages/runtime/src/job-history.js";
 import { dispatchOne } from "../dist/packages/runtime/src/dispatch.js";
 import { Store } from "../dist/packages/storage/src/index.js";
+import { exerciseJobCards } from "./job-cards-smoke.mjs";
 
 const address = process.env.CLUNGUS_SMOKE_TEMPORAL_ADDRESS;
 const databaseUrl = process.env.CLUNGUS_SMOKE_DATABASE_URL;
@@ -75,6 +76,13 @@ async function modelStep({ messages, tools, roomLayout, purpose }) {
       args:{assignments:pending.map(row=>({seq:row[0],executor:row[2]===request ? "worker" : "chat"}))}}]);
   }
   if (tools.some(tool => tool.name === "shell")) {
+    if (messages.some(m=>m.role==="user" && m.content==="card guidance fixture")) {
+      if (!messages.some(m=>m.role==="user" && m.content.includes("Explicit job guidance") && m.content.includes(guidance)))
+        return modelResult("",[{name:"wait_for_input",id:"wait",args:{reason:"Which color should the card fixture use?"}}]);
+      if (!messages.some(m=>m.role==="tool" && m.name==="read_history"))
+        return modelResult("",Array.from({length:12},(_,i)=>({name:"read_history",id:"page-"+i,args:{}})));
+      return modelResult("Card fixture finished violet");
+    }
     if (messages.some(m=>m.role==="user" && m.content==="inspect the large patch")) {
       const page = messages.find(m=>m.role==="tool" && m.name==="read_job_history");
       if (page) {
@@ -342,6 +350,7 @@ try {
     assert.match(await readOutput({},owner),/No matching job/);
     await assert.rejects(readOutput({outputRef:"../../etc/passwd"}),/Use the outputRef/);
     console.log(`Recovered the beginning of a ${firstPage.totalBytes}-byte Git diff from job and chat history; retained ${firstPage.retainedBytes} bytes outside Temporal.`);
+    await exerciseJobCards({client,pool,store,parent,thread,until,heard,guidance});
   }
   console.log("Passed duplicate delivery, chat during a blocked shell, durable input waits, offline job steering, worker restart and thread-bound completion.");
 } finally {

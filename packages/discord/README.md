@@ -14,6 +14,8 @@ For a short burst between several group members, Clungus first reads the speaker
 
 A completed job's event carries the last Discord-confirmed progress post from that same job in the destination room. Chat can stay silent when that post covered the result, or announce a new outcome. Unanswered requests for input and fresh completions get a room turn even when nobody is chatting.
 
+Each guild job gets one status card in its progress thread. The gateway edits that message as commands start and finish and catches up active jobs after a restart. **View steps** privately pages through the tool history. Members who can send messages in the thread can **Steer** the job with a short instruction or **Stop** it through Temporal. The card keeps its final state and the existing completion notification still runs. The bot needs **Create Public Threads** when starting a progress thread from a guild text channel.
+
 `send` accepts one stored outbox part, checks the recorded channel, guild and thread parent, and returns the Discord receipt ID. Each part can contain up to 2,000 UTF-16 code units. Text mentions are inert. The part ID yields a stable nonce with enforcement enabled. Discord checks recent nonces for a few minutes. If the HTTP acknowledgement is lost, the gateway can independently confirm the send from the bot's own `MESSAGE_CREATE` event with the matching route and nonce. Postgres records one delivered event and releases any subsequent parts held for that reply. An unresolved send stays parked if both acknowledgements are lost. [Discord create message](https://docs.discord.com/developers/resources/message#create-message)
 
 ## Presence and history visibility

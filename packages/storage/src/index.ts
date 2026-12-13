@@ -460,6 +460,9 @@ export class Store {
           IS DISTINCT FROM (excluded.objective,excluded.status,excluded.detail)
         RETURNING coalesce(thread_room_id,room_id) AS destination`, [roomId, jobId, objective, status, detail,retryOf,threadRoomId]);
       const destination = changed.rows[0]?.destination;
+      if (changed.rowCount) await db.query(`INSERT INTO clungus_job_cards(room_id,job_id)
+        SELECT room_id,$2 FROM clungus_rooms WHERE room_id=$1 AND route->>'guildId' IS NOT NULL
+        ON CONFLICT (room_id,job_id) DO NOTHING`,[roomId,jobId]);
       if (changed.rowCount && status !== "running" && (status !== "waiting" || waitRound !== undefined)) {
         const source = status === "waiting" ? jobId + "/wait/" + waitRound : jobId;
         await appendEvent(db, destination, "job_result", source, `Job ${jobId}`,
