@@ -17,6 +17,7 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 import type { HarnessMessage, ModelStepInput, ModelStepResult } from "../../harness/src/index.js";
+import { isForegroundHandoff } from "../../core/src/job-card.js";
 import type { Activities, JobStatus } from "./activities.js";
 import { fileTools, isFileTool } from "./file-tools.js";
 import { actionLabel, toolReceipt } from "./job-progress.js";
@@ -395,7 +396,7 @@ async function handoffForeground(input:RoomInput,turn:WaitingTurn,reason:string,
   }
   await db.jobState({...job,status:"running",detail:""});
   const receipt=reason+" The work moved to background job "+job.jobId+
-    ". Track or steer it like any other job using this ID or its progress card.";
+    ". Track or steer it here using this job ID.";
   // Give the model the durable handoff receipt. Limit the status-only pass
   // independently so saturated inference cannot delay the acknowledgement.
   try {
@@ -407,7 +408,7 @@ async function handoffForeground(input:RoomInput,turn:WaitingTurn,reason:string,
   } catch (error) {
     if (CancellationScope.current().consideredCancelled && isCancellation(error)) throw error;
   }
-  return reason+" Moved the work to background job `"+job.jobId+"`. You can ask me for its status or use its progress card.";
+  return reason+" Moved the work to background job `"+job.jobId+"`. You can ask me for its status here.";
 }
 
 async function foregroundStep(input:RoomInput,turn:WaitingTurn,step:ModelStepResult,round:number) {
@@ -1083,7 +1084,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const filesAvailable = patched("job-workspace-file-tools-v1");
       if (filesAvailable) tools = [...tools,...fileTools];
       if (retainJobContext) tools = [...tools,ownJobHistoryTool];
-      const threadActions = input.roomId.startsWith("discord:") && patched("job-progress-threads-v1");
+      const threadActions = input.roomId.startsWith("discord:") && patched("job-progress-threads-v1") &&
+        !(isForegroundHandoff(input.roomId,input.jobId) && patched("foreground-handoff-inline-v1"));
       if (threadActions) tools = [...tools,createThreadTool,jobThreadUpdateTool];
       if (allowDiscord) tools = [...tools, ...discordTools];
       if (allowImages) tools = [...tools, attachmentTool];

@@ -4,7 +4,7 @@ import { WorkflowNotFoundError, type Client } from '@temporalio/client'
 import type { Pool } from 'pg'
 import type { Store } from '../../storage/src/index.js'
 import type { Route } from '../../core/src/types.js'
-import { activeJob, type CardView } from '../../core/src/job-card.js'
+import { activeJob, isForegroundHandoff, type CardView } from '../../core/src/job-card.js'
 import type { CardRequest } from '../../discord/src/job-cards.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
@@ -12,7 +12,7 @@ import { jobCardHistory } from './job-history.js'
 
 interface DiscordCards {
   createThread(route:Route,anchor:string,name:string,check:()=>Promise<void>,signal:AbortSignal):Promise<Route>
-  publishCard(route:Route,view:CardView,messageId:string|null,recoverSince:Date|null):Promise<string>
+  publishCard(route:Route,view:CardView,messageId:string|null,recoverSince:Date|null,editOnly?:boolean):Promise<string|null>
 }
 interface CardRow {
   id:string; room:string; job:string; objective:string; status:string; detail:string; version:string
@@ -54,6 +54,12 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
   }
 
   async function render(row:CardRow,discord:DiscordCards) {
+    const editOnly=isForegroundHandoff(row.room,row.job)
+    // Only cards already delivered before the policy change may be edited.
+    if (editOnly && (!row.message || !row.destination.parentId)) {
+      await db.query('UPDATE clungus_job_cards SET settled=true WHERE id=$1',[row.id])
+      return
+    }
     if (!admitted(row.route) || !admitted(row.destination)) throw new Error('Room no longer admitted.')
     await assertAllowed(db,row.room)
     const route=await progressThread(row,discord)
@@ -80,13 +86,13 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     let message=row.message
     if (!message || row.fingerprint!==fingerprint) {
       if (!message && !row.attempted) await db.query('UPDATE clungus_job_cards SET attempted_at=now() WHERE id=$1',[row.id])
-      message=await discord.publishCard(route,view,message,row.attempted)
+      message=await discord.publishCard(route,view,message,row.attempted,editOnly)
     }
     // A state update can become visible just before the corresponding Temporal
     // tool is scheduled. Read it again next cycle until the actual call appears.
     const cached=!history || (active && /: calling /.test(phase) && !history.current) ? null : version
     await db.query('UPDATE clungus_job_cards SET message_id=$2,fingerprint=$3,rendered_version=$4,settled=$5 WHERE id=$1',
-      [row.id,message,fingerprint,cached,!active && !!history])
+      [row.id,message,fingerprint,cached,!message || (!active && !!history)])
   }
 
   async function tick(discord:DiscordCards) {

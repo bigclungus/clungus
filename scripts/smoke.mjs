@@ -92,6 +92,7 @@ async function modelStep({ messages, tools, roomLayout, purpose,jobRoomId,foregr
     ]);
   }
   if (jobRoomId && messages.some(m=>m.role==="user" && m.content===foregroundRequest)) {
+    assert.ok(!tools.some(t=>t.name==="create_thread" || t.name==="post_thread_update"));
     const r=messages.find(m=>m.role==="tool" && m.name==="shell");
     if (r) {
       assert.match(r.content,/partial foreground work/);
@@ -397,6 +398,8 @@ try {
     assert.match(await foregroundReceipt.promise,new RegExp(handoff[0].job_id));
     await until("job outcome",()=>heard(thread,"Verified and continued the foreground work."));
     assert.equal((await store.lookupJob(roomId,handoff[0].job_id)).status,"completed");
+    assert.equal((await store.lookupJob(roomId,handoff[0].job_id)).threadRoomId,null);
+    assert.equal((await pool.query("SELECT 1 FROM clungus_job_cards WHERE job_id=$1",[handoff[0].job_id])).rowCount,0);
     assert.equal(await running("foreground.pid"),false);
     await assert.rejects(readFile(join(shellDir,"ran-after-deadline")),{code:"ENOENT"});
     console.log("Passed the real foreground deadline, process teardown, partial-work handoff, model receipt, and normal job completion.");

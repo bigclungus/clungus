@@ -88,7 +88,7 @@ export function discordJobCards(client:Client, verifyRoute:(route:Route)=>Promis
   client.on(Events.InteractionCreate,onInteraction)
   return {
     close:()=>client.off(Events.InteractionCreate,onInteraction),
-    async publish(route:Route,view:CardView,messageId:string|null,recoverSince:Date|null) {
+    async publish(route:Route,view:CardView,messageId:string|null,recoverSince:Date|null,editOnly=false) {
       if (!route.parentId || !route.guildId) throw new Error('A job card requires a progress thread.')
       await verifyRoute(route)
       const channel=route.channelId,body=cardPayload(view)
@@ -101,6 +101,7 @@ export function discordJobCards(client:Client, verifyRoute:(route:Route)=>Promis
           // A deleted card can be replaced under the same durable job identity.
         }
       }
+      if (editOnly) return null
       if (recoverSince) {
         // A previous POST may have landed before the process recorded the ID.
         // Walk backwards to its attempt time and match our own interactive card.

@@ -22,3 +22,8 @@ export interface CardView {
 }
 
 export const activeJob = (status: string) => status === 'running' || status === 'waiting'
+
+export const foregroundHandoffSuffix = '^/[1-9][0-9]*/foreground$'
+const handoffPattern = new RegExp(foregroundHandoffSuffix)
+export const isForegroundHandoff = (roomId:string, jobId:string) =>
+  jobId.startsWith(roomId) && handoffPattern.test(jobId.slice(roomId.length))

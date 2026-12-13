@@ -8,6 +8,7 @@ import { jobCardsService } from '../dist/packages/runtime/src/job-cards.js'
 export async function exerciseJobCards({client,pool,store,parent,thread,until,heard,guidance}) {
   const room='discord:'+parent.channelId, stopId=room+'/1/task/42'
   const steerId='discord:'+thread.channelId+'/1/task/43'
+  const inlineId=room+'/1/foreground'
   const start=(jobId,roomId,objective)=>client.workflow.start('JobWorkflow',{
     workflowId:'job:'+jobId,taskQueue:'clungus-jobs',workflowExecutionTimeout:'120 seconds',args:[{jobId,roomId,objective}]})
   const stopper=await start(stopId,room,'stop fixture'), steering=await start(steerId,'discord:'+thread.channelId,'card guidance fixture')
@@ -16,10 +17,16 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
     const rows=(await pool.query("select status,detail from clungus_jobs where job_id=any($1)",[selected])).rows
     return rows.some(r=>r.status==='waiting') && rows.some(r=>r.detail.includes('calling grep'))
   })
+  const countInlineCards=async()=>(await pool.query('SELECT 1 FROM clungus_job_cards WHERE job_id=$1',[inlineId])).rowCount
+  await store.jobState({roomId:room,jobId:inlineId,objective:'Inline only',status:'running',detail:''})
+  assert.equal(await countInlineCards(),0)
   // Simulate deployment onto a database with pre-existing jobs and no cards.
   await pool.query('delete from clungus_job_cards')
   await store.init()
+  assert.equal(await countInlineCards(),0)
   await pool.query("update clungus_job_cards set settled=true where not (job_id=any($1))",[selected])
+  // A pending card inserted before the policy change must not create a thread.
+  await pool.query('INSERT INTO clungus_job_cards(room_id,job_id) VALUES($1,$2)',[room,inlineId])
   const service=jobCardsService(pool,store,client,[parent.channelId])
   const bot=new EventEmitter()
   bot.user={id:'4242'}
@@ -55,6 +62,8 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
     return (await pool.query("select c.id::text,c.job_id,c.message_id,c.settled,coalesce(j.thread_room_id,j.room_id) destination from clungus_job_cards c join clungus_jobs j using(room_id,job_id) where c.job_id=any($1)",[selected])).rows
   }
   let cards=await refresh()
+  assert.equal((await pool.query('SELECT settled FROM clungus_job_cards WHERE job_id=$1',[inlineId])).rows[0].settled,true)
+  assert.equal((await store.lookupJob(room,inlineId)).threadRoomId,null)
   assert.equal(cards.filter(c=>c.message_id).length,1)
   cards=await refresh()
   assert.equal(messages.length,2)

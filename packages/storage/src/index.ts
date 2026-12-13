@@ -3,6 +3,7 @@ import { Pool, type PoolClient } from "pg";
 import type { InboundMessage, Route } from "../../core/src/types.js";
 import type { ChatModelSource } from "../../core/src/feedback.js";
 import { discordDeliveryNonce } from "../../core/src/discord-nonce.js";
+import { isForegroundHandoff } from "../../core/src/job-card.js";
 import { schema } from "./schema.js";
 import { advanceRoomCursor, enrollAdmission, floorDate, initialFloor, lockDiscordRoom, recoverBatch, recoveryStart } from "./discord-intake.js";
 import { archivePage, assembleMemory, authorizedRooms, around, nextBatch, search, type MemoryGroups } from "./memory.js";
@@ -464,7 +465,7 @@ export class Store {
           IS DISTINCT FROM (excluded.objective,excluded.status,excluded.detail)
         RETURNING coalesce(thread_room_id,room_id) AS destination`, [roomId, jobId, objective, status, detail,retryOf,threadRoomId]);
       const destination = changed.rows[0]?.destination;
-      if (changed.rowCount) await db.query(`INSERT INTO clungus_job_cards(room_id,job_id)
+      if (changed.rowCount && !isForegroundHandoff(roomId,jobId)) await db.query(`INSERT INTO clungus_job_cards(room_id,job_id)
         SELECT room_id,$2 FROM clungus_rooms WHERE room_id=$1 AND route->>'guildId' IS NOT NULL
         ON CONFLICT (room_id,job_id) DO NOTHING`,[roomId,jobId]);
       if (changed.rowCount && status !== "running" && (status !== "waiting" || waitRound !== undefined)) {

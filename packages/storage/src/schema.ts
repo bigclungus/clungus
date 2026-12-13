@@ -1,3 +1,5 @@
+import { foregroundHandoffSuffix } from "../../core/src/job-card.js";
+
 export const schema = `
 CREATE TABLE IF NOT EXISTS clungus_rooms (
     room_id text PRIMARY KEY,
@@ -87,6 +89,7 @@ CREATE INDEX IF NOT EXISTS clungus_job_cards_due ON clungus_job_cards(next_check
 INSERT INTO clungus_job_cards(room_id,job_id)
     SELECT j.room_id,j.job_id FROM clungus_jobs j JOIN clungus_rooms r USING(room_id)
     WHERE j.status IN ('running','waiting') AND r.route->>'guildId' IS NOT NULL
+      AND NOT (starts_with(j.job_id,j.room_id) AND substr(j.job_id,length(j.room_id)+1) ~ '${foregroundHandoffSuffix}')
     ON CONFLICT (room_id,job_id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS clungus_job_runs (
     job_id text NOT NULL,
