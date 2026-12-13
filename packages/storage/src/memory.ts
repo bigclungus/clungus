@@ -242,7 +242,7 @@ async function liveState(db: PoolClient, rooms: Room[], throughSeq: number, jobI
   const jobs = await db.query(`SELECT room_id AS "roomId",job_id AS "jobId",status,
     CASE WHEN room_id=$2 THEN left(objective,240) END AS objective,
     CASE WHEN room_id=$2 THEN left(detail,256) END AS detail,updated_at AS "updatedAt" FROM clungus_jobs WHERE room_id=ANY($1::text[])
-    ORDER BY (room_id=$2 AND job_id IS NOT DISTINCT FROM $3) DESC,(status='running') DESC,
+    ORDER BY (room_id=$2 AND job_id IS NOT DISTINCT FROM $3) DESC,(status IN ('running','waiting')) DESC,
       (room_id=$2) DESC,updated_at DESC,job_id LIMIT 16`, [roomIds,here.room_id,jobId]);
   const threads = await db.query(`SELECT r.room_id AS "roomId", r.route->>'displayName' AS name,
     e.created_at AS "lastActive", e.author_name AS "lastAuthor", left(e.content,160) AS "lastMessage"
@@ -284,7 +284,7 @@ export async function assembleMemory(db: PoolClient, rooms: Room[], throughSeq: 
   const cutoff = {roomId,seq:Math.max(1,throughSeq-12),asOf};
   const refs = await references(db,rooms,replyIds,throughSeq,asOf);
   const active = await db.query<{objective:string}>(`SELECT left(objective,180) AS objective FROM clungus_jobs
-    WHERE room_id=$1 AND status='running' ORDER BY updated_at DESC LIMIT 2`, [roomId]);
+    WHERE room_id=$1 AND status IN ('running','waiting') ORDER BY updated_at DESC LIMIT 2`, [roomId]);
   // A short callback such as "classic" inherits its subject from the conversation.
   const discourse = [rooms[0]!.route.displayName, ...refs.slice(0,2).map(r=>r.content.slice(0,160)),
     ...tail.rows.slice(0,3).map(r=>r.content.slice(0,180)), ...active.rows.map(r=>r.objective)].filter(Boolean).join("\n");

@@ -318,6 +318,7 @@ if ($RuntimeOnly) {
         if (-not $Plan) {
             $state.active.signature = $signature
             Save-State
+            & (Join-Path $PSScriptRoot 'RuntimeSupervisor.ps1') -Install -Config $Config
             Write-Host "Runtime $($cfg.releaseSha256) is ready on $($state.active.name)."
         }
     } finally { $lock.Dispose() }
@@ -401,5 +402,6 @@ try {
     $state.pending = $null
     $state.initialized = $true
     Save-State
+    & (Join-Path $PSScriptRoot 'RuntimeSupervisor.ps1') -Install -Config $Config
     Write-Host "Clungus guest $($candidate.name) is provisioned. Work VDI $($state.diskUuid)."
 } finally { $lock.Dispose() }

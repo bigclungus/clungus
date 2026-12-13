@@ -145,7 +145,7 @@ export function dreamActivities(pool: Pool, allowed: string[], schedule: ReturnT
                 AND (state <> 'done' OR (created_at >= $4 AND lower(trim(text))=lower(trim($5::text)))))
               OR EXISTS (SELECT 1 FROM clungus_events WHERE room_id=$1 AND kind IN ('inbound','job_result') AND seq > $6)
               OR EXISTS (SELECT 1 FROM clungus_jobs WHERE room_id=$1 AND
-                (status='running' OR updated_at >= $4::timestamptz))`, [roomId,end,f.citations,anchor.created_at,f.body,room.cursor])
+                (status IN ('running','waiting') OR updated_at >= $4::timestamptz))`, [roomId,end,f.citations,anchor.created_at,f.body,room.cursor])
             if (busy.rowCount) continue
           }
           if (f.replaces && !(await db.query(`SELECT 1 FROM clungus_dreams WHERE room_id=$1 AND

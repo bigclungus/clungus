@@ -29,10 +29,13 @@ const parent = { guildId: "smoke-guild", channelId: `parent-${suffix}`, parentId
 const thread = { ...parent, channelId: `thread-${suffix}`, parentId: parent.channelId };
 const request = "Run the red and blue reports.";
 const guidance = "Use violet for the blue report.";
+const question = "Which shade of blue?";
 const banter = "the pigeon union is meeting again";
 const deliveries = [];
 const working = new Set();
 const gate = Promise.withResolvers();
+const closing = Promise.withResolvers();
+const finish = Promise.withResolvers();
 const workers = [];
 const runs = [];
 let connection;
@@ -59,18 +62,35 @@ function modelResult(text, calls = []) {
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
 async function modelStep({ messages, tools, roomLayout }) {
   if (tools.some(tool => tool.name === "shell")) {
+    if (messages.some(m=>m.role==="user" && m.content==="scheduled check")) {
+      if (messages.some(m=>m.role==="user" && m.content.includes("scheduled check is due"))) return modelResult("timed check finished");
+      return modelResult("",[{name:"wait_for_input",id:"timer",args:{
+        reason:"Recheck once the artifact is due",resumeAt:new Date(Date.now()+3000).toISOString(),
+      }}]);
+    }
     const objective = messages.find(m => ["red report", "blue report"].includes(m.content))?.content;
     assert.ok(objective, "worker receives objective");
     const history = messages.find(m => m.role === "tool" && m.name === "read_history");
     if (!history) return modelResult("", [{ name: "read_history", id: "history", args: {} }]);
     assert.ok(history.content.includes(request), "worker can read the original Discord request");
-    working.add(objective);
-    await gate.promise;
     const revised = messages.some(m => m.role === "user" && m.content.includes("Explicit job guidance")
       && m.content.includes(guidance));
+    if (objective === "blue report" && !revised) {
+      return modelResult("",[{name:"wait_for_input",id:"question",args:{reason:question}}]);
+    }
+    if (objective === "red report" && !messages.some(m=>m.role==="tool" && m.name==="shell")) {
+      return modelResult("",[{name:"shell",id:"long-command",args:{command:"simulate-long-command"}}]);
+    }
     return modelResult(revised ? "finished violet" : `finished ${objective}`);
   }
   const last = messages.at(-1);
+  if (last.role==="tool" && last.content.includes("Foreground lookup budget reached")) {
+    assert.deepEqual(messages.filter(m=>m.role==="tool").map(m=>[m.name,!!m.isError]),
+      [["read_history",false],["read_around",false],["read_history",true]]);
+    assert.ok(!tools.some(t=>["search_history","read_history","read_around","open_attachment"].includes(t.name)));
+    assert.ok(tools.some(t=>t.name==="start_job"));
+    return modelResult(banter);
+  }
   if (last.role === "tool") {
     assert.ok(!last.isError, last.content);
     if (last.name === "start_job" && !last.content.startsWith("Existing job")) {
@@ -79,6 +99,12 @@ async function modelStep({ messages, tools, roomLayout }) {
     return modelResult(last.name === "start_job" ? "both jobs started" : "steering processed");
   }
   const events = last.content.split("\n").filter(line=>line.startsWith("{")).map(line => JSON.parse(line));
+  if (events.some(event=>event.content===banter)) {
+    return modelResult("",[
+      {name:"read_history",id:"quick-1",args:{}},{name:"read_around",id:"quick-2",args:{seq:1}},
+      {name:"read_history",id:"excess",args:{}},
+    ]);
+  }
   if (events.some(event => event.content === request)) {
     return modelResult("", ["red report", "blue report"].map((objective, i) =>
       ({ name: "start_job", args: { objective,sourceSeq:events[0].seq,deliverable:i+1 }, id: `start-${i}` })));
@@ -136,16 +162,34 @@ try {
     logger: new DefaultLogger("WARN"),
   });
   const scheduler = createInferenceScheduler();
-  let chatOptions;
+  let chatOptions, jobOptions;
   for (const [taskQueue, kind] of [["clungus-chat", "chat"], ["clungus-jobs", "job"]]) {
     const activities = { ...activitiesFor(kind, store, pool, scheduler, []), modelStep };
+    const writeState = activities.jobState;
+    activities.jobState = async input => {
+      if (input.status==="completed" && input.objective==="scheduled check") {
+        closing.resolve();
+        await finish.promise;
+      }
+      return writeState(input);
+    };
+    const realTool = activities.toolStep;
+    activities.toolStep = async op => {
+      if (op.name !== "shell") return realTool(op);
+      assert.equal(kind,"job");
+      assert.equal(op.args.command,"simulate-long-command");
+      working.add("red report");
+      await gate.promise;
+      return JSON.stringify({status:"completed",exitCode:0,output:"done"});
+    };
     const options = { connection: native, taskQueue, workflowBundle, activities };
     if (kind === "chat") chatOptions = options;
+    else jobOptions = options;
     runWorker(await Worker.create(options));
   }
   await message(thread, request, "initial");
   await message(thread, request, "initial"); // Discord reconnect redelivery
-  await until("both jobs executing", () => working.size === 2 && heard(thread, "both jobs started"));
+  await until("one blocked shell and one parked job", () => working.has("red report") && heard(thread,question) && heard(thread,"both jobs started"));
   workers[0].shutdown();
   await runs[0];
   await message(thread, banter);
@@ -153,9 +197,17 @@ try {
   runWorker(await Worker.create(chatOptions));
   await until("chat in both rooms while jobs are held", () =>
     heard(thread, banter) && heard(parent, "hello from main"));
-  await message(thread, guidance); // Plain message with no reply or mention
-  await until("the room forwards the change", () => heard(thread, "steering processed"));
   gate.resolve();
+  await until("red report finished",()=>heard(thread,"finished red report"));
+  workers[1].shutdown();
+  await runs[1];
+  await message(thread, guidance); // The job worker stays offline until chat has answered.
+  await until("the room forwards the change", () => heard(thread, "steering processed"));
+  assert.equal((await pool.query("SELECT status FROM clungus_jobs WHERE objective='blue report'")).rows[0].status,"waiting");
+  const roomHistory = await client.workflow.getHandle(`room:discord:${thread.channelId}`).fetchHistory();
+  assert.ok(!roomHistory.events.some(e=>Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds)===5),
+    "foreground scheduled a timer to wait for the job worker");
+  runWorker(await Worker.create(jobOptions));
   await until("two job outcomes in the originating thread", () =>
     heard(thread, "finished violet") && heard(thread, "finished red report"));
   assert.equal(deliveries.filter(d => d.route.channelId === parent.channelId).length, 1);
@@ -167,6 +219,18 @@ try {
     { objective: "red report", status: "completed", detail: "finished red report" },
   ]);
   const roomId = "discord:" + thread.channelId;
+  const jobId = roomId+"/timed";
+  const timed = await client.workflow.start("JobWorkflow",{workflowId:"job:"+jobId,taskQueue:"clungus-jobs",
+    workflowExecutionTimeout:"45 seconds",args:[{roomId,jobId,objective:"scheduled check"}]});
+  await Promise.race([closing.promise,sleep(30000,undefined,{ref:false}).then(()=>{throw Error("Timed wait failed to resume");})]);
+  const late = {id:"late-guidance",text:"Follow up",reportRejection:true};
+  await timed.signal("steer",late);
+  await timed.signal("steer",late);
+  await until("closing job reports an unapplied update",()=>heard(thread,"Guidance arrived while the job was closing."));
+  finish.resolve();
+  await timed.result();
+  assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND source_id=$2",[roomId,jobId+"/wait/0"])).rowCount,0);
+  assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND source_id=$2",[roomId,jobId+"/rejected/late-guidance"])).rowCount,1);
   const seed = {roomId,objective:"retry fixture"};
   await store.jobState({...seed,jobId:"original",status:"failed",detail:"ModelOutputError: truncated"});
   await store.jobState({...seed,jobId:"attempt",retryOf:"original",status:"running",detail:""});
@@ -176,9 +240,10 @@ try {
   assert.equal((await store.lookupJob(roomId,"original",true)).detail,"Second result");
   assert.equal((await store.lookupJob(roomId,"original")).status,"failed");
   assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND metadata->>'jobMilestone'='true'",[roomId])).rowCount,1);
-  console.log("Passed: duplicate delivery, concurrent jobs, chat-worker restart, live chat in parent and thread, job history access, plain-message steering, thread-bound completion.");
+  console.log("Passed duplicate delivery, chat during a blocked shell, durable input waits, offline job steering, worker restart and thread-bound completion.");
 } finally {
   gate.resolve();
+  finish.resolve();
   if (client) {
     for (const route of [thread, parent]) {
       await client.workflow.getHandle(`room:discord:${route.channelId}`).terminate("Smoke finished").catch(() => {});

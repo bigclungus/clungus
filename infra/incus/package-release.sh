@@ -27,6 +27,29 @@ pnpm build
 bash infra/incus/fetch-embeddings.sh config/embeddings
 mkdir -p bin
 install -m 0755 "$(node -p 'process.execPath')" bin/node
+
+# Retain the ability to package operator revisions predating self-deployment.
+checkout=()
+if [[ -f infra/runtime/install-checkout.sh ]]; then
+  # Keep only the requested commit and its ancestors in the source bundle.
+  git init --quiet --bare .source-git
+  git --git-dir=.source-git fetch --quiet --no-tags "$repo" "$revision:refs/heads/operator-release"
+  git --git-dir=.source-git bundle create "$build/source.bundle" refs/heads/operator-release
+  pnpm_package=$(dirname "$(dirname "$(realpath "$(command -v pnpm)")")")
+  if [[ ! -f $pnpm_package/bin/pnpm.mjs ]] || [[ $(node -p 'require(process.argv[1]).version' "$pnpm_package/package.json") != "$expected_pnpm" ]]; then
+    # Corepack shims are host-specific. Ship the matching official CLI instead.
+    mkdir .pnpm-cli
+    npm pack --silent --pack-destination .pnpm-cli "pnpm@$expected_pnpm" >/dev/null
+    tar -xzf ".pnpm-cli/pnpm-$expected_pnpm.tgz" -C .pnpm-cli
+    pnpm_package=$build/.pnpm-cli/package
+  fi
+  mkdir -p lib/pnpm
+  cp -a "$pnpm_package"/{bin,dist,package.json,LICENSE} lib/pnpm/
+  [[ $(node lib/pnpm/bin/pnpm.mjs --version) == "$expected_pnpm" ]]
+  ln -s ../lib/pnpm/bin/pnpm.mjs bin/pnpm
+  checkout=(lib/pnpm source.bundle infra/runtime/clungus-runtime infra/runtime/install-checkout.sh
+    infra/runtime/clungus-promote infra/runtime/clungus-promote.mjs infra/runtime/canary.mjs)
+fi
 # pnpm links must resolve inside the release when it moves to another host.
 while IFS= read -r -d '' link; do
   target=$(readlink -- "$link")
@@ -41,6 +64,7 @@ node --version > NODE_VERSION
 test -f dist/packages/runtime/src/worker.js
 test -f dist/packages/runtime/src/gateway.js
 contents=(bin REVISION NODE_VERSION package.json pnpm-lock.yaml dist node_modules)
+contents+=("${checkout[@]}")
 contents+=(config/embeddings)
 contents+=(README.md docs/virtualbox.md infra/apps/README.md)
 if [[ -f config/inference.example.json ]]; then contents+=(config/inference.example.json); fi

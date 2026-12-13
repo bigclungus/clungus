@@ -12,6 +12,7 @@ export interface JobInput extends RoomInput {
 export interface Steering {
   id: string;
   text: string;
+  reportRejection?: boolean;
 }
 
 export function conversationWorkflowId(roomId: string): string {

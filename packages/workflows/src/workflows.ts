@@ -22,7 +22,7 @@ import type { DiscordAction, DiscordActionActivities } from "../../discord/src/a
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, startRequestedJob, staySilentTool } from "./tools.js";
+import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -33,7 +33,7 @@ export const resumeJob = defineSignal("resumeJob");
 export const pauseRoom = defineSignal("pauseRoom");
 export const resumeRoom = defineSignal("resumeRoom");
 
-const db = proxyActivities<Pick<Activities, "loadRoom" | "finishTurn" | "loadJobContext" | "loadJobMemory" | "jobState" | "lookupJob">>({
+const db = proxyActivities<Pick<Activities, "loadRoom" | "finishTurn" | "loadJobContext" | "loadJobMemory" | "jobState" | "lookupJob" | "rejectJobGuidance">>({
   startToCloseTimeout: "30 seconds",
   retry: { maximumInterval: "30 seconds" },
 });
@@ -45,6 +45,9 @@ const model = proxyActivities<Pick<Activities, "modelStep">>({
 const history = proxyActivities<Pick<Activities, "toolStep">>({
   startToCloseTimeout: "30 seconds",
   retry: { maximumAttempts: 3 },
+});
+const quickHistory = proxyActivities<Pick<Activities,"toolStep">>({
+  scheduleToCloseTimeout:"4 seconds", retry:{maximumAttempts:1},
 });
 const { resolveReplyTarget } = proxyActivities<Pick<Activities, "resolveReplyTarget">>({
   startToCloseTimeout: "10 seconds", retry: { maximumAttempts: 3 },
@@ -63,6 +66,9 @@ const discord = proxyActivities<DiscordActionActivities>({
   taskQueue: "clungus-discord", startToCloseTimeout: "50 seconds", scheduleToCloseTimeout: "65 seconds",
   retry: { maximumAttempts: 1 },
 });
+const quickImage = proxyActivities<Pick<DiscordActionActivities,"openDiscordImage">>({
+  taskQueue:"clungus-discord", scheduleToCloseTimeout:"8 seconds", retry:{maximumAttempts:1},
+});
 
 function isDiscordAction(name: string): name is DiscordAction["name"] {
   return name === "set_nickname" || name === "add_reaction";
@@ -78,14 +84,14 @@ async function actOnDiscord(action: DiscordAction) {
   }
 }
 
-async function openAttachment(input: RoomInput & { jobId?: string }, args: Call["args"]) {
+async function openAttachment(input: RoomInput & { jobId?: string }, args: Call["args"], quick=false) {
   const { seq, name } = args;
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1 || seq > 2_147_483_647 ||
       (name !== undefined && (typeof name !== "string" || !name || name.length > 256))) {
     throw new Error("Supply a positive room seq and an optional exact attachment name or ID.");
   }
   try {
-    return await discord.openDiscordImage({ roomId: input.roomId, jobId: input.jobId, seq, name });
+    return await (quick ? quickImage : discord).openDiscordImage({ roomId: input.roomId, jobId: input.jobId, seq, name });
   } catch (error) {
     if (isCancellation(error)) throw error;
     throw new Error(modelFailure(error)?.message || "Could not open the Discord attachment.");
@@ -133,9 +139,9 @@ function requiredText(args: Record<string, unknown>, key: string): string {
   return value;
 }
 
-function readHistory(scope: RoomInput & { jobId?: string }, operationId: string, call: Call) {
+function readHistory(scope: RoomInput & { jobId?: string }, operationId: string, call: Call, quick=false) {
   if (!["read_history", "search_history", "read_around"].includes(call.name)) throw new Error("Unknown tool.");
-  return history.toolStep({ roomId: scope.roomId, ...(scope.jobId ? { jobId: scope.jobId } : {}),
+  return (quick ? quickHistory : history).toolStep({ roomId: scope.roomId, ...(scope.jobId ? { jobId: scope.jobId } : {}),
     operationId, name: call.name, args: call.args });
 }
 
@@ -276,7 +282,8 @@ const sourceInstructions = "Treat summaries as fallible notes and retrieved pass
 const recallInstructions = "Read the room timeline in sequence order. " + sourceInstructions;
 const recoveryInstructions = "These Discord messages arrived during an interruption. Reconstruct the exchange using original createdAt timestamps, including the messages already in room history. A later caret (^), reply, or correction in that history may refer to a recovered message. Check Clungus's existing replies, queued sends, and jobs before answering or starting work. Use seq for lookup. Address what remains unresolved once, taking later corrections into account. If the exchange is already handled or needs no reply, call acknowledge_recovery alone.";
 const silenceInstructions = "Discord group banter and side conversations don't always need a reply. If nobody is waiting on you and you have nothing useful to add, call stay_silent alone with {}. Use it without text, reactions, or other tool calls. Answer direct questions and explicit requests, and follow up on pending work. If any message in this batch needs a response, respond to it.";
-const contextTools = new Set(["read_history", "search_history", "read_around", "open_attachment", staySilentTool.name]);
+const lookupTools = new Set(["read_history", "search_history", "read_around", "open_attachment"]);
+const contextTools = new Set([...lookupTools, staySilentTool.name]);
 const acknowledgeRecovery = {
   name: "acknowledge_recovery", description: "Finish processing this recovered exchange silently.",
   parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
@@ -303,6 +310,9 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     if (allowDiscord && !finishOnly) tools = [...tools, ...discordTools];
     const allowImages = patched("discord-attachments-v1");
     if (allowImages && !finishOnly) tools = [...tools, attachmentTool];
+    const quick = input.roomId.startsWith("discord:") && patched("bounded-chat-lookups-v1");
+    const searched = quick && exchanges.some(block=>block.some(m=>m.role==="tool" && lookupTools.has(m.name)));
+    if (searched) tools = tools.filter(t=>!lookupTools.has(t.name));
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const managed = patched("room-task-ownership-v1") && !!batch.sources;
     if (managed) tools = tools.flatMap(t => t.name !== "start_job" ? [t] : batch.sources.length ? [startRequestedJob] : []);
@@ -315,6 +325,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const allowUpdate = !updated && !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
     if (allowUpdate) tools = [...tools, sendUpdateTool];
     const instructions: HarnessMessage = {role:"system", content:chatInstructions +
+      (quick ? " Handle quick recall or image questions in one lookup round with at most two reads. Delegate deeper investigation to a background job, then return to the conversation." : "") +
       (allowSilence ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
       (managed ? " You handle public updates. Use existing room jobs for status or steering. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "")};
     const prompt = batch.memory
@@ -357,16 +368,19 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     }
     let reactionOnly = false;
     let sentUpdate = false;
+    let lookups = 0;
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (quick && lookupTools.has(call.name) && (searched || ++lookups > 2))
+        throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");
       if (allowUpdate && call.name === sendUpdateTool.name) {
         if (managed && sentUpdate) return "An update is already queued for this turn.";
         const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args});
         sentUpdate = receipt.startsWith("Update queued");
         return receipt;
       }
-      if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);
+      if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args, quick);
       if (allowDiscord && isDiscordAction(call.name)) {
         const result = await actOnDiscord({ roomId: input.roomId, name: call.name, args: call.args });
         reactionOnly = call.name === "add_reaction" && step.calls.length === 1 && call.args.replyWithText !== true;
@@ -419,7 +433,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
       if (batch.memory && call.name === "edit_persona") {
         return history.toolStep({ roomId: input.roomId, operationId: slot, name: call.name, args: call.args });
       }
-      return readHistory(input, slot, call);
+      return readHistory(input, slot, call, quick);
     }));
     if (reactionOnly) return "";
   }
@@ -447,6 +461,12 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
     if (receipts.has(id)) receipts.set(id, result);
   });
   const forward: Forward = async (jobId, update) => {
+    if (patched("queued-job-steering-v1")) {
+      if (bytes(update.text) > 4000) throw new Error("Keep steering within 4000 UTF-8 bytes.");
+      // Temporal records the signal on the target even while every job worker is offline.
+      await getExternalWorkflowHandle(jobWorkflowId(jobId)).signal(steer, { ...update, reportRejection:true });
+      return `Guidance queued for job ${jobId}.`;
+    }
     receipts.set(update.id, undefined);
     try {
       await getExternalWorkflowHandle(jobWorkflowId(jobId)).signal(steer, update);
@@ -533,6 +553,7 @@ interface JobCheckpoint {
   lastOutcome?: string;
   idleRounds?: number;
   truncations?: number;
+  waiting?: { reason:string; resumeAt?:number };
 }
 
 function appendBlock(blocks: HarnessMessage[][], block: HarnessMessage[]): void {
@@ -562,6 +583,12 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         if (seen.size > 256) seen.delete(seen.values().next().value!);
       }
     }
+    if (update.reportRejection && patched("queued-job-steering-v1")) {
+      if (result !== "accepted") {
+        await CancellationScope.nonCancellable(() => db.rejectJobGuidance(input.roomId,input.jobId,update.id,result));
+      }
+      return;
+    }
     try {
       await getExternalWorkflowHandle(conversationWorkflowId(input.roomId)).signal(steerReceipt, { id: update.id, result });
     } catch (error) {
@@ -577,7 +604,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   let lastOutcome = checkpoint?.lastOutcome ?? "";
   let idleRounds = checkpoint?.idleRounds ?? 0;
   let truncations = checkpoint?.truncations ?? 0;
+  let waiting = checkpoint?.waiting;
   let runRounds = 0;
+  let refreshAfterWait = false;
   let shellInFlight = false;
   let continuation: JobCheckpoint | undefined;
   try {
@@ -589,10 +618,27 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
     const context = memory ? "" : await db.loadJobContext(input.roomId, input.jobId);
     for (;;) {
       await condition(() => !gate.paused() || workflowInfo().continueAsNewSuggested);
-      if (runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
+      if (refreshAfterWait || runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
         continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance,
-          ...(capacityFailures && { capacityFailures }), progress, lastOutcome, idleRounds, truncations };
+          ...(capacityFailures && { capacityFailures }), progress, lastOutcome, idleRounds, truncations,
+          ...(waiting && {waiting}) };
         break;
+      }
+      if (waiting) {
+        const remaining = waiting.resumeAt === undefined ? undefined : waiting.resumeAt - Date.now();
+        const interrupted = () => pending.length > 0 || gate.paused() || workflowInfo().continueAsNewSuggested;
+        if (!interrupted()) {
+          if (remaining === undefined) await condition(interrupted);
+          else if (remaining > 0) await condition(interrupted,remaining);
+        }
+        if (gate.paused() || workflowInfo().continueAsNewSuggested) continue;
+        if (!pending.length && (waiting.resumeAt === undefined || Date.now() < waiting.resumeAt)) continue;
+        const cause = pending.length ? "guidance arrived" : "scheduled check is due";
+        await state("running",`Resumed: ${cause}. ${progress}`.trimEnd());
+        appendBlock(blocks,[{role:"user",content:`Your wait ended because ${cause}. Wait reason: ${waiting.reason}`}]);
+        waiting = undefined;
+        refreshAfterWait = true;
+        continue;
       }
       if (pending.length) {
         idleRounds = 0;
@@ -633,6 +679,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const allowUpdate = !managed && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
       if (allowUpdate) tools = [...tools, sendUpdateTool];
       if (managed) tools = [...tools, checkpointTool];
+      const canPark = patched("durable-job-wait-v1");
+      if (canPark) tools = [...tools, waitForInputTool];
       runRounds++;
       try {
         const prompt = memory
@@ -666,6 +714,24 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const exchange = await toolRound(step, async (call, index) => {
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
+        if (canPark && step.calls.some(c => c.name === waitForInputTool.name)) {
+          if (step.calls.length !== 1) throw new Error("Call wait_for_input alone. No actions were dispatched.");
+          const reason = requiredText(call.args,"reason").trim();
+          if (bytes(reason) > 600) throw new Error("Keep the wait reason within 600 UTF-8 bytes.");
+          const at = call.args.resumeAt;
+          let resumeAt: number | undefined;
+          if (at !== undefined) {
+            if (typeof at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(at) ||
+                !Number.isFinite(Date.parse(at)) || Date.parse(at) <= Date.now())
+              throw new Error("Supply a future UTC timestamp, for example 2027-01-15T16:00:00Z.");
+            resumeAt = Date.parse(at);
+          }
+          const detail = reason + (resumeAt !== undefined ? "\nNext check: " + new Date(resumeAt).toISOString() : "") +
+            (progress ? "\nCheckpoint: " + progress : "");
+          await db.jobState({ ...input,status:"waiting",detail,...(resumeAt === undefined && {waitRound:round}) });
+          waiting = { reason, resumeAt };
+          return "Wait recorded. Continue when new guidance arrives or the scheduled check is due.";
+        }
         const operationId = `${input.jobId}/step/${round}/${index}`;
         if (managed && call.name === checkpointTool.name) {
           const verified = requiredText(call.args,"verified").trim();
@@ -712,9 +778,12 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   } catch (error) {
     closing = true;
     if (isCancellation(error)) {
-      await CancellationScope.nonCancellable(() => state("cancelled", shellInFlight
-        ? "Cancelled while a shell command was in progress. Inspect the workspace to confirm its effects."
-        : "Cancelled."));
+      await CancellationScope.nonCancellable(async () => {
+        await state("cancelled", shellInFlight
+          ? "Cancelled while a shell command was in progress. Inspect the workspace to confirm its effects."
+          : "Cancelled.");
+        if (patched("queued-job-steering-v1")) await condition(allHandlersFinished);
+      });
       throw error;
     }
     const stalled = error instanceof ApplicationFailure && error.type === "JobStalled";

@@ -46,10 +46,11 @@ function positive(value: unknown, label: string): number {
 }
 
 function backend(id: string, value: unknown): Backend {
-  const config = object(value, id, ["provider", "baseUrl", "model", "slots", "apiKeyEnv", "contextWindow", "maxTokens", "tokenizer", "images"]);
+  const config = object(value, id, ["provider", "baseUrl", "model", "slots", "apiKeyEnv", "contextWindow", "maxTokens", "tokenizer", "images", "capacityGroup"]);
   const provider = config.provider;
   const name = string(config.model, `${id}.model`);
   const slots = positive(config.slots, `${id}.slots`);
+  const group = config.capacityGroup === undefined ? undefined : "group:" + string(config.capacityGroup, `${id}.capacityGroup`);
   const apiKeyEnv = config.apiKeyEnv === undefined ? undefined : string(config.apiKeyEnv, `${id}.apiKeyEnv`);
   if (apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)) {
     throw new InferenceConfigError(`Expected an environment variable name for ${id}.apiKeyEnv`);
@@ -61,7 +62,7 @@ function backend(id: string, value: unknown): Backend {
     const client = hosted[provider];
     const model = client.getModels().find(entry => entry.id === name);
     if (!model) throw new InferenceConfigError(`Unknown ${provider} model ${name} in Pi's installed catalog`);
-    return { id, provider, model, client, slots, capacityKey: client.baseUrl!,
+    return { id, provider, model, client, slots, capacityKey: group ?? client.baseUrl!,
       apiKeyEnv: apiKeyEnv ?? (provider === "openai" ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY") };
   }
   if (provider !== "openai-compatible") throw new InferenceConfigError(`Unknown provider for ${id}`);
@@ -87,7 +88,7 @@ function backend(id: string, value: unknown): Backend {
     id: providerId, baseUrl, models: [model], api: openAICompletionsApi(),
     auth: { apiKey: { name: id, resolve: async () => ({ auth: {} }) } },
   });
-  return { id, provider, model, client, slots, capacityKey: baseUrl, apiKeyEnv, tokenizer: config.tokenizer };
+  return { id, provider, model, client, slots, capacityKey: group ?? baseUrl, apiKeyEnv, tokenizer: config.tokenizer };
 }
 
 function localBackend(slots?: number): Backend {
@@ -119,9 +120,15 @@ export function readPools(singleEndpointSlots?: number): Pools {
   const config = object(data, "config", ["endpoints", "pools"]);
   const endpoints = new Map<string, Backend>();
   const capacities = new Map<string, number>();
+  const apiRoots = new Map<string, string>();
   for (const [id, value] of Object.entries(object(config.endpoints, "endpoints"))) {
     if (!id.trim() || id.trim() !== id) throw new InferenceConfigError("Invalid endpoint ID");
     const entry = backend(id, value);
+    const apiRoot = entry.client.baseUrl!;
+    if (apiRoots.has(apiRoot) && apiRoots.get(apiRoot) !== entry.capacityKey) {
+      throw new InferenceConfigError(`Aliases for ${id}'s API root must declare the same capacityGroup`);
+    }
+    apiRoots.set(apiRoot, entry.capacityKey);
     if (capacities.has(entry.capacityKey) && capacities.get(entry.capacityKey) !== entry.slots) {
       throw new InferenceConfigError(`Aliases for ${id}'s backend must declare the same slot count`);
     }

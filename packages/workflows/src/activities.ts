@@ -2,7 +2,7 @@ import type { ModelStepInput, ModelStepResult } from "../../harness/src/index.js
 import type { JobInput, RoomInput } from "./protocol.js";
 import type { RoomMemory } from "./room-memory.js";
 
-export type JobStatus = "running" | "completed" | "failed" | "cancelled" | "needs_attention";
+export type JobStatus = "running" | "waiting" | "completed" | "failed" | "cancelled" | "needs_attention";
 
 export interface Activities {
   loadRoom(roomId: string): Promise<{
@@ -23,7 +23,8 @@ export interface Activities {
     name: string;
     args: Record<string, unknown>;
   }): Promise<string>;
-  jobState(input: JobInput & { status: JobStatus; detail: string; milestone?:boolean }): Promise<void>;
+  jobState(input: JobInput & { status: JobStatus; detail: string; milestone?:boolean; waitRound?:number }): Promise<void>;
+  rejectJobGuidance(roomId:string, jobId:string, operationId:string, reason:"closing"|"full"): Promise<void>;
   lookupJob(roomId:string, jobId:string, latestAttempt?:boolean): Promise<{jobId:string; status:string; detail:string; objective:string} | null>;
   loadJobContext(roomId: string, jobId: string): Promise<string>;
   loadJobMemory(roomId: string, jobId: string): Promise<RoomMemory>;

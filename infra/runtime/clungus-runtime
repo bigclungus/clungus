@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+data=${CLUNGUS_RUNTIME_DATA:-/var/lib/clungus}
+base=$(realpath "${CLUNGUS_RUNTIME_BASE:-/opt/clungus/current}")
+repo=$data/workspace/clungus
+inbox=$data/runtime-inbox
+receipt=$data/operator-runtime-status/result
+export PATH="$base/bin:/opt/clungus/tools:$PATH"
+die() { echo "$*" >&2; exit 1; }
+usage() { die 'Usage: clungus-runtime {status | build REV OUTPUT.tar | request [REV]}'; }
+
+if [[ ${1:-} == status ]]; then
+  echo "Operator release $(cat "$base/REVISION")"
+  journal=$data/runtime-releases/state.json
+  if [[ -r $journal ]]; then
+    node -e 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1])); console.log("Active candidate:",s.active?.revision ?? "operator base",s.pending ? "(awaiting confirmation)" : "")' "$journal"
+  fi
+  if [[ -f $inbox/request ]]; then echo "Request: $(cat "$inbox/request")"; fi
+  if [[ -f $receipt ]]; then echo "Host result: $(cat "$receipt")"; fi
+  exit
+fi
+[[ $EUID != 0 ]] || die 'Run builds and checkout operations as the job account.'
+if [[ ${1:-} == init-checkout ]]; then
+  operator=$(cat "$base/REVISION")
+  if [[ ! -d $repo/.git ]]; then
+    mkdir -p "$data/workspace"
+    # Preserve an existing non-checkout directory instead of replacing it.
+    mkdir "$repo" || die "Existing path is not a Clungus git checkout: $repo"
+    git -C "$repo" init --quiet -b work
+    git -C "$repo" config user.name Clungus
+    git -C "$repo" config user.email clungus@localhost
+    git -C "$repo" remote add origin https://github.com/BigClungus/clungus.git
+  fi
+  previous=$(git -C "$repo" rev-parse --verify refs/remotes/operator/base 2>/dev/null || true)
+  git -C "$repo" fetch --quiet --no-tags "$base/source.bundle" '+refs/heads/operator-release:refs/remotes/operator/base'
+  [[ $(git -C "$repo" rev-parse refs/remotes/operator/base) == "$operator" ]] || die 'Bundled source differs from release revision.'
+  if ! git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1; then
+    git -C "$repo" checkout -B work refs/remotes/operator/base
+  elif [[ $(git -C "$repo" branch --show-current) == work && $(git -C "$repo" rev-parse HEAD) == "$previous" &&
+          -z $(git -C "$repo" status --porcelain) ]] && git -C "$repo" merge-base --is-ancestor HEAD refs/remotes/operator/base; then
+    git -C "$repo" merge --ff-only refs/remotes/operator/base
+  fi
+  # For editor imports and interactive builds. The job may replace this link
+  # with its own dependencies; later installs preserve that choice.
+  if [[ ! -e $repo/node_modules && ! -L $repo/node_modules ]]; then
+    ln -s "${CLUNGUS_RUNTIME_BASE:-/opt/clungus/current}/node_modules" "$repo/node_modules"
+  fi
+  exit
+fi
+case ${1:-} in
+  build) [[ $# == 3 ]] || usage; output=$(realpath -m -- "$3") ;;
+  request) [[ $# -le 2 ]] || usage ;;
+  *) usage ;;
+esac
+mode=$1
+base_sha=${base##*/}
+[[ $base_sha =~ ^[0-9a-f]{64}$ ]] || die 'Expected a digest-pinned operator release.'
+rev=$(git -C "$repo" rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
+[[ $rev =~ ^[0-9a-f]{40}$ ]] || die 'Expected a local Git commit.'
+work=$(mktemp -d "$data/workspace/.candidate.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+git -C "$repo" archive "$rev" | tar -x -C "$work"
+cd "$work"
+[[ $(node --version) == "v$(cat .node-version)" ]] || die 'Candidate requires a different operator Node version.'
+[[ $(node -p "require('./package.json').packageManager") == "pnpm@$(cd "$base" && pnpm --version)" ]] || die 'Candidate requires a different operator pnpm version.'
+operator=$(cat "$base/REVISION")
+if git -C "$repo" diff --quiet "$operator" "$rev" -- package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc '.pnpmfile.*' ':(glob)**/package.json' ':(glob)patches/**'; then
+  ln -s "$base/node_modules" node_modules
+  vendor=false
+else
+  CI=true pnpm --config.node-linker=hoisted install --frozen-lockfile
+  vendor=true
+fi
+# pnpm normally checks its install and can try to rewrite node_modules before a
+# script. This tree either just passed a frozen install or links to an immutable one.
+pnpm_config_verify_deps_before_run=false pnpm run build
+test -f dist/packages/runtime/src/worker.js
+test -f dist/packages/runtime/src/gateway.js
+cp package.json dist/package.json
+if $vendor; then
+  # A prune in place can leave bin shims pointing at removed devDependencies.
+  # A fresh frozen production tree also keeps these shims out of the archive.
+  mv node_modules .build-dependencies
+  CI=true pnpm --config.node-linker=hoisted install --prod --frozen-lockfile
+  if [[ -d node_modules ]]; then mv node_modules dist/node_modules; fi
+fi
+
+# A portable candidate contains just ordinary files rooted at dist/. Dependencies
+# can carry symlinks (e.g. binaries); materialize in-tree targets and reject
+# cycles or escapes before tar's dereference pass. The host validates independently.
+node --input-type=module <<'JS'
+import fs from 'node:fs'
+import path from 'node:path'
+const root = path.resolve('dist')
+let bytes = 1024
+function visit(file, ancestors) {
+  const target = fs.realpathSync(file)
+  if (target !== root && !target.startsWith(root + '/')) throw Error('Candidate link escapes dist/: ' + file)
+  if (ancestors.has(target)) throw Error('Cyclic candidate link: ' + file)
+  const stat = fs.statSync(target)
+  bytes += 512 + (stat.isFile() ? Math.ceil(stat.size / 512) * 512 : 0)
+  if (bytes > 1024 ** 3) throw Error('Candidate exceeds 1 GiB')
+  if (stat.isFile()) return
+  if (!stat.isDirectory()) throw Error('Unsupported candidate file: ' + file)
+  ancestors.add(target)
+  for (const name of fs.readdirSync(target)) visit(path.join(file, name), ancestors)
+  ancestors.delete(target)
+}
+visit(root, new Set())
+JS
+tar --create --file="$work/candidate.tar" --format=ustar --sort=name --mtime=@0 \
+  --numeric-owner --owner=0 --group=0 --mode='u+rwX,go+rX,go-w' --dereference --hard-dereference dist
+[[ $(stat -c %s "$work/candidate.tar") -le 1073741824 ]] || die 'Candidate exceeds 1 GiB.'
+if [[ $mode == build ]]; then
+  [[ ! -e $output && ! -L $output ]] || die "Output path exists: $output"
+  cp --no-clobber -- "$work/candidate.tar" "$output"
+  sha256sum "$output"
+  exit
+fi
+read -r digest _ < <(sha256sum "$work/candidate.tar")
+exec 9>"$inbox/.publish.lock"
+flock 9
+if [[ -f $inbox/request ]]; then
+  read -r prior_rev prior_sha prior_base prior_id <"$inbox/request"
+  completed=
+  if [[ -f $receipt ]]; then read -r completed _ <"$receipt"; fi
+  if [[ $completed != "$prior_id" ]]; then
+    if [[ $prior_rev == "$rev" && $prior_sha == "$digest" && $prior_base == "$base_sha" ]]; then
+      echo "Already requested $prior_id for $rev"; exit
+    fi
+    die "Host has an outstanding request ($prior_id); check clungus-runtime status."
+  fi
+fi
+id=$(tr -d - </proc/sys/kernel/random/uuid)
+chmod 0644 "$work/candidate.tar"
+mv -T -- "$work/candidate.tar" "$inbox/$digest.tar"
+printf '%s %s %s %s\n' "$rev" "$digest" "$base_sha" "$id" >"$work/request"
+chmod 0644 "$work/request"
+mv -T -- "$work/request" "$inbox/request"
+echo "Requested $id for $rev"

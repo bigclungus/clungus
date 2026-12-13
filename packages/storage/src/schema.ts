@@ -59,13 +59,21 @@ CREATE TABLE IF NOT EXISTS clungus_jobs (
     room_id text NOT NULL REFERENCES clungus_rooms,
     job_id text NOT NULL,
     objective text NOT NULL,
-    status text NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'cancelled', 'needs_attention')),
+    status text NOT NULL CONSTRAINT clungus_jobs_lifecycle
+        CHECK (status IN ('running', 'waiting', 'completed', 'failed', 'cancelled', 'needs_attention')),
     detail text NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (room_id, job_id)
 );
 
 ALTER TABLE clungus_jobs ADD COLUMN IF NOT EXISTS retry_of text;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='clungus_jobs'::regclass AND conname='clungus_jobs_lifecycle') THEN
+        ALTER TABLE clungus_jobs DROP CONSTRAINT IF EXISTS clungus_jobs_status_check;
+        ALTER TABLE clungus_jobs ADD CONSTRAINT clungus_jobs_lifecycle
+            CHECK (status IN ('running', 'waiting', 'completed', 'failed', 'cancelled', 'needs_attention'));
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS clungus_job_successor ON clungus_jobs (room_id,retry_of) WHERE retry_of IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS clungus_outbox (

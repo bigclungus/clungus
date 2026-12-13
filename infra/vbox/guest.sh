@@ -92,6 +92,9 @@ ready() {
     tailscale) "$ts" status --json | grep '"BackendState"' >/dev/null ;;
     gateway) journalctl --quiet --no-pager "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" -o cat | grep -Fx 'Discord gateway ready' >/dev/null ;;
     worker)
+      # ExecStartPost runs as root, including when the service's working directory
+      # holds a candidate. Resolve imports exclusively from the operator release.
+      cd "$release" || return 1
       # SDK default identity is PID@hostname. A stale poller from an old worker cannot satisfy this check.
       if [[ -z ${MAINPID:-} ]]; then
         MAINPID=$(systemctl show -p MainPID --value clungus-worker.service)
@@ -171,6 +174,27 @@ roll_roles() {
   done
 }
 
+install_runtime_tools() {
+  local tools=/opt/clungus/tools src=$release/infra/runtime
+  [[ -f $src/install-checkout.sh ]] || return 0
+  install -m 0755 "$src/clungus-promote" "$tools/clungus-promote"
+  install -m 0644 "$src/clungus-promote.mjs" "$tools/clungus-promote.mjs"
+  install -d -m 0700 -o core -g core "$data/operator-candidates"
+  install -d -m 0755 "$data/operator-runtime-status"
+  # Allow plain journal queries for these roles only. No pager, wildcards or
+  # inherited journalctl options, and never execute a guest checkout as root.
+  local policy role
+  policy=$(mktemp /etc/sudoers.d/.clungus-logs.XXXXXXXX)
+  for role in worker gateway; do
+    printf 'clungus ALL=(root) NOPASSWD:NOSETENV: /usr/bin/journalctl --no-pager -u clungus-%s.service\n' "$role"
+  done >"$policy"
+  chmod 0440 "$policy"
+  visudo -cf "$policy" >/dev/null
+  mv -Tf "$policy" /etc/sudoers.d/clungus-logs
+  bash "$src/install-checkout.sh"
+  "$tools/clungus-promote" --under-provision-lock reconcile "$sha"
+}
+
 promote_runtime() {
   local previous="/opt/clungus/releases/$1" marker=/opt/clungus/.runtime-promotion
   local current required role token="$1 $sha" roles=(worker) rollback=(worker)
@@ -190,6 +214,9 @@ promote_runtime() {
   if [[ $current == "$destination" && ! -f $marker ]]; then return; fi
   printf '%s\n' "$token" >"$marker.new"
   mv -T "$marker.new" "$marker"
+  if [[ -x /opt/clungus/tools/clungus-promote && $current == "$previous" ]]; then
+    /opt/clungus/tools/clungus-promote --under-provision-lock suspend "$1"
+  fi
   switch_release "$destination"
   if roll_roles "$destination" "${roles[@]}"; then
     rm -- "$marker"
@@ -197,6 +224,9 @@ promote_runtime() {
   else
     switch_release "$previous"
     if roll_roles "$previous" "${rollback[@]}"; then
+      if [[ -x /opt/clungus/tools/clungus-promote ]]; then
+        /opt/clungus/tools/clungus-promote --under-provision-lock reconcile "$1"
+      fi
       rm -- "$marker"
       die "Runtime readiness failed. Previous release restored and ready."
     fi
@@ -272,6 +302,8 @@ if [[ $mode == runtime ]]; then
   stage=/home/core/clungus-runtime-stage
   echo "$sha  $stage/runtime.tar.gz" | sha256sum -c - >/dev/null
   promote_runtime "$4"
+  install -D -m 0755 "$0" "$helper"
+  install_runtime_tools
   exit
 fi
 cleanup_stage() { rm -f -- "$stage/worker.env" "$stage/gateway.env" "$stage/tailscale.authkey"; }
@@ -488,6 +520,7 @@ if [[ -x $data/relaypool/bin/relaypool ]]; then configure_relaypool; fi
 loginctl enable-linger clungus
 systemctl enable --now clungus.target
 bash "$stage/install-apps.sh"
+install_runtime_tools
 for role in $roles; do systemctl is-active --quiet "clungus-$role.service" || die "$role did not become ready"; done
 if [[ -f $data/ranker/owner.env && -f $data/ranker/app/install.sh ]]; then bash "$data/ranker/app/install.sh"; fi
 echo "Clungus ready ($roles) on working disk $uuid with release $sha"

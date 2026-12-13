@@ -41,6 +41,7 @@ export function activitiesFor(
     finishTurn: input => store.finishTurn(input),
     resolveReplyTarget: (roomId, target) => store.resolveReplyTarget(roomId, target),
     jobState: input => store.jobState(input),
+    rejectJobGuidance: (roomId,jobId,id,reason) => store.rejectJobGuidance(roomId,jobId,id,reason),
     lookupJob: (roomId,jobId,latestAttempt) => store.lookupJob(roomId,jobId,latestAttempt),
     loadJobContext: (roomId, jobId) => store.loadJobContext(roomId, jobId),
     loadJobMemory: (roomId, jobId) => store.loadJobMemory(roomId, jobId),

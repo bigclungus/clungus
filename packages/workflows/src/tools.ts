@@ -48,6 +48,10 @@ export const checkpointTool = tool("record_progress",
   "Save a private checkpoint after a verified change. Include files changed or concrete results, and the next action. Optionally flag one user-visible milestone after a successful tool check for chat to consider sharing.",
   { verified:text, next:text, milestone:{type:"boolean"} }, ["verified","next"]);
 
+export const waitForInputTool = tool("wait_for_input",
+  "Park this job until someone supplies needed input via chat or steering. A concise reason without resumeAt is sent to chat as a question. To wait quietly for a scheduled check, supply resumeAt in ISO 8601 UTC. Call alone. Work resumes in this job with its checkpoint.",
+  {reason:text, resumeAt:text}, ["reason"]);
+
 export const discordTools = [
   tool("set_nickname", "Change your own nickname in this Discord server. Up to 32 characters. Use an empty string to clear it.", { nickname: text }, ["nickname"]),
   tool("add_reaction", "React to a message in this channel or thread with one Unicode or custom emoji. Supply its local seq or its Discord messageId as a string. In chat a successful reaction alone finishes your reply. Set replyWithText to true to also speak.", { emoji: text, seq: { type: "integer" }, messageId: text, replyWithText: { type: "boolean" } }, ["emoji"]),

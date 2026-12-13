@@ -19,6 +19,7 @@ export interface OutboxItem {
 }
 
 interface JobState {
+  waitRound?: number;
   milestone?: boolean;
   retryOf?: string;
   roomId: string;
@@ -95,7 +96,7 @@ async function wake(db: PoolClient, roomId: string): Promise<void> {
 async function listJobs(db: PoolClient, roomId: string): Promise<string> {
   const result = await db.query(`SELECT job_id AS "jobId", left(objective,240) AS objective,
     status,left(detail,240) AS latest,retry_of AS "retryOf" FROM clungus_jobs WHERE room_id = $1
-    ORDER BY (status = 'running') DESC, updated_at DESC, job_id LIMIT 48`, [roomId]);
+    ORDER BY (status IN ('running','waiting')) DESC, updated_at DESC, job_id LIMIT 48`, [roomId]);
   const entries: unknown[] = [];
   let bytes = 2;
   for (const job of result.rows) {
@@ -327,18 +328,33 @@ export class Store {
     return result.rows[0] ?? null;
   }
 
-  async jobState({roomId, jobId, objective, status, detail = "", retryOf, milestone}: JobState): Promise<void> {
+  async rejectJobGuidance(roomId:string, jobId:string, operationId:string, reason:"closing"|"full") {
+    await this.transaction(async db => {
+      await db.query("SELECT 1 FROM clungus_rooms WHERE room_id=$1 FOR UPDATE",[roomId]);
+      const source = jobId + "/rejected/" + operationId;
+      const exists = await db.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND kind='job_result' AND source_id=$2",[roomId,source]);
+      if (exists.rowCount) return;
+      const detail = reason === "closing" ? "Guidance arrived while the job was closing." : "The job's steering queue is full.";
+      await appendEvent(db,roomId,"job_result",source,`Job ${jobId}`,JSON.stringify({jobId,operationId,guidance:"unapplied",detail}),{});
+      await wake(db,roomId);
+    });
+  }
+
+  async jobState({roomId, jobId, objective, status, detail = "", retryOf, milestone, waitRound}: JobState): Promise<void> {
+    if (waitRound !== undefined && (!Number.isSafeInteger(waitRound) || waitRound < 0))
+      throw new Error("The durable wait round must be a nonnegative integer.");
     await this.transaction(async db => {
       // Lock the room first, the same order used when recording a terminal event.
       await db.query("SELECT 1 FROM clungus_rooms WHERE room_id = $1 FOR UPDATE", [roomId]);
       const changed = await db.query(`INSERT INTO clungus_jobs (room_id,job_id,objective,status,detail,retry_of)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (room_id,job_id) DO UPDATE
         SET objective=excluded.objective,status=excluded.status,detail=excluded.detail,updated_at=now()
-        WHERE clungus_jobs.status='running' AND (excluded.status<>'running' OR excluded.detail<>'')
+        WHERE clungus_jobs.status IN ('running','waiting') AND (excluded.status<>'running' OR excluded.detail<>'')
           AND (clungus_jobs.objective,clungus_jobs.status,clungus_jobs.detail)
           IS DISTINCT FROM (excluded.objective,excluded.status,excluded.detail)`, [roomId, jobId, objective, status, detail,retryOf]);
-      if (changed.rowCount && status !== "running") {
-        await appendEvent(db, roomId, "job_result", jobId, `Job ${jobId}`,
+      if (changed.rowCount && status !== "running" && (status !== "waiting" || waitRound !== undefined)) {
+        const source = status === "waiting" ? jobId + "/wait/" + waitRound : jobId;
+        await appendEvent(db, roomId, "job_result", source, `Job ${jobId}`,
           JSON.stringify({jobId, objective, status, detail}), {});
         await wake(db, roomId);
       } else if (changed.rowCount && milestone && status === "running") {

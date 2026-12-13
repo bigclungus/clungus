@@ -90,6 +90,62 @@ test("shared capacity, reservation, cancellation and replacement while queued", 
 
 const tools = [{ name: "read_label", description: "Read a label", parameters: { type: "object", properties: {} } }];
 
+test("queued chat gets each shared slot before a job, including across relay aliases", async t => {
+  const write = configure(t);
+  const direct = {...fixtures.a, slots:1};
+  write({direct}, ["direct"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const gate = Promise.withResolvers();
+  const held = run("job", signal, () => gate.promise);
+  await tick();
+  write({direct:{...direct,capacityGroup:"local"}, relay:{...fixtures.b,slots:1,capacityGroup:"local"}},
+    ["relay"], ["direct"]);
+  const order = [];
+  const job = run("job", signal, async () => order.push("job"));
+  const chats = Array.from({length:6}, (_,i) => run("chat", signal, async () => order.push(i)));
+  await tick();
+  assert.deepEqual(order, [], "the in-flight job still owns capacity after regrouping");
+  gate.resolve();
+  await Promise.all([held, job, ...chats]);
+  assert.deepEqual(order, [0,1,2,3,4,5,"job"]);
+});
+
+test("only shared job generations get a shorter wire output budget", async t => {
+  const write = configure(t);
+  const shared = {...fixtures.a, slots:1, images:true, maxTokens:2048};
+  write({shared, remote:fixtures.b}, ["shared"], ["shared","remote"], ["shared"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const payloads = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    payloads.push([new URL(url).hostname, JSON.parse(options.body).max_tokens]);
+    return completion({content:"ok"}, "stop");
+  });
+  const turn = (kind, images = false) => run(kind, signal, (backend, admitted) =>
+    inferOnBackend(backend, {kind, messages:[{role:"user",content:"fixture"}],tools:[]}, admitted), images);
+  await turn("job");
+  // Image work can use the single shared slot despite the text-only independent host.
+  await turn("job", true);
+  await turn("chat");
+  write({shared:{...shared,maxTokens:320}}, ["shared"]);
+  await turn("job");
+  assert.deepEqual(payloads, [["b.invalid",4096],["a.invalid",1024],["a.invalid",2048],["a.invalid",320]]);
+});
+
+test("an occupied chat host leaves an independent job host runnable", async t => {
+  configure(t)({shared:{...fixtures.a,slots:1}, remote:fixtures.b}, ["shared"], ["shared","remote"]);
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(3000);
+  const finish = Promise.withResolvers();
+  const held = run("chat", signal, () => finish.promise);
+  const next = run("chat", signal, async backend => backend.id);
+  assert.equal(await run("job", signal, async backend => backend.id), "remote");
+  finish.resolve();
+  await held;
+  assert.equal(await next, "shared");
+});
+
 test("HTTP 429 schedules retry regardless of body; other statuses cannot manufacture capacity", async t => {
   configure(t)(fixtures, ["a"]);
   const run = createInferenceScheduler();

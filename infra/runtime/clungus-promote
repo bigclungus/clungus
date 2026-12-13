@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo "Operator access required" >&2; exit 1; }
+lock=/run/clungus-provision.lock
+if [[ ${1:-} == --under-provision-lock ]]; then
+  [[ /proc/self/fd/9 -ef $lock ]] || { echo "Missing provisioning lock fd" >&2; exit 1; }
+  shift
+else
+  exec 9>"$lock"
+fi
+flock -w 20 9 || { echo "Provisioning is busy" >&2; exit 1; }
+mountpoint -q /var/lib/clungus || { echo "Working disk is unavailable" >&2; exit 1; }
+cd /
+unset NODE_OPTIONS NODE_PATH
+exec /opt/clungus/current/bin/node /opt/clungus/tools/clungus-promote.mjs "$@"

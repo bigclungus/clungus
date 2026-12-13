@@ -11,9 +11,10 @@ The displayed memory carries original room IDs and event sequences. Its `missing
 | Contract | Behavior |
 | --- | --- |
 | `room:<roomId>` | One serialized conversation. Separate rooms can run concurrently. |
-| `job:<jobId>` | One `JobWorkflow({roomId, jobId, objective})` on `clungus-jobs`. The child ID includes the originating room, consumed cursor, model round and tool slot. |
+| `job:<jobId>` | One `JobWorkflow({roomId, jobId, objective})` on `clungus-jobs`. New tasks use a stable room, source message and deliverable ID. Existing task IDs remain valid. |
 | `start_job({objective,sourceSeq,deliverable?,retryOf?})` | Identifies work by human message and deliverable position (default 1), returns existing work on repeated calls, and links explicitly requested retries to their prior result. The child continues independently when its parent rotates. |
-| `steer_job({jobId,text})` | Sends `steer({id,text})` to a job in the current room. A receipt confirms acceptance or reports that the job is closing. After five seconds the chat can report the submission as unconfirmed. |
+| `steer_job({jobId,text})` | Returns when Temporal records guidance for the target. Its worker may be offline. A rejection from a closing job or full mailbox becomes a separate durable event in the originating room. |
+| `wait_for_input({reason,resumeAt?})` | A background job parks and surfaces its question in the room, or sets a UTC deadline for a quiet scheduled check. Steering or the deadline resumes the same job with its checkpoint and fresh room history. A parked job uses no model slot. |
 | `pauseRoom()`, `resumeRoom()`, `pauseJob()`, `resumeJob()` | Hold or release workflow dispatch at a model, tool or output boundary. An Activity already dispatched can finish. New inbound messages stay in the room mailbox. |
 | Temporal cancellation | Stops the selected job and records a cancellation result. If a shell command was already running, the result calls out the need to inspect its effects. |
 
@@ -24,6 +25,10 @@ An HTTP 429 leaves the model step pending. A Temporal timer waits for the provid
 `loadRoom` returns the committed cursor, pending events after it and source context. `finishTurn` atomically advances to the highest event actually presented and enqueues the reply. `loadJobContext` supplies the origin conversation. Both workflows get `read_history({before?,offset?})` and `search_history({query})`. The executor binds the room to each call. Only the job receives `shell({command,cwd?})`. Command Activities receive a stable operation ID and one attempt. A confirmed process failure returns its exit status as output. If the executor cannot establish the outcome, it throws, and the workflow records `needs_attention` and exits. Job state writes must be idempotent and publish a terminal result once.
 
 Room workflows rotate history between turns. Jobs carry the objective, current tool step number, recent complete exchanges and pending steering into the next run. The model input reserves space for tools and the reply. Large exchanges can fall back to per-result excerpts. Earlier model decisions and tool results remain available in Temporal history for the namespace's retention period. Exact Discord events live in the room store independently of Temporal retention.
+
+New chat and dream jobs have no application lifetime deadline. Each activity retains its own timeout. A waiting job appears in chat's live task list and can survive a worker replacement or stay parked for days. A job awaiting external work can schedule its next check with a durable timer. Temporal keeps the execution timeout specified at creation on older runs.
+
+Discord chat gets one foreground lookup round with up to two archive or attachment reads. Each archive read has a four-second schedule-to-close budget, and each attachment read has eight seconds. After that round the room can answer from the evidence or enqueue deeper work. Background jobs retain the full history tools and shell.
 
 The runtime's pre-dispatch admission check can return a typed `ControlPaused` or `ControlStopped` failure. A pause schedules a durable backoff and checks new steering before attempting the same operation ID. A stop records cancellation. Both require the worker to establish that it withheld execution.
 

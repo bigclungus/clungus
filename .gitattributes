@@ -1,5 +1,6 @@
 * text=auto
 infra/apps/clungus-app text eol=lf
+infra/runtime/clungus-* text eol=lf
 *.sh text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf

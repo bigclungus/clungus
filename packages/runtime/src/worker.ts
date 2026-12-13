@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { NativeConnection, Worker, bundleWorkflowCode } from '@temporalio/worker'
 import { Client, Connection } from '@temporalio/client'
@@ -41,8 +42,13 @@ async function main() {
     const client = new Client({connection:clientConnection, namespace})
     const common = { connection, namespace, workflowBundle, ...workerDeployment() }
     const schedule = createInferenceScheduler()
-    const bind = (kind: 'chat' | 'job') =>
-      activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS'))
+    const bind = (kind: 'chat' | 'job') => ({
+      ...activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS')),
+      async runtimeProbe(challenge:string) {
+        await services.control.query('SELECT 1')
+        return {challenge,revision:readFileSync('REVISION','utf8').trim(),role:kind}
+      },
+    })
     const chat = await Worker.create({ ...common, taskQueue: 'clungus-chat', activities: bind('chat') })
     const jobs = await Worker.create({
       ...common, taskQueue: 'clungus-jobs',

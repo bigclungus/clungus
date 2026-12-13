@@ -1,6 +1,6 @@
 import { ApplicationFailure, WorkflowExecutionAlreadyStartedError } from '@temporalio/common'
 import {
-  continueAsNew, executeChild, ParentClosePolicy, proxyActivities, startChild, workflowInfo,
+  continueAsNew, executeChild, ParentClosePolicy, patched, proxyActivities, startChild, workflowInfo,
 } from '@temporalio/workflow'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import type { DreamActivities, Finding, Window } from './types.js'
@@ -65,7 +65,8 @@ export async function DreamRoomWorkflow(input: Window, progress?: Progress): Pro
     try {
       await startChild('JobWorkflow', {
         workflowId: jobWorkflowId(receipt.job.jobId), taskQueue: 'clungus-jobs', args: [receipt.job],
-        parentClosePolicy: ParentClosePolicy.ABANDON, workflowExecutionTimeout: '6 hours',
+        parentClosePolicy: ParentClosePolicy.ABANDON,
+        ...(!patched('dream-job-lifetime-v1') && {workflowExecutionTimeout: '6 hours' as const}),
         workflowIdReusePolicy: 'REJECT_DUPLICATE',
       })
     } catch (error) {

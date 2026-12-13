@@ -27,7 +27,7 @@ function shellEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of [
     "PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "XDG_RUNTIME_DIR",
-    "SystemRoot", "TEMP", "TMP", "USERPROFILE",
+    "SystemRoot", "TEMP", "TMP", "USERPROFILE", "TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE",
   ]) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;

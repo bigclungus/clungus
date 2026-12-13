@@ -1,0 +1,37 @@
+# Operating the Clungus runtime
+
+Discord chat reads the room and its job records. Jobs run Bash in the persistent workspace, can use the Temporal CLI, and share a writable Git checkout at `/var/lib/clungus/workspace/clungus`. Use a job for investigations. Its checkpoint and result stay linked to the initiating request.
+
+## Build and deploy from a job
+
+The local `work` branch starts at the operator release. The `operator/base` ref tracks later operator deployments. Local commits and uncommitted work survive an operator update. Commit the intended changes, then run:
+
+```bash
+cd /var/lib/clungus/workspace/clungus
+git status --short
+git log -1 --oneline
+clungus-runtime request HEAD
+clungus-runtime status
+```
+
+The request builds the committed tree with the operator's pinned Node and pnpm. The current dependency installation can be reused for an unchanged lockfile. Changed dependencies are installed and packaged with the candidate. `clungus-runtime build REV /path/to/new.tar` produces an archive for inspection without requesting deployment. The candidate contains the built `dist/` tree. Runtime assets needed by the application should be copied there by the build. Changes to Flatcar provisioning, the operator's toolchain or the supervisor are shipped through an operator release.
+
+Use ordinary commands to investigate the installation:
+
+```bash
+temporal workflow list --limit 10
+temporal schedule list
+systemctl status clungus-worker --no-pager
+sudo -n /usr/bin/journalctl --no-pager -u clungus-worker.service | tail -100
+sudo -n /usr/bin/journalctl --no-pager -u clungus-gateway.service | tail -100
+```
+
+## Host recovery
+
+VBox deployment registers a per-user Windows scheduled task. It checks the VM every minute while the operator is logged in. It pins the SSH host identity, saves the candidate archive on Windows, and asks a root-owned guest helper to activate it. The services keep their usual accounts. The immutable operator release and mutable checkout remain separate.
+
+Before confirmation the host runs a Temporal canary with a fresh challenge. Activities on the chat and job queues each query Postgres and identify the revision they are running. The canary requires both answers and makes no Discord post or inference request. A failed trial restores the preceding runtime. A confirmed candidate gets another check every five minutes; two failed checks with the dependencies available trigger rollback. The guest service manager handles process restarts between checks. When Windows is asleep or the operator is signed out, external checks resume at the next available tick.
+
+Run `infra/vbox/RuntimeSupervisor.ps1 -Canary` for an operator check. From the guest operator account, `sudo /opt/clungus/tools/clungus-promote status` shows the active and previous revisions; `rollback REV` restores the predecessor only if REV is still active. Operator builds continue to use `Deploy.ps1 -RuntimeOnly`. A newer operator base supersedes candidates built against the older one.
+
+Rollback switches executable code. SQL migrations and Temporal command changes must remain compatible with the preceding release and open histories. Keep independent backups of the work volume for data recovery.
