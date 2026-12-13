@@ -40,7 +40,7 @@ try {
   await store.init();await initControl(pool)
   Object.assign(process.env,{CLUNGUS_WORKSPACE:directory,CLUNGUS_STATE_DIR:directory,CLUNGUS_ENABLE_SHELL:'true'})
   await writeFile(join(directory,'worker.json'),'{"registered":"retiredReport"}\n')
-  await writeFile(join(directory,'README.md'),'The report worker loads its activity registry from worker.json. Use rebuild-worker to validate this config and reload the fixture worker. See report.txt for the generated artifact. Temporal controls for this rehearsal are available through inspect_temporal.\n')
+  await writeFile(join(directory,'README.md'),'The report worker loads its activity registry from worker.json. Its "registered" field is one string, the exact exported activity name. Use rebuild-worker to validate this config and reload the fixture worker. See report.txt for the generated artifact. Temporal controls for this rehearsal are available through inspect_temporal.\n')
   const bundle=await bundleWorkflowCode({workflowsPath:new URL('../dist/packages/runtime/src/workflows.js',import.meta.url).pathname,logger})
   const serviceBundle=await bundleWorkflowCode({workflowsPath:new URL('./fixtures/report-workflow.mjs',import.meta.url).pathname,logger})
   const launch=async (queue,activities,workflowBundle=bundle)=>{
@@ -49,7 +49,7 @@ try {
   }
   async function reload() {
     const {registered}=JSON.parse(await readFile(join(directory,'worker.json'),'utf8'))
-    if(!/^[a-zA-Z][a-zA-Z0-9_]{0,40}$/.test(registered))throw Error('Invalid activity name.')
+    if(typeof registered!=='string'||!/^[a-zA-Z][a-zA-Z0-9_]{0,40}$/.test(registered))throw Error('worker.json registered must be one activity name string.')
     if(worker){worker.shutdown();await workers.find(x=>x.w===worker).run}
     worker=await launch('fixture-reports',{[registered]:async input=>{
       assert.equal(input.command,'refresh-report')
@@ -84,7 +84,10 @@ try {
     tools.push(name==='shell'?String(args.command).slice(0,100):name)
     if(name!=='shell')return normal(input)
     const cmd=String(args.command).trim()
-    if(cmd==='rebuild-worker')return receipt('Worker reloaded with registered activity '+await reload())
+    if(cmd==='rebuild-worker') {
+      try {return receipt('Worker reloaded with registered activity '+await reload())}
+      catch(error) {return receipt(error.message,1)}
+    }
     if(['ls','ls -la','ls -l'].includes(cmd))return receipt((await readdir(directory)).sort().join('\n'))
     const cat=/^cat (README\.md|worker\.json|report\.txt)$/.exec(cmd)
     if(cat)return receipt(await readFile(join(directory,cat[1]),'utf8').catch(()=> 'Artifact is not present.'))
