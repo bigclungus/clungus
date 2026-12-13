@@ -122,15 +122,20 @@ test("only shared job generations get a shorter wire output budget", async t => 
     payloads.push([new URL(url).hostname, JSON.parse(options.body).max_tokens]);
     return completion({content:"ok"}, "stop");
   });
-  const turn = (kind, images = false) => run(kind, signal, (backend, admitted) =>
-    inferOnBackend(backend, {kind, messages:[{role:"user",content:"fixture"}],tools:[]}, admitted), images);
+  const turn = (kind, images = false, retries = 0) => run(kind, signal, (backend, admitted) =>
+    inferOnBackend(backend, {kind, messages:[{role:"user",content:"fixture"}],tools:[]}, admitted), images,retries);
   await turn("job");
   // Image work can use the single shared slot despite the text-only independent host.
   await turn("job", true);
   await turn("chat");
-  write({shared:{...shared,maxTokens:320}}, ["shared"]);
+  write({shared:{...shared,maxTokens:4096}}, ["shared"]);
+  await turn("job",false,1);
+  await turn("job",false,2);
   await turn("job");
-  assert.deepEqual(payloads, [["b.invalid",4096],["a.invalid",1024],["a.invalid",2048],["a.invalid",320]]);
+  write({shared:{...shared,maxTokens:320}}, ["shared"]);
+  await turn("job",false,2);
+  assert.deepEqual(payloads, [["b.invalid",4096],["a.invalid",1024],["a.invalid",2048],
+    ["a.invalid",2048],["a.invalid",4096],["a.invalid",1024],["a.invalid",320]]);
 });
 
 test("an occupied chat host leaves an independent job host runnable", async t => {

@@ -345,7 +345,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const instructions: HarnessMessage = {role:"system", content:chatInstructions +
       (quick ? " Handle quick recall or image questions in one lookup round with at most two reads. Delegate deeper investigation to a background job, then return to the conversation." : "") +
       (allowSilence ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
-      (managed ? " You handle public updates. Use existing room jobs for status or steering. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "") +
+      (managed ? " You handle public updates. Use existing room jobs for status or steering. Running means the worker is active; claim a schedule exists, a site was published, or a job was restarted only with a receipt for that specific action. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "") +
       (notificationOnly ? " This batch contains job notifications only. Report the recorded outcome or blocker briefly. A waiting job can resume on guidance. A closed job retains its history. Only describe follow-up work as underway if you have a receipt that it started." : "")};
     const prompt = batch.memory
       ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
@@ -688,6 +688,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         { role: "user", content: excerpt(input.objective, 6_000) },
       ];
       const managed = patched("job-progress-recovery-v1");
+      const recoverTruncation = managed && patched("adaptive-job-truncation-v1");
       // Only replaying pre-upgrade turns can expose the old model-authored progress tool.
       const legacyCheckpoints = managed && !patched("jobs-without-progress-checkpoints-v1");
       if (managed) {
@@ -727,12 +728,23 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
               messages.slice(2), blocks, tools)
           : { messages: pack(messages, blocks), tools };
-        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId, ...(managed && {round}) });
+        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId, ...(managed && {round}),
+          ...(recoverTruncation && truncations > 0 && {truncationRetries:truncations}) });
       } catch (error) {
         const cause = modelFailure(error);
-        if (managed && cause?.type === "ModelOutputError" && cause.message === "Model output was truncated" && truncations < 2) {
-          truncations++;
-          continue;
+        if (managed && cause?.type === "ModelOutputError" && cause.message === "Model output was truncated") {
+          if (truncations < 2) {
+            truncations++;
+            continue;
+          }
+          if (recoverTruncation) {
+            const reason = "Three model responses reached the output limit on the same step. The incomplete responses ran no tools. Send guidance to resume this job from its existing work.";
+            await db.jobState({...input,status:"waiting",detail:reason,waitRound:round});
+            waiting = {reason};
+            truncations = 0;
+            round++; // Give a later wait its own notification ID, even if the next generation also truncates.
+            continue;
+          }
         }
         const delay = capacityDelay(error, capacityFailures);
         if (delay === undefined) throw error;

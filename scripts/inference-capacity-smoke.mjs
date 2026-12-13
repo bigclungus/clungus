@@ -43,9 +43,15 @@ const activities = {
     return {jobId, status:"needs_attention", detail:"Recorded blocker.", objective:"fixture"};
   },
   async loadJobMemory(roomId) { return memory(roomId); },
-  async modelStep({messages,tools,roomLayout}) {
+  async modelStep({messages,tools,roomLayout,truncationRetries}) {
     const room = messages[roomLayout.stateIndex].content;
     const result = text => ({text,calls:[]});
+    if (room === "truncated-job") {
+      if (!messages.some(m=>m.role==="tool" && m.name==="shell")) return call("shell",{command:"fixture"});
+      if (messages.some(m=>m.role==="user" && m.content.includes("finish from the existing file"))) return result("Recovered");
+      truncatedAttempts.push(truncationRetries ?? 0);
+      throw ApplicationFailure.nonRetryable("Model output was truncated","ModelOutputError");
+    }
     if (room === "long-job") {
       assert.ok(!tools.some(t => t.name === "record_progress"));
       assert.ok(!messages.some(m => typeof m.content === "string" && /record_progress|before round 24/.test(m.content)));
@@ -90,6 +96,7 @@ async function waitFor(predicate, label) {
   }
 }
 const handles = [];
+const truncatedAttempts = [];
 let worker, run;
 async function startWorker() {
   worker = await Worker.create({connection:native, taskQueue:queue, workflowBundle:bundle, activities});
@@ -148,6 +155,17 @@ try {
   const initialRun = client.workflow.getHandle(longJob.workflowId,longJob.firstExecutionRunId);
   assert.ok((await initialRun.fetchHistory()).events.some(e => e.workflowExecutionContinuedAsNewEventAttributes));
   assert.equal(toolOps.filter(([id,name]) => id === "long-job" && name === "shell").length,27);
+
+  const truncated = await client.workflow.start("JobWorkflow",{workflowId:queue+"/truncated",taskQueue:queue,
+    args:[{roomId:"truncated-job",jobId:"truncated-job/1",objective:"edit a file"}]});
+  handles.push(truncated);
+  await waitFor(()=>jobStates.some(s=>s.roomId==="truncated-job" && s.status==="waiting"),"resumable truncation");
+  assert.deepEqual(truncatedAttempts,[0,1,2]);
+  assert.equal((await truncated.describe()).status.name,"RUNNING");
+  await truncated.signal("steer",{id:"narrower",text:"finish from the existing file",reportRejection:true});
+  await truncated.result();
+  assert.equal(jobStates.at(-1).detail,"Recovered");
+  assert.equal(toolOps.filter(([id,name])=>id==="truncated-job" && name==="shell").length,1);
 
   for (const [name,kind] of [["notification","job_result"],["closed","inbound"]]) {
     rooms[name].events.push({seq:1,kind,authorName:"fixture",content:"status"});

@@ -16,7 +16,7 @@ export interface Activities {
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string }): Promise<void>;
   resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;
-  modelStep(input: ModelStepInput & { jobRoomId?: string }): Promise<ModelStepResult>;
+  modelStep(input: ModelStepInput & { jobRoomId?: string; truncationRetries?:number }): Promise<ModelStepResult>;
   toolStep(input: RoomInput & {
     jobId?: string;
     operationId: string;

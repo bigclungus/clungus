@@ -73,7 +73,7 @@ export function activitiesFor(
             if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
             return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
           })
-        }, images)
+        }, images, input.truncationRetries)
       } catch (error) {
         outcome = error instanceof Error ? error.constructor.name : 'error'
         if (error instanceof InferenceCapacityError)
