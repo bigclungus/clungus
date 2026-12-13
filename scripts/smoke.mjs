@@ -39,7 +39,7 @@ const banter = "the pigeon union is meeting again";
 const deliveries = [];
 const shellDir = await mkdtemp(join(tmpdir(),"clungus-stop-"));
 const stopTarget = "discord:"+parent.channelId+"/stop-fixture";
-const stopCommand = "echo $$ > shell.pid; sleep 180 & echo $! > child.pid; echo 'fixture build is compiling'; wait";
+const stopCommand = "grep -n 'fixture-private-pattern' /dev/null || true; echo $$ > shell.pid; sleep 180 & echo $! > child.pid; echo 'fixture build is compiling'; wait";
 const diffCommand = "git -c color.ui=false diff --no-index -- before.ts after.ts";
 const working = new Set();
 const gate = Promise.withResolvers();

@@ -21,7 +21,11 @@ export type CardHandler = (req:CardRequest)=>Promise<string|CardHistory>
 
 const prefix='jc:'
 const key=(action:Action,id:string)=>prefix+action+':'+id
-const safe=(text:string,max:number)=>text.replace(/[\r\n\s]+/g,' ').replace(/([*_~|\x60\\<>])/g,'\\$1').slice(0,max)
+const safe=(text:string,max:number)=>{
+  const flat=text.replace(/\s+/g,' ').trim()
+  const clipped=flat.length>max ? flat.slice(0,max-1).replace(/\s+\S{0,15}$/,'')+'…' : flat
+  return clipped.replace(/([*_~|\x60\\<>])/g,'\\$1')
+}
 const line=(s:CardStep)=>(s.step ? s.step+'. ' : '')+safe(s.command,100)+' · '+safe(s.outcome,25)
 
 export function cardPayload(view:CardView) {

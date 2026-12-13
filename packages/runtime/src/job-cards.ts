@@ -61,7 +61,7 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     await assertAllowed(db,'discord:'+route.channelId)
     const active=activeJob(row.status)
     const status=active && row.stopping ? 'stopping' : row.status
-    const version=row.version+'/'+status
+    const version='2/'+row.version+'/'+status
     if (row.message && row.rendered===version) return
     // Store the attempted creation before the network write; an uncertain send
     // can then be found by its stable button identity after any length of outage.

@@ -64,6 +64,8 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
   const live=messages.find(m=>m.id===target.message_id)
   assert.equal(live.flags,MessageFlags.IsComponentsV2)
   assert.match(JSON.stringify(live.components),/Running/)
+  assert.ok(live.components[0].components[0].content.includes('grep -n … /dev/null'))
+  assert.ok(!live.components[0].components[0].content.includes('fixture-private-pattern'))
   const controls=live.components[0].components[1].components
   assert.deepEqual(controls.map(b=>b.label),['View steps','Steer','Stop'])
 

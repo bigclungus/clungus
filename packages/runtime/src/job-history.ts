@@ -100,6 +100,23 @@ function cardCommand(name:string,args:Record<string,unknown>) {
   if (name!=='shell' || typeof args.command!=='string') return actionLabel(name,args)
   const line=args.command.trim().replace(/^cd\s+[\w./~-]+\s*&&\s*/,'')
   const program=/^(?:[\w./-]+\/)?([a-zA-Z][\w.-]{0,45})(?=\s|$)/.exec(line)?.[1]
+  // Search literals can be credentials or user text. Keep the flags and the
+  // target paths so consecutive searches can still be distinguished in Discord.
+  const search=/^(grep|rg)\s+((?:(?:-[nriIHhFElwoxsRalv]+|--files|--line-number|--ignore-case|--fixed-strings)\s+)*)(.*)$/.exec(line.split('\n',1)[0]!)
+  if (search) {
+    const flags=search[2]!.trim()
+    const filesOnly=flags.split(/\s+/).includes('--files')
+    const rest=search[3]!
+    const pattern=/^(?:'[^']*'|"(?:\\.|[^"\\])*"|[^\s;"'|&<>]+)(?=\s|$)\s*/.exec(rest)
+    if (rest.startsWith('-') || (!filesOnly && !pattern)) return search[1]!
+    const operands=filesOnly ? rest : rest.slice(pattern![0].length)
+    const paths:string[]=[]
+    for (const token of operands.split(/[\s;&|<>]+/)) {
+      if (!token || paths.length===2 || !/^(?:\.{1,2}|\/?(?:[\w.-]+\/)+[\w.-]*|[\w.-]+\.(?:md|css|html|svg|json|[cm]?js|tsx?|rs|py|sh|yaml|yml|toml))$/.test(token)) break
+      paths.push(token.length>64 ? '…'+token.slice(-63) : token)
+    }
+    return [search[1],flags,filesOnly?'':'…',...paths].filter(Boolean).join(' ')
+  }
   const verb=/^(git|npm|pnpm|cargo|temporal|systemctl|clungus-app)\s+(status|diff|log|test|build|run|check|schedule|workflow|publish|list|show|is-active)\b(?:\s+(build|test|check|dev|list|describe|show)\b)?/.exec(line)
   if (verb) return verb[0]
   const label=actionLabel(name,args)
