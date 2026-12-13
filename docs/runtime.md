@@ -4,6 +4,8 @@ Discord chat reads the room and its job records. In shell-enabled rooms, chat an
 
 For recurring work, put the executable in the persistent workspace and use the registered `RunCommand` workflow on the `clungus-jobs` queue. The platform manual gives the full `temporal schedule create` command and its JSON input. Verify the first occurrence and its resulting artifact. [Schedule a command](../packages/platform/README.md#schedule-a-command)
 
+For a broken schedule, a shell-enabled job can call `inspect_temporal` with the schedule ID. It reads the live occurrence, retry state, and last activity failure. The harness keeps a small set of unresolved diagnostics with their original step numbers across prompt repacking and Temporal continuation. After a change, verify the actual run and its output. Job inference logs record window size, response reserve, and counts of tool results and diagnostic notes sent, without prompt text.
+
 ## Build and deploy from a job
 
 The local `work` branch starts at the operator release. The `operator/base` ref tracks later operator deployments. Local commits and uncommitted work survive an operator update. Commit the intended changes, then run:

@@ -52,6 +52,7 @@ export interface InferenceTiming {
   stopReason:string;
   reasoningEffort?:ReasoningEffort;
   receivedThinking?:boolean;
+  prompt?:{window:number;reservedOutput:number;inputToolResults:number;sentToolResults:number;sentDiagnosticNotes:number};
   usage?:{input:number; output:number; cacheRead:number; cacheWrite:number};
 }
 
@@ -167,7 +168,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     }
     const hasImages = packed.messages.some(message => message.role === "tool" && message.image);
     const countRendered = input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp";
-    const context = normalizeContext({ messages: await Promise.all(roomMessagesForInference(packed).map(message => toPiMessage(message, model, loadImage))), tools });
+    const rendered=roomMessagesForInference(packed);
+    const context = normalizeContext({ messages: await Promise.all(rendered.map(message => toPiMessage(message, model, loadImage))), tools });
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
@@ -214,6 +216,9 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     const {input:inputTokens,output,cacheRead,cacheWrite,totalTokens} = assistant.usage;
     observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,...effort,
       receivedThinking:assistant.content.some(block => block.type === "thinking" && !!block.thinking),
+      ...(kind==="job" && {prompt:{window,reservedOutput:maxTokens,inputToolResults:input.messages.filter(m=>m.role==="tool").length,
+        sentToolResults:rendered.filter(m=>m.role==="tool").length,sentDiagnosticNotes:rendered.filter(m=>
+          m.role==="user" && m.content.startsWith("Unresolved diagnostics from this job's tool receipts.")).length}}),
       ...(totalTokens > 0 && {usage:{input:inputTokens,output,cacheRead,cacheWrite}})});
     signal.throwIfAborted();
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {

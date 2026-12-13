@@ -21,10 +21,10 @@ import { isForegroundHandoff } from "../../core/src/job-card.js";
 import type { Activities, JobStatus } from "./activities.js";
 import { fileTools, isFileTool } from "./file-tools.js";
 import { actionLabel, toolReceipt } from "./job-progress.js";
-import { boundJobExchange, emptyObservations, fallbackDigest, headTail, isUnchangedJobRead, jobEvidence, observeWork, workTally,
-  type JobDigest, type JobObservations } from "./job-context.js";
+import { boundJobExchange, emptyObservations, fallbackDigest, headTail, isUnchangedJobRead, jobEvidence, observeWork, recordJobDiagnostic, workTally,
+  type JobDiagnostic, type JobDigest, type JobObservations } from "./job-context.js";
 import { ownJobHistoryTool } from "./tools.js";
-import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob, stopJobTool } from "./tools.js";
+import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob, stopJobTool, temporalInspectionTool } from "./tools.js";
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack, repeatedNoticeDraft } from "./context.js";
 import { backgroundRequests, participationChoice, participationDecision, participationTranscript } from "./discord-participation.js";
@@ -892,6 +892,7 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
 }
 
 interface JobCheckpoint {
+  diagnostics?:JobDiagnostic[];
   outcomeReview?:string;
   digest?: JobDigest;
   observations?: JobObservations;
@@ -955,6 +956,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   const blocks = checkpoint?.blocks ?? [];
   let digest = checkpoint?.digest ?? {summary:"",evidence:[]};
   let observations = checkpoint?.observations ?? emptyObservations();
+  const diagnostics = checkpoint?.diagnostics ?? [];
   let outcomeReview = checkpoint?.outcomeReview;
   let restorePreviousRuns = !!checkpoint?.round && !checkpoint.digest;
   let round = checkpoint?.round ?? 0;
@@ -983,6 +985,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       if (refreshAfterWait || runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
         continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance,
           ...((digest.evidence.length || digest.summary) && {digest}),
+          ...(diagnostics.length && {diagnostics}),
           ...(Object.keys(observations.counts).length && {observations}),
           ...(outcomeReview && {outcomeReview}),
           ...(capacityFailures && { capacityFailures }), progress, lastOutcome, idleRounds, truncations,
@@ -1026,6 +1029,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const visible = managed && patched("live-job-activity-v1");
       const retainJobContext = managed && patched("job-working-context-v1");
       const reviewRepeats = retainJobContext && patched("job-repeated-observation-review-v1");
+      const pinDiagnostics = retainJobContext && patched("job-pin-runtime-evidence-v1");
       const currentSteering = guidance.length && patched("job-steering-turn-boundary-v1") ? guidance.at(-1) : undefined;
       if (retainJobContext && restorePreviousRuns) {
         restorePreviousRuns=false;
@@ -1052,6 +1056,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           legacyCheckpoints
             ? "Chat delivers your outcome. Save a private record_progress checkpoint when you verify a change, including artifact paths and your next action. If blocked, report the specific blocker."
             : "Work toward the objective and verify the deliverable before reporting it. If a tool keeps giving you the same information, change approach. Use wait_for_input when you need help or are waiting for an external event. Chat delivers your outcome.",
+          pinDiagnostics && "For a broken schedule, inspect_temporal shows the live occurrence and failing activity. Use live errors to choose the next edit or check. After editing, run the cheapest build or execution check before reading more source. Verify the actual artifact or service outcome before finishing.",
           input.previousResult && "Previous attempt: " + input.previousResult,
           retainJobContext && round > 0 && "Use read_job_history for this job's full trail before repeating an earlier investigation. The current step is " + (round+1) + ".",
           digest.summary && "Earlier working notes (verify against original receipts):\n" + digest.summary,
@@ -1067,6 +1072,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         ].filter(Boolean).join("\n")});
         if (legacyCheckpoints && idleRounds >= 24) throw ApplicationFailure.nonRetryable("No new checkpoint after 24 tool rounds.", "JobStalled");
       }
+      if (pinDiagnostics && diagnostics.length) messages.push({role:"user",content:
+        "Unresolved diagnostics from this job's tool receipts. These are prior observations. Confirm the current state after changing it.\n"+
+        diagnostics.map(d=>`Step ${d.step}: ${d.text}`).join("\n")});
       if (currentSteering) {
         const older=guidance.slice(0,-1).map(update=>update.text);
         if (older.length) messages.push({role:"user",content:"Earlier room guidance, in order:\n"+excerpt(older.join("\n"),2500)});
@@ -1084,6 +1092,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const filesAvailable = patched("job-workspace-file-tools-v1");
       if (filesAvailable) tools = [...tools,...fileTools];
       if (retainJobContext) tools = [...tools,ownJobHistoryTool];
+      if (pinDiagnostics) tools = [...tools,temporalInspectionTool];
       const threadActions = input.roomId.startsWith("discord:") && patched("job-progress-threads-v1") &&
         !(isForegroundHandoff(input.roomId,input.jobId) && patched("foreground-handoff-inline-v1"));
       if (threadActions) tools = [...tools,createThreadTool,jobThreadUpdateTool];
@@ -1149,7 +1158,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         return;
       }
       if (legacyCheckpoints) idleRounds++;
-      if (outcomeReview && !pending.length && step.calls.every(call=>isUnchangedJobRead(observations,call))) {
+      if (outcomeReview && !pending.length && step.calls.every(call=>isUnchangedJobRead(observations,call,pinDiagnostics))) {
         const reason="Paused after requesting the same checks again. "+outcomeReview+" Send guidance to resume.";
         await db.jobState({...input,status:"waiting",detail:reason,waitRound:round});
         waiting={reason};
@@ -1184,6 +1193,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         const operationId = `${input.jobId}/step/${round}/${index}`;
         if (retainJobContext && call.name === ownJobHistoryTool.name)
           return history.toolStep({roomId:input.roomId,jobId:input.jobId,operationId,name:call.name,args:call.args});
+        if (pinDiagnostics && call.name === temporalInspectionTool.name)
+          return quickHistory.toolStep({roomId:input.roomId,jobId:input.jobId,operationId,name:call.name,args:call.args});
         if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args,input.jobId)).receipt;
         if (threadActions && call.name === jobThreadUpdateTool.name)
           return history.toolStep({roomId:input.roomId,jobId:input.jobId,operationId,name:call.name,args:call.args});
@@ -1230,7 +1241,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         recentActions.push(toolReceipt(label,call.name,typeof output === "string" ? output : "",failed));
         if (recentActions.length > 3) recentActions.shift();
         if (retainJobContext && typeof output === "string") {
-          repeatedReads = observeWork(observations,round+1,call.name,call.args,output,reviewRepeats) ?? repeatedReads;
+          if (pinDiagnostics) recordJobDiagnostic(diagnostics,round+1,call.name,call.args,output);
+          repeatedReads = observeWork(observations,round+1,call.name,call.args,output,reviewRepeats,pinDiagnostics) ?? repeatedReads;
           if (reviewRepeats && !observations.warning) repeatedReads=undefined;
         }
       } : undefined);

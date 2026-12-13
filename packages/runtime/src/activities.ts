@@ -15,6 +15,7 @@ import type { Store } from '../../storage/src/index.js'
 import type { Activities } from '../../workflows/src/activities.js'
 import { editPersona, PersonaInputError, personaMessages, readPersona } from './persona.js'
 import { summarizeJobContext } from './job-compaction.js'
+import { inspectTemporal } from './temporal-inspection.js'
 
 function recentImages(messages: HarnessMessage[]) {
   const seen = new Set<string>()
@@ -105,7 +106,7 @@ export function activitiesFor(
       try {
         const { messages, images } = recentImages(input.messages)
         const workspaceRoom = kind === 'job' ? input.jobRoomId : input.foregroundRoomId
-        const workspaceTools = workspaceRoom !== undefined && input.tools.some(t => t.name === 'shell' || isFileTool(t.name))
+        const workspaceTools = workspaceRoom !== undefined && input.tools.some(t => t.name === 'shell' || isFileTool(t.name) || t.name === 'inspect_temporal')
         const restriction = workspaceTools ? await shellRestriction(workspaceRoom) : undefined
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           admitted = Date.now()
@@ -120,7 +121,7 @@ export function activitiesFor(
             prefix.push({role:'system',content:'Chat can use Bash and file tools in the same workspace as jobs. Start known long work as a background job. '+shellGuide})
           const layout = input.roomLayout
           const result=await inferOnBackend(backend, {
-            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && !isFileTool(t.name)) : input.tools,
+            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && t.name !== 'inspect_temporal' && !isFileTool(t.name)) : input.tools,
             messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
           }, signal, async image => {
@@ -152,6 +153,12 @@ export function activitiesFor(
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args, servedModel,modelSource,turnCursor }) {
+      if (name==='inspect_temporal' && kind==='job' && jobId && client) {
+        const restriction=await shellRestriction(roomId)
+        if (restriction) return restriction
+        await assertAllowed(control,roomId,jobId)
+        return inspectTemporal(client,args)
+      }
       if (name === 'read_job_history' && kind === 'job' && jobId) {
         if ('jobId' in args && args.jobId !== jobId) return 'Only this job’s work log is accessible.'
         if (!client) throw new Error('Job history service unavailable.')

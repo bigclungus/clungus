@@ -45,7 +45,7 @@ export const roomMemoryTools = [
 export const jobMemoryTools = [...recall, ...jobTools.slice(history.length)];
 
 export const startRequestedJob = tool("start_job",
-  "Start a background action or investigation requested by a current human message. Answer ordinary questions, jokes and status requests yourself. Use its sourceSeq. Deliverable is its 1-based position (normally 1); keep it stable. For an explicit retry, set retryOf to the failed job ID. Steer running work instead.",
+  "Start a background action or investigation requested by a current human message. Pass their desired result, explicit constraints, source references, and how to verify success. Leave implementation choices to the job unless a human specified them. Answer ordinary questions, jokes and status requests yourself. Use its sourceSeq. Deliverable is its 1-based position (normally 1); keep it stable. For an explicit retry, set retryOf to the failed job ID. Steer running work instead.",
   { sourceSeq:{type:"integer"}, deliverable:{type:"integer"}, retryOf:text, objective:text }, ["objective","sourceSeq"]);
 
 export const startThreadedJob = {
@@ -94,6 +94,10 @@ export const jobHistoryTool = tool("read_job_history",
 export const ownJobHistoryTool = tool("read_job_history",
   "Read this job's original actions and tool results, including earlier runs. Search using query. Pass a matching runId and query to get event IDs, then runId and eventId to expand an event. For large shell output pass outputRef from outputArchive.ref with an optional byte offset.",
   {runId:text,before:{type:"integer"},after:{type:"integer"},eventId:{type:"integer"},offset:{type:"integer"},query:text,runOffset:{type:"integer"},outputRef:text});
+
+export const temporalInspectionTool = tool("inspect_temporal",
+  "Read live Temporal evidence. For a broken schedule, supply scheduleId first. Returns timing, the latest occurrence and its failing or pending activity. For a known run supply workflowId. Use the activity failure to choose a concrete repair and verify a new run. This reads state only.",
+  {scheduleId:text,workflowId:text});
 
 export const jobThreadUpdateTool = tool("post_thread_update",
   "Post a verified milestone in this job's progress thread. Jobs started in a thread use that thread. Send a new result or a useful change, then continue working. Your final result goes to the thread automatically.",
