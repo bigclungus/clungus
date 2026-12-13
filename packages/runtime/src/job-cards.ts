@@ -141,4 +141,3 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     }
   }}
 }
-

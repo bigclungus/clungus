@@ -101,13 +101,14 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
     for(const m of messages) assert.deepEqual(m.components[0].components[1].components.map(b=>b.disabled),[false,true,true])
     assert.match((await press(target,'stop')).content,/already cancelled/)
     const firstPage=await press(blue,'view')
-    assert.match(firstPage.content,/read_history/)
+    assert.ok(firstPage.content.includes('read\\_history'))
     const older=firstPage.components[0].toJSON().components[0]
     assert.equal(older.label,'Older steps')
     const oldPage=await press(blue,'page',{key:older.custom_id})
-    assert.match(oldPage.content,/read_history/)
+    assert.ok(oldPage.content.includes('read\\_history'))
     assert.ok(oldPage.content.length<firstPage.content.length)
+    const latest=oldPage.components[0].toJSON().components.find(b=>b.label==='Latest steps')
+    assert.equal((await press(blue,'page',{key:latest.custom_id})).content,firstPage.content)
     console.log('Job cards caught up both existing jobs, recovered a lost Discord ACK, edited in place, routed steps, steering and stop, and retained the final notification.')
   } finally {adapter.close()}
 }
-

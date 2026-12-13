@@ -121,4 +121,3 @@ export function discordJobCards(client:Client, verifyRoute:(route:Route)=>Promis
     }
   }
 }
-

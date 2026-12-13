@@ -22,4 +22,3 @@ export interface CardView {
 }
 
 export const activeJob = (status: string) => status === 'running' || status === 'waiting'
-
