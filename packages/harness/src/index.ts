@@ -25,7 +25,8 @@ export type HarnessMessage =
   | { role: "tool"; id: string; name: string; content: string; isError?: boolean; image?: DiscordImageRef };
 
 export interface ModelStepInput {
-  purpose?: "participation";
+  latestSteeringAtEnd?: boolean;
+  purpose?: "participation" | "background_requests";
   round?: number;
   kind?: "chat" | "job" | "maintenance";
   messages: HarnessMessage[];
@@ -37,7 +38,7 @@ export interface ModelStepResult {
   text: string;
   calls: { id: string; name: string; args: Record<string, unknown> }[];
   assistant: AssistantMessage;
-  route: { endpoint: string; provider: Backend["provider"]; model: string; api: string };
+  route: { endpoint: string; provider: Backend["provider"]; model: string; api: string; relayPool?: string };
 }
 
 export class ModelOutputError extends Error {}
@@ -154,11 +155,13 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
       throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
     }
     const hasImages = packed.messages.some(message => message.role === "tool" && message.image);
+    const countRendered = input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp";
     const context = normalizeContext({ messages: await Promise.all(roomMessagesForInference(packed).map(message => toPiMessage(message, model, loadImage))), tools });
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
       apiKey, maxRetries: 0, transport: "sse", signal, ...(input.kind === "maintenance" && {maxTokens}),
+      ...(input.purpose === "background_requests" && {toolChoice:"required"}),
       fetch: async (request, init) => {
         const http = await globalThis.fetch(request, { ...init, redirect: "error" });
         // Some adapters return an assistant error before invoking onResponse.
@@ -166,13 +169,18 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
         return http;
       },
       onResponse: metadata => { response = metadata; },
-      ...(input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp" && {
+      ...((backend.relayPool || countRendered) && {
         onPayload: async (payload: unknown) => {
-          const count = await renderedTokenCount(backend, payload, apiKey, signal);
-          if (count !== undefined && count + maxTokens + 32 > model.contextWindow) {
-            excess = count + maxTokens + 32 - model.contextWindow;
-            throw new Error("Rendered room prompt exceeds this backend's context window");
+          const wire = backend.relayPool ? { ...payload as object,
+            model: model.id === "auto" ? backend.relayPool : `pool:${backend.relayPool}:${model.id}` } : payload;
+          if (countRendered) {
+            const count = await renderedTokenCount(backend, wire, apiKey, signal);
+            if (count !== undefined && count + maxTokens + 32 > model.contextWindow) {
+              excess = count + maxTokens + 32 - model.contextWindow;
+              throw new Error("Rendered room prompt exceeds this backend's context window");
+            }
           }
+          return wire;
         },
       }),
     };
@@ -256,5 +264,6 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   }
   return { text, calls, assistant, route: {
     endpoint: backend.id, provider: backend.provider, model: model.id, api: model.api,
+    ...(backend.relayPool && {relayPool:backend.relayPool}),
   } };
 }

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { accessSync, constants, statSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -20,6 +21,25 @@ export interface CommandResult {
 
 const timeoutMs = 5 * 60_000;
 const maxOutputBytes = 48 * 1024;
+
+/** Capture the job worker's actual toolchain once when binding its activities. */
+export function shellToolGuide(): string {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const extensions = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD").split(";") : [""];
+  const tools = ["node", "python3", "perl", "rg", "grep", "sed", "awk", "jq", "git", "curl", "pnpm", "xmllint"];
+  const available = tools.filter(tool => dirs.some(dir => extensions.some(ext => {
+    const file = path.join(dir, tool + ext);
+    try {
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch { return false; }
+  })));
+  if (!available.length) return "";
+  const missing = ["python3", "perl", "rg"].filter(tool => !available.includes(tool));
+  const preferred = available.includes("node") && !available.includes("python3") ? " Use node for scripts." : "";
+  return "Available shell programs include " + available.join(", ") + "." + preferred +
+    (missing.length ? " Missing from PATH: " + missing.join(", ") + "." : "");
+}
 
 function failed(output: string): CommandResult {
   return { status: "failed", exitCode: null, output };

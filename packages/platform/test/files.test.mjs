@@ -22,9 +22,16 @@ test('workspace tools preserve bytes, serialize edits and replay mutation receip
   const edit = (id, edits) => runFileTool('edit_file', { path, edits }, id);
   assert.equal((await edit('ambiguous', [{ oldText: 'Third.', newText: 'X' }, { oldText: 'Second.', newText: 'Y' }])).status, 'failed');
   assert.equal(await readFile(join(root, path), 'utf8'), original);
+  const miss = await edit('missing', [{ oldText: 'xxxThird.', newText: 'X' }, { oldText: 'Second.', newText: 'Y' }]);
+  assert.equal(miss.status, 'failed');
+  const nearby = await edit('missing-boundary', [{ oldText: '}Third.', newText: 'X' }]);
+  assert.match(nearby.output, /Original text near the unique fragment/);
+  assert.ok(nearby.output.includes('Second.\r\nThird.'));
   const replaceFirst = [{ oldText: 'Look at "First".', newText: 'First!' }];
   const [a, b] = await Promise.all([edit('first', replaceFirst), edit('third', [{ oldText: 'Third.', newText: 'Done.' }])]);
   assert.equal(a.status, 'completed');
+  assert.match(a.output, /CRLF line endings were retained/);
+  assert.match(a.output, /Line 1 replacement:/);
   assert.equal(b.status, 'completed');
   assert.deepEqual(await edit('first', replaceFirst), a);
   assert.equal((await edit('first', [{ oldText: 'Done.', newText: 'Wrong.' }])).status, 'failed');

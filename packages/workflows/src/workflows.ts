@@ -25,8 +25,8 @@ import { boundJobExchange, emptyObservations, fallbackDigest, jobEvidence, obser
 import { ownJobHistoryTool } from "./tools.js";
 import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob, stopJobTool } from "./tools.js";
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
-import { bytes, excerpt, pack } from "./context.js";
-import { participationChoice, participationTranscript } from "./discord-participation.js";
+import { bytes, excerpt, pack, repeatedNoticeDraft } from "./context.js";
+import { backgroundRequests, participationChoice, participationTranscript } from "./discord-participation.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
 import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
@@ -220,7 +220,8 @@ async function toolRound(step: ModelStepResult, invoke: BoundCall,
       output = await invoke(call, index);
     } catch (error) {
       if (isCancellation(error) || error instanceof UncertainEffect) throw error;
-      output = error instanceof Error ? error.message : "Tool failed.";
+      const failure = modelFailure(error);
+      output = failure?.type === "ToolInputError" ? failure.message : error instanceof Error ? error.message : "Tool failed.";
       isError = true;
     }
     afterCall?.(call,output,isError);
@@ -315,10 +316,13 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
         (!!event.priorPublicUpdate && patched("room-job-already-reported-v1"))));
   }
   const handled = rows.filter(row=>row.seq<=cursor);
+  const requests = handled.filter(row=>row.kind==="inbound").map(row=>({
+    seq:row.seq,authorName:row.authorName,content:excerpt(row.content,1400)
+  }));
   const participation = canStaySilent && room.memory && !handled.some(row=>row.metadata?.attachments?.length)
     ? participationTranscript(handled,room.memory.recent,room.memory.references) : undefined;
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
-    recovered: false, canStaySilent, stopNotice, participation, sources:handled.filter(row=>row.kind==="inbound").map(row=>row.seq) };
+    recovered: false, canStaySilent, stopNotice, participation, requests, sources:requests.map(row=>row.seq) };
 }
 
 const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
@@ -336,6 +340,8 @@ interface WaitingTurn {
   batch: ReturnType<typeof roomBatch>;
   exchanges: HarnessMessage[][];
   joined?:boolean;
+  backgroundSources?:number[];
+  reviewingStep?:ModelStepResult;
 }
 
 function nextAttachmentPage(exchanges: HarnessMessage[][]) {
@@ -424,7 +430,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
     const allowUpdate = !notificationOnly && !updated && !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
     if (allowUpdate) tools = [...tools, sendUpdateTool];
     const instructions: HarnessMessage = {role:"system", content:chatInstructions +
-      (quick ? " Handle quick recall or image questions in one lookup round with at most two reads. Delegate deeper investigation to a background job, then return to the conversation." : "") +
+      (quick ? " Use the available context to answer ordinary questions, make jokes, and report job status yourself. Use quick lookups when you need them. Delegate extended work someone asks you to perform." : "") +
       (allowSilence && batch.canStaySilent && !notificationOnly ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
       (managed ? " You handle public updates. Use existing room jobs for status or steering. Running means the worker is active; claim a schedule exists, a site was published, or a job was restarted only with a receipt for that specific action. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "") +
       (notificationOnly ? " This batch contains job notifications only. Report the recorded outcome or blocker briefly. A waiting job can resume on guidance. A closed job retains its history. Only describe follow-up work as underway if you have a receipt that it started." : "") +
@@ -434,7 +440,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
           ? sourceInstructions : recallInstructions }],
           [messages[2]!], exchanges, tools)
       : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
-    const step = await model.modelStep(managed ? {...prompt,round} : prompt);
+    if (turn.backgroundSources?.length===0) prompt.tools = prompt.tools.filter(t=>t.name!=="start_job");
+    const step = turn.reviewingStep ?? await model.modelStep(managed ? {...prompt,round} : prompt);
     if (!step.calls.length) {
       return step.text;
     }
@@ -449,11 +456,37 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       continue;
     }
     if (finishOnly) break;
+    const readBeforeDelegating = exchanges.some(block=>block.some(m=>m.role==="tool" &&
+      (lookupTools.has(m.name) || m.name===jobHistoryTool.name)));
+    if (readBeforeDelegating && batch.requests?.length && batch.memory && !turn.backgroundSources &&
+        step.calls.some(c=>c.name==="start_job") && patched("discord-background-request-v1")) {
+      // Hold this decision across 429s. Nothing from the proposed round runs until
+      // the current humans' request has been classified, including thread creation.
+      turn.reviewingStep = step;
+      const proposals = step.calls.filter(c=>c.name==="start_job").map(c=>({
+        sourceSeq:c.args.sourceSeq,objective:excerpt(String(c.args.objective ?? ""),650)
+      }));
+      const review = backgroundRequests(batch.requests,batch.memory.recent,batch.memory.references ?? [],proposals);
+      try {
+        const classified = await model.modelStep(review);
+        const call = classified.calls.length===1 && classified.calls[0];
+        const assignments = call && call.name==="assign_work" && call.args.assignments;
+        turn.backgroundSources = Array.isArray(assignments) ? batch.sources.filter(seq=>
+          !assignments.some(a=>a?.seq===seq && a.executor==="chat")) : batch.sources;
+      } catch (error) {
+        if (modelFailure(error)?.type!=="ModelOutputError") throw error;
+        turn.backgroundSources = batch.sources;
+      }
+      turn.reviewingStep = undefined;
+    }
     if (allowReply && step.calls.some(call => call.name === replyToMessageTool.name)) {
       let reply: {text: string; replyToId: string} | undefined;
       const block = await toolRound(step, async ({args}) => {
         if (step.calls.length !== 1) throw new Error("Call reply_to_message alone. No actions were dispatched.");
-        const {seq, messageId, text} = args;
+        const {messageId, text} = args;
+        let seq = args.seq;
+        if (seq===undefined && messageId===undefined && batch.sources?.length===1 && patched("discord-single-reply-target-v1"))
+          seq = batch.sources[0];
         if (typeof text !== "string" || !text.trim()) throw new Error("Supply your full reply text.");
         if ((seq === undefined) === (messageId === undefined) ||
             (seq !== undefined && !(typeof seq === "number" && Number.isInteger(seq) && seq > 0 && seq <= 2147483647)) ||
@@ -513,6 +546,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
           job.jobId = `${input.roomId}/${source}/task/${item}`;
           const existing = await db.lookupJob(input.roomId, job.jobId);
           if (existing) return `Existing job ${job.jobId}: ${existing.status}. ${existing.detail}`;
+          if (turn.backgroundSources && !turn.backgroundSources.includes(source))
+            throw new Error("This message calls for a chat reply. Handle the question, joke or existing job status here. No background job was started.");
           if (call.args.retryOf !== undefined) {
             const parent = requiredText(call.args,"retryOf");
             const previous = await db.lookupJob(input.roomId,parent,true);
@@ -663,7 +698,12 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       response = failureReply(error);
     }
     await gate.wait();
-    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...(typeof response === "string" ? {text: response} : response) });
+    const final = typeof response === "string" ? {text: response} : response;
+    if (input.roomId.startsWith("discord:") && turn.batch.sources?.length === 0 && !turn.batch.recovered) {
+      const draft = repeatedNoticeDraft(final.text, turn.exchanges);
+      if (draft !== undefined && patched("discord-repeated-job-notice-v1")) final.text = draft;
+    }
+    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...final });
     turn = undefined;
     failures = 0;
     dirty = true; // Drain any remaining page, including messages received during this turn.
@@ -799,6 +839,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const managed = patched("job-progress-recovery-v1");
       const visible = managed && patched("live-job-activity-v1");
       const retainJobContext = managed && patched("job-working-context-v1");
+      const currentSteering = guidance.length && patched("job-steering-turn-boundary-v1") ? guidance.at(-1) : undefined;
       if (retainJobContext && restorePreviousRuns) {
         restorePreviousRuns=false;
         try {
@@ -810,7 +851,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         // This activity has no tools. Failed or preempted maintenance never
         // drops the underlying receipts or reruns any work.
         let summary: string | null = null;
-        try { summary = await compactor.compactJobContext({...digest,objective:input.objective}); }
+        const activeObjective=currentSteering ? currentSteering.text+"\nOriginal objective: "+input.objective : input.objective;
+        try { summary = await compactor.compactJobContext({...digest,objective:activeObjective}); }
         catch (error) { if (isCancellation(error)) throw error; }
         digest.summary = summary || fallbackDigest(digest);
         digest.evidence = [];
@@ -836,7 +878,12 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         ].filter(Boolean).join("\n")});
         if (legacyCheckpoints && idleRounds >= 24) throw ApplicationFailure.nonRetryable("No new checkpoint after 24 tool rounds.", "JobStalled");
       }
-      if (guidance.length) {
+      if (currentSteering) {
+        const older=guidance.slice(0,-1).map(update=>update.text);
+        if (older.length) messages.push({role:"user",content:"Earlier room guidance, in order:\n"+excerpt(older.join("\n"),2500)});
+        messages.push({role:"user",content:"Explicit job guidance from the room. This latest request can narrow the original objective. " +
+          "Use existing receipts. Finish when the current request is answered, including when verification shows the original work is incomplete.\n\n"+currentSteering.text});
+      } else if (guidance.length) {
         messages.push({ role: "user", content: (earlierGuidance
           ? "Earlier guidance is available in the original room history. "
           : "") + "Explicit job guidance in chronological order:\n" + excerpt(JSON.stringify(guidance), 4_000) });
@@ -864,7 +911,12 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
               messages.slice(2), blocks, tools)
           : { messages: pack(messages, blocks), tools };
-        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId, ...(managed && {round}) });
+        if (currentSteering && !memory) {
+          const [latest]=prompt.messages.splice(messages.length-1,1);
+          prompt.messages.push(latest!);
+        }
+        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId, ...(managed && {round}),
+          ...(memory && currentSteering && {latestSteeringAtEnd:true}) });
       } catch (error) {
         const cause = modelFailure(error);
         if (managed && cause?.type === "ModelOutputError" && cause.message === "Model output was truncated") {

@@ -68,7 +68,12 @@ function modelResult(text, calls = []) {
 }
 
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
-async function modelStep({ messages, tools, roomLayout }) {
+async function modelStep({ messages, tools, roomLayout, purpose }) {
+  if (purpose === "background_requests") {
+    const pending = JSON.parse(messages.at(-1).content).pending;
+    return modelResult("",[{id:"classify",name:"assign_work",
+      args:{assignments:pending.map(row=>({seq:row[0],executor:row[2]===request ? "worker" : "chat"}))}}]);
+  }
   if (tools.some(tool => tool.name === "shell")) {
     if (messages.some(m=>m.role==="user" && m.content==="inspect the large patch")) {
       const page = messages.find(m=>m.role==="tool" && m.name==="read_job_history");
@@ -225,6 +230,7 @@ try {
   assert.ok(live.pending.some(a=>a.type==="toolStep"));
   assert.ok(live.events.some(e=>e.preview.includes("simulate-long-command")));
   assert.match(await read({},"discord:"+parent.channelId),/No matching job/);
+  await assert.rejects(read({offset:43}),{type:"ToolInputError"});
   workers[0].shutdown();
   await runs[0];
   await message(thread, banter);
@@ -275,6 +281,9 @@ try {
     const archived = JSON.parse(await read({runId:live.runId,query:"returned shell"}));
     const receipt = JSON.parse(await read({runId:live.runId,eventId:archived.events[0].id}));
     assert.equal(JSON.parse(receipt.fragment).output,"done");
+    const status = JSON.parse(await reader.toolStep({roomId,operationId:"status-closed",name:"job_status",args:{jobId:red.job_id}}));
+    assert.equal(status.receiptsRunId,live.runId);
+    assert.ok(status.recentReceipts.some(r=>r.request.includes("simulate-long-command") && JSON.parse(r.result).output==="done"));
   } finally {stopArchive.abort();await scan;}
   assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND source_id=$2",[roomId,jobId+"/wait/0"])).rowCount,0);
   assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND source_id=$2",[roomId,jobId+"/rejected/late-guidance"])).rowCount,1);
@@ -297,7 +306,7 @@ try {
       return "";
     }));
     await until("chat can inspect output while the job is still running",async()=>{
-      const snapshot = JSON.parse(await reader.toolStep({roomId,operationId:"inspect-live",name:"read_job_history",args:{jobId:stopTarget}}));
+      const snapshot = JSON.parse(await reader.toolStep({roomId,operationId:"inspect-live",name:"job_status",args:{jobId:stopTarget}}));
       return snapshot.pending.some(a=>a.shell?.outputTail.includes("fixture build is compiling"));
     });
     await message(thread,"stop the fixture");

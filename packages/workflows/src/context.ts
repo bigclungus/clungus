@@ -23,6 +23,23 @@ export function excerpt(text: string, limit: number): string {
   return text.slice(0, end) + "\n[Excerpt ends here.]";
 }
 
+// A completion lookup can leave a draft in the preceding assistant message.
+// In the observed failure the final text was exactly two copies of that draft.
+export function repeatedNoticeDraft(text: string, exchanges: HarnessMessage[][]): string | undefined {
+  const paragraphs = text.trim().split(/\r?\n\r?\n/);
+  const draft = paragraphs[0];
+  if (paragraphs.length !== 2 || !draft || draft !== paragraphs[1]) return;
+  if (draft.length < 80 || /[\r\n`]|^\s*[-*#+>|~]/.test(draft) ||
+      !/[.!?]\s+\p{L}/u.test(draft) || !/[.!?]$/.test(draft)) return;
+
+  const prior = exchanges.at(-1);
+  if (!prior?.some(m=>m.role === "tool" && !m.isError &&
+      (m.name === "job_status" || m.name === "read_job_history"))) return;
+  const assistant = prior.find(m=>m.role === "model");
+  const prose = assistant?.assistant.content.filter(block=>block.type === "text");
+  if (prose?.length === 1 && prose[0]!.text.trim() === draft) return draft;
+}
+
 export function pack(base: HarnessMessage[], blocks: HarnessMessage[][]): HarnessMessage[] {
   // Reserve 8k of the 32k window for the answer, tool schemas, shared identity and framing.
   let available = 24_000 - bytes(JSON.stringify(base));

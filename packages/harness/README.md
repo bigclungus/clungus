@@ -17,6 +17,8 @@ Every endpoint has a `provider`, `model` and positive integer `slots`. For `open
 
 Cloud API keys default to `OPENAI_API_KEY` and `OPENROUTER_API_KEY`. Set `apiKeyEnv` on an endpoint to name a different environment variable. Compatible endpoints use the specified credential or a fixed placeholder for a keyless server.
 
+An optional sibling file, `<CLUNGUS_INFERENCE_CONFIG>.relay-pools.json`, maps compatible endpoint IDs to named pools on their RelayPool servers. For example, `{"discord-voice":"clungus-chat"}` sends the selected voice model as `pool:clungus-chat:<model>`. This file reloads at admission independently of adapter and model updates. When the endpoint requests `auto`, the server selects a member's default model. Configure eligible devices and their preference order in RelayPool. An empty object restores ordinary routing.
+
 ## Discord images
 
 `open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. For WebP, it requests a PNG rendition from Discord's media proxy. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
@@ -25,7 +27,7 @@ Configure an optional `pools.vision` list of endpoint IDs for turns containing i
 
 ## Inference scheduling
 
-Set a relay route's context window to the smallest per-request slot it can select. For compatible endpoints with windows of 16,384 tokens or fewer, structured chat targets up to 3,200 estimated tokens of room memory and jobs up to 4,800. Pending instructions, tools, generation and tool results have separate allowances. Without a configured tokenizer, a second byte-based fit protects these slots against dense tool output. The wire prompt puts shared transcript rows ahead of changing room state and retrieval results. Actual reuse depends on which model, slot and checkpoint serve the next request.
+Set a relay route's context window to the smallest per-request slot it can select. For compatible endpoints with windows of 16,384 tokens or fewer, structured chat targets up to 1,900 estimated tokens of room memory and jobs up to 3,200. Pending instructions, tools, generation and tool results have separate allowances. If the provider reports a context overflow, the activity repacks on that endpoint. The wire prompt puts shared transcript rows ahead of changing room state and retrieval results. Actual reuse depends on which model, slot and checkpoint serve the next request.
 
 An endpoint in a pool may receive **the entire turn**, including room history, persona and tool results. Adding a hosted endpoint to the catalog takes no effect until its ID appears in that kind's pool. Replace the config file by atomic rename. Admission reads a fresh snapshot, and a queued turn checks for changes at least once per second while waiting. An in-flight call finishes on the selected backend. Later turns can switch, even in the middle of a job. Pi adapts tool-call IDs with their results and drops incompatible reasoning blocks on cross-model replay.
 

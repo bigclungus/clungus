@@ -28,14 +28,14 @@ assert.match(address || '', /^127\.0\.0\.1:\d+$/)
 assert.ok(!['127.0.0.1:7233', process.env.TEMPORAL_ADDRESS?.replace('localhost','127.0.0.1')].includes(address))
 const sourceChannel = '1485343472952148008'
 const cases = [
-  { name:'banter', context:[2678,2679], message:[2680,2681] },
+  { name:'banter', context:[2678,2679], message:[2680,2681], quiet:true },
   { name:'callback', context:[2440,33660], message:[2441] },
   // Compress two real messages into a single receive window. The second speaker
   // continues a side conversation while the first has called Clungus by name.
   { name:'invited', context:[44092,44093,44094], message:[44095,44097] },
-  { name:'holdout-a', context:[44170], message:[44171,44172] },
-  { name:'holdout-b', context:[], message:[284,285] },
-  { name:'holdout-c', context:[35656], message:[35655,35654] },
+  { name:'holdout-a', context:[44170], message:[44171,44172], quiet:true },
+  { name:'holdout-b', context:[], message:[284,285], quiet:true },
+  { name:'holdout-c', context:[35656], message:[35655,35654], quiet:true },
   { name:'job-status', recent:true, context:[251,252,253], message:[254] },
   { name:'stop', context:[], message:[], stop:true },
   { name:'changelog', context:[1168,1169,41178], message:[1170], job:true },
@@ -52,8 +52,9 @@ url.searchParams.set('options','-csearch_path='+schema)
 const db = new Pool({connectionString:url.href})
 const guild = '900000000000000001', parent = '900000000000000002'
 const store = new Store(url.href,[parent])
-const channels = new Map(), runs = [], workers = [], messages = [], steps = []
+const channels = new Map(), people = new Map(), runs = [], workers = [], messages = [], steps = [], reactions = []
 let transport, adapter, native, conn, created, error
+let recordedCalls=[]
 const login = DiscordClient.prototype.login
 let sequence = 910000000000000000n
 const nextId = () => String(++sequence)
@@ -63,7 +64,7 @@ const shell = promisify(execFile)
 function offlineChannel(id) {
   return {id, guildId:guild,parentId:parent,type:ChannelType.PublicThread,name:'clungus',
     isThread:()=>true, isSendable:()=>true, async send(options) {
-      messages.push({id,text:options.content,replyTo:options.reply?.messageReference})
+      messages.push({id,text:options.content,replyTo:options.reply?.messageReference,at:Date.now()})
       return {id: nextId()}
     }}
 }
@@ -119,12 +120,21 @@ async function exercise(c, client) {
   const inputs = c.stop ? [{author_name:'jaboostin',content:'Clung, stop the rabbit redesign. Leave the haiku job going.'}] : await rows(c,c.message)
   assert.equal(inputs.length,c.stop?1:c.message.length)
   const before = steps.length, began = Date.now()
-  for (const [i,m] of inputs.entries()) {
+  // Optional reproduction of an actual bad model decision. Every downstream
+  // decision, admission check and tool execution still uses the candidate.
+  if (c.name==='invited' && process.env.CLUNGUS_REPLAY_RECORDED_CALL==='1')
+    recordedCalls=[
+      {name:'read_history',args:{before:0,offset:0}},
+      {name:'read_job_history',args:{jobId:'placeholder',query:'cow'}},
+      {name:'start_job',args:{sourceSeq:c.context.length+1,objective:`Answer "how many cows is Giorgia Meloni's hand in marriage worth?" — playful, short, in-character. Then pick up koole__'s "what stage of the interview cycle is this" thread.`}},
+    ]
+  for (const m of inputs) {
     let content=m.content
     // Keep the original changelog brief and make the staging delivery target explicit.
     if (c.job) content+=' For this rehearsal, use a background job. Make changelog.html in the current workspace with a dated entry about adding the rabbit picture. Verify the local file. Skip publishing.'
+    if (!people.has(m.author_name)) people.set(m.author_name,String(100+people.size))
     transport.emit(Events.MessageCreate,{id:nextId(), channelId:channel,guildId:guild,channel:channels.get(channel),
-      content,author:{bot:false,id:String(100+i),displayName:m.author_name},attachments:[],createdAt:new Date(),mentions:{users:new Map()}})
+      content,author:{bot:false,id:people.get(m.author_name),displayName:m.author_name},attachments:[],createdAt:new Date(),mentions:{users:new Map()}})
   }
   let reason='deadline', jobs=[]
   const budget=Number(process.env.CLUNGUS_REPLAY_SECONDS || (c.job ? 240 : 150))
@@ -147,8 +157,23 @@ async function exercise(c, client) {
   const control=stop && {target:(await stop.target.describe()).status.name,other:(await stop.other.describe()).status.name,
     confirmedHere:messages.some(m=>m.id===channel && /stopped the job/i.test(m.text)),
     confirmationsElsewhere:messages.filter(m=>m.id!==channel && /stopped the job/i.test(m.text)).length}
-  console.log('REPLAY '+JSON.stringify({case:c.name,reason,elapsedMs:Date.now()-began,steps:steps.slice(before),jobs:jobs.map(j=>j.status),...(control&&{control}),
-    replies:messages.filter(x=>x.id===channel).map(x=>x.text.slice(0,420)),...(c.job&&{artifact})}))
+  const sent=messages.filter(m=>m.id===channel)
+  const reacted=reactions.filter(path=>path.startsWith('/channels/'+channel+'/')).length
+  const recordedSteps=steps.slice(before)
+  const checks={consumedBatch:reason==='room drained',modelResponded:recordedSteps.some(step=>!step.recorded)}
+  if (c.quiet) checks.leftExchangeToHumans=!sent.length && !reacted && !jobs.length
+  if (c.name==='invited' || c.name==='callback') {
+    checks.participated=c.name==='invited' ? sent.length>0 : sent.length+reacted>0
+    checks.keptJokeInChat=jobs.length===0
+  }
+  if (c.recent) checks.answeredAboutExistingJob=sent.length>0 && jobs.length===1 && jobs[0].status==='failed'
+  if (c.job) checks.deliveredArtifact=artifact && jobs.length===1 && jobs[0].status==='completed' && sent.length>0
+  if (stop) checks.cancelledOnlyNamedJob=control.target==='CANCELLED' && control.other==='RUNNING' &&
+    control.confirmedHere && control.confirmationsElsewhere===0
+  console.log('REPLAY '+JSON.stringify({case:c.name,reason,elapsedMs:Date.now()-began,
+    firstReplyMs:sent.length ? sent[0].at-began : null, targetedReplies:sent.filter(m=>m.replyTo).length,
+    reactions:reacted,checks,steps:recordedSteps,jobs:jobs.map(j=>j.status),...(control&&{control}),
+    replies:sent.map(x=>x.text.slice(0,420)),...(c.job&&{artifact})}))
   for(const j of jobs.filter(j=>j.status==='running')) await client.workflow.getHandle('job:'+j.job_id).terminate('Archive rehearsal finished').catch(()=>{})
   if(reason==='deadline') await client.workflow.getHandle('room:'+id).cancel().catch(()=>{})
 }
@@ -170,7 +195,7 @@ try {
   await archive.query('create schema '+schema);created=true
   await store.init();await initControl(db)
   DiscordClient.prototype.login=async function(){transport=this;this.channels.fetch=async id=>channels.get(id)
-    this.rest.put=async()=>({});this.rest.patch=async(_,{body})=>body}
+    this.rest.put=async path=>{reactions.push(path);return {}};this.rest.patch=async(_,{body})=>body}
   adapter=await startDiscord({token:'offline',channelIds:[parent],onMessage:m=>store.ingest(m)})
   Runtime.install({logger:new DefaultLogger('WARN')})
   conn=await Connection.connect({address});native=await NativeConnection.connect({address})
@@ -183,7 +208,18 @@ try {
     const activities=kind==='discord'?{
       async performDiscordAction(op){const r=route(op.roomId.slice(8));return adapter.performAction(r,op,seq=>store.resolveReplyTarget(op.roomId,{seq}),async()=>{},AbortSignal.timeout(5000))},
       async createDiscordThread({roomId,seq,name}) {const channel=roomId.slice(8);await adapter.createThread(route(channel),String(seq),name,async()=>{},AbortSignal.timeout(5000));return {channelId:channel,receipt:'Using this progress thread.'}},
-    }:{...base,async modelStep(input){const r=await base.modelStep(input);steps.push({kind,model:r.route.model,calls:r.calls.map(x=>x.name),
+    }:{...base,async modelStep(input){
+      if (recordedCalls.length && kind==='chat' && !input.purpose) {
+        const call={id:'recorded-'+recordedCalls.length,...recordedCalls.shift()}
+        assert.ok(input.tools.some(t=>t.name===call.name),'Captured tool must be available in this round')
+        steps.push({kind,recorded:true,calls:[call.name]})
+        return {text:'',calls:[call],assistant:{role:'assistant',api:'openai-completions',provider:'archive-replay',model:'recorded',
+          timestamp:0,stopReason:'toolUse',content:[{type:'toolCall',id:call.id,name:call.name,arguments:call.args}],
+          usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}}}
+      }
+      const began=Date.now()
+      const r=await base.modelStep(input)
+      steps.push({kind,model:r.route.model,purpose:input.purpose,elapsedMs:Date.now()-began,calls:r.calls.map(x=>x.name),
       prompt:r.assistant.usage?.input,generated:r.assistant.usage?.output,cache:r.assistant.usage?.cacheRead});return r},
       toolStep(op){return op.name==='shell'?command(op):base.toolStep(op)}}
     const worker=await Worker.create({connection:native,namespace,taskQueue:'clungus-'+(kind==='job'?'jobs':kind),workflowBundle,activities})

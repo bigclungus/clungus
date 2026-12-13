@@ -1,5 +1,6 @@
 import type { Client } from '@temporalio/client'
 import { WorkflowNotFoundError } from '@temporalio/client'
+import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
@@ -41,33 +42,68 @@ function first(payloads:Payloads) {
   return JSON.parse(Buffer.from(data).toString('utf8'))
 }
 
+async function archivedRun(db:Pool,jobId:string,run?:string) {
+  const result=await db.query(`SELECT transcript FROM clungus_job_runs WHERE job_id=$1
+    AND ($2::text IS NULL OR run_id=$2) ORDER BY started_at DESC LIMIT 1`,[jobId,run])
+  return result.rowCount ? JSON.parse(result.rows[0].transcript) as JobRun : undefined
+}
+
+function recentToolReceipts(run:JobRun) {
+  const requests=new Map(run.events.filter(e=>e.activityId && e.event.startsWith('scheduled ')).map(e=>[e.activityId,e]))
+  return run.events.filter(e=>e.activityId && /^(returned|unsuccessful) (shell|write_file|edit_file|read_file|post_thread_update)$/.test(e.event))
+    .slice(-3).map(e=>{
+      const request=requests.get(e.activityId)?.data as {args?:Record<string,unknown>} | undefined
+      const target=request?.args?.command ?? request?.args?.path
+      return {eventId:e.id,at:e.at,event:e.event,
+        ...(typeof target==='string' && {request:headTail(target,260)}),
+        result:headTail(typeof e.data==='string'?e.data:JSON.stringify(e.data??null),420)}
+    })
+}
+
+// Keep SQL status available when a busy Temporal server cannot supply history
+// inside the foreground deadline. Only material from this exact job is read.
+export async function jobStatusEvidence(client:Client,db:Pool,jobId:string,closed:boolean) {
+  try {
+    return await client.connection.withDeadline(Date.now()+2200,async()=>{
+      const saved=closed ? await archivedRun(db,jobId) : undefined
+      const run=saved && !['RUNNING','CONTINUED_AS_NEW'].includes(saved.header.status) ? saved : await fetchRun(client,jobId)
+      const receipts=recentToolReceipts(run)
+      const previous=run.header.previousRun
+      if (!receipts.length && previous) {
+        const prior=await archivedRun(db,jobId,previous)
+        if (prior) return {receiptsRunId:previous,recentReceipts:recentToolReceipts(prior),pending:run.header.pending}
+      }
+      return {receiptsRunId:run.header.runId,recentReceipts:receipts,pending:run.header.pending}
+    })
+  } catch {
+    return {receiptStatus:'Recent receipts unavailable. The recorded job status is still available.'}
+  }
+}
+
+function badCursor(message:string) { return ApplicationFailure.nonRetryable(message,'ToolInputError') }
+
 // The caller authorizes the job against its owner or bound progress thread.
 // Resolve a fixed run before reading so continuation cannot change page IDs.
 export async function readJobHistory(client:Client, db:Pool, jobId:string, args:Record<string,unknown>) {
   const {runId,before,after,eventId,offset=0,query,runOffset=0} = args
   if (args.outputRef!==undefined) {
     if ([runId,before,after,eventId,query,args.runOffset].some(v=>v!==undefined))
-      throw new Error('Page outputRef with offset alone.')
+      throw badCursor('Page outputRef with offset alone.')
     return readCommandOutput(jobId,args.outputRef,offset)
   }
   if (runId !== undefined && (typeof runId !== 'string' || (runId !== 'first' && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(runId))))
-    throw new Error('Use a runId from a previous page or first.')
+    throw badCursor('Use a runId from a previous page or first.')
   if ([before,after,eventId].filter(x=>x!==undefined).length>1 ||
       [before,after,eventId,offset,runOffset].some(x=>x!==undefined && (typeof x!=='number' || !Number.isSafeInteger(x) || x<0)) ||
       (offset!==0 && eventId===undefined) || (query!==undefined && (typeof query!=='string' || query.length>256)))
-    throw new Error('Use one eventId, before or after cursor. offset pages a single event.')
-  async function stored(run?:string) {
-    const result=await db.query(`SELECT transcript FROM clungus_job_runs WHERE job_id=$1
-      AND ($2::text IS NULL OR run_id=$2) ORDER BY started_at DESC LIMIT 1`,[jobId,run])
-    return result.rowCount ? JSON.parse(result.rows[0].transcript) as JobRun : undefined
-  }
+    throw badCursor('Use before or after to page events. Use eventId to expand one receipt, then offset to page that receipt.')
   async function get(run?:string):Promise<JobRun> {
-    const cached=run && await stored(run)
+    const cached=run && await archivedRun(db,jobId,run)
     if (cached) return cached
     try { return await fetchRun(client,jobId,run) }
     catch (error) {
       if (error instanceof WorkflowNotFoundError && !run) {
-        const archived=await stored()
+        const archived=await archivedRun(db,jobId)
         if (archived) return archived
       }
       throw error
@@ -89,7 +125,7 @@ export async function readJobHistory(client:Client, db:Pool, jobId:string, args:
   function pageOf({header,events}:JobRun, matches?:object) {
     if (typeof eventId==='number') {
       const item=events.find(e=>e.id===eventId)
-      if (!item) throw new Error('No work event with that ID in this run.')
+      if (!item) throw badCursor('No work event with that ID in this run. Use the runId and eventId from the same history page.')
       const full=typeof item.data==='string'?item.data:JSON.stringify(item.data??null), start=Number(offset), end=start+2400
       return JSON.stringify({...header,event:{...item,data:undefined},fragment:full.slice(start,end),nextOffset:end<full.length?end:null})
     }

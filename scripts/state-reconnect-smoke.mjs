@@ -55,7 +55,11 @@ function result(text, name, args) {
     stopReason: name ? "toolUse" : "stop", timestamp: 0 } };
 }
 
-async function modelStep({ tools, messages }) {
+async function modelStep({ tools, messages, purpose }) {
+  if (purpose === "background_requests") {
+    const pending = JSON.parse(messages.at(-1).content).pending;
+    return result("", "assign_work", {assignments:pending.map(row=>({seq:row[0],executor:row[2]===request ? "worker" : "chat"}))});
+  }
   if (tools.some(tool => tool.name === "shell")) {
     const completed = messages.filter(m => m.role === "tool" && m.name === "shell");
     for (const m of completed) assert.equal(JSON.parse(m.content).status, "completed");

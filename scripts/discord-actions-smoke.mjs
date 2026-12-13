@@ -46,6 +46,7 @@ const cases = [
   ['create_thread', {seq:15,name:'Progress'}],
   ['start_job', {sourceSeq:16,objective:'Report in thread',threadName:'Work'}],
   ['delivered completion'],
+  ['reply_to_message',{text:'One clear target.'}],
 ]
 const activities = {
   async loadRoom() {
@@ -60,12 +61,12 @@ const activities = {
   },
   async finishTurn({ cursor, text, replyToId }) {
     assert.equal(cursor, turns.length + 1)
-    assert.equal(replyToId, cases[turns.length][0] === 'send_update' ? '100' : undefined)
+    assert.equal(replyToId, cases[turns.length][0] === 'send_update' ? '100' : text === 'One clear target.' ? '118' : undefined)
     turns.push(text)
   },
   async resolveReplyTarget(roomId, {seq}) {
     assert.equal(roomId, origin)
-    return seq === 1 ? '100' : null
+    return seq === 1 ? '100' : seq === 18 ? '118' : null
   },
   async toolStep({roomId, name, operationId, args}) {
     assert.equal(roomId, origin)
@@ -180,6 +181,7 @@ try {
   assert.match(turns[12], /No matching Discord message/)
   assert.equal(turns[13], '')
   assert.equal(turns[16], '')
+  assert.equal(turns[17], 'One clear target.')
   assert.deepEqual(threads,['Progress','Work'])
   assert.equal(jobState,'running')
   await client.workflow.execute('JobWorkflow', { workflowId: queue + '/job', taskQueue: queue,

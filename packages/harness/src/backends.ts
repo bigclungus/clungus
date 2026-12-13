@@ -16,6 +16,7 @@ export interface Backend {
   capacityKey: string;
   apiKeyEnv?: string;
   tokenizer?: "llama.cpp";
+  relayPool?: string;
 }
 export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
 
@@ -100,7 +101,7 @@ function localBackend(slots?: number): Backend {
   });
 }
 
-let lastConfig: { source: string; pools: Pools } | undefined;
+let lastConfig: { source: string; routing: string; pools: Pools } | undefined;
 
 export function readPools(singleEndpointSlots?: number): Pools {
   const path = process.env.CLUNGUS_INFERENCE_CONFIG;
@@ -109,21 +110,34 @@ export function readPools(singleEndpointSlots?: number): Pools {
     return { chat: [local], job: [local], vision: [] };
   }
   let source: string;
+  let routing = "{}";
   let data: unknown;
+  let preferences: unknown;
   try {
     source = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
-    if (lastConfig?.source === source) return lastConfig.pools;
+    try { routing = readFileSync(path + ".relay-pools.json", "utf8").replace(/^\uFEFF/, ""); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (lastConfig?.source === source && lastConfig.routing === routing) return lastConfig.pools;
     data = JSON.parse(source);
+    preferences = JSON.parse(routing);
   } catch {
     throw new InferenceConfigError(`Could not read valid JSON from CLUNGUS_INFERENCE_CONFIG (${path})`);
   }
   const config = object(data, "config", ["endpoints", "pools"]);
+  const definitions = object(config.endpoints, "endpoints");
+  const relayPools = object(preferences, "relayPools");
   const endpoints = new Map<string, Backend>();
   const capacities = new Map<string, number>();
   const apiRoots = new Map<string, string>();
-  for (const [id, value] of Object.entries(object(config.endpoints, "endpoints"))) {
+  for (const [id, value] of Object.entries(definitions)) {
     if (!id.trim() || id.trim() !== id) throw new InferenceConfigError("Invalid endpoint ID");
     const entry = backend(id, value);
+    if (Object.hasOwn(relayPools, id)) {
+      const pool = string(relayPools[id], `relayPools.${id}`);
+      if (entry.provider !== "openai-compatible" || !/^[A-Za-z0-9_-]{1,96}$/.test(pool))
+        throw new InferenceConfigError(`Expected a RelayPool pool name on a compatible endpoint for ${id}`);
+      entry.relayPool = pool;
+    }
     const apiRoot = entry.client.baseUrl!;
     if (apiRoots.has(apiRoot) && apiRoots.get(apiRoot) !== entry.capacityKey) {
       throw new InferenceConfigError(`Aliases for ${id}'s API root must declare the same capacityGroup`);
@@ -148,6 +162,6 @@ export function readPools(singleEndpointSlots?: number): Pools {
     });
   }
   const resolved = { chat: members("chat"), job: members("job"), vision: members("vision") };
-  lastConfig = { source, pools: resolved };
+  lastConfig = { source, routing, pools: resolved };
   return resolved;
 }

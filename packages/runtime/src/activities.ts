@@ -1,6 +1,6 @@
 import { Context } from '@temporalio/activity'
 import type { Client } from '@temporalio/client'
-import { readJobHistory, restoreArchivedContext } from './job-history.js'
+import { jobStatusEvidence, readJobHistory, restoreArchivedContext } from './job-history.js'
 import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
 import { inferOnBackend, ModelOutputError, type HarnessMessage, type InferenceTiming } from '../../harness/src/index.js'
@@ -8,7 +8,7 @@ import { InferenceConfigError } from '../../harness/src/backends.js'
 import { createInferenceScheduler } from '../../harness/src/inference.js'
 import { InferenceCapacityError, InferenceQuotaError } from '../../harness/src/provider-limits.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
-import { runCommand } from '../../platform/src/commands.js'
+import { runCommand, shellToolGuide } from '../../platform/src/commands.js'
 import { runFileTool } from '../../platform/src/files.js'
 import { isFileTool } from '../../workflows/src/file-tools.js'
 import type { Store } from '../../storage/src/index.js'
@@ -33,6 +33,7 @@ export function activitiesFor(
   kind: 'chat' | 'job', store: Store, control: Pool,
   schedule: ReturnType<typeof createInferenceScheduler>, shellChannels: string[], client?:Client,
 ): Activities {
+  const shellGuide = kind === 'job' ? shellToolGuide() : undefined
   async function shellRestriction(roomId: string) {
     if (process.env.CLUNGUS_ENABLE_SHELL !== 'true') return 'Shell execution is disabled on this worker.'
     const route = await control.query(
@@ -73,8 +74,8 @@ export function activitiesFor(
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           admitted = Date.now()
           endpoint = backend.id
-          const prefix = kind === 'chat' && input.purpose === 'participation' ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
-            kind === 'job' ? {workspace:restriction ? undefined : process.env.CLUNGUS_WORKSPACE,
+          const prefix = kind === 'chat' && input.purpose ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
+            kind === 'job' ? {workspace:restriction ? undefined : process.env.CLUNGUS_WORKSPACE, shellGuide:restriction ? undefined : shellGuide,
               fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined)
           if (restriction) prefix.push({ role: 'system', content: restriction + ' If the objective requires shell access, report this blocker and finish the job.' })
           const layout = input.roomLayout
@@ -117,7 +118,10 @@ export function activitiesFor(
         if (typeof args.jobId !== 'string' || !args.jobId.trim()) return 'Supply a job ID from the room job list.'
         const job = await store.lookupJob(roomId,args.jobId)
         if (!job) return 'No matching job in this room or linked to this thread.'
-        if (name === 'job_status') return JSON.stringify(job)
+        if (name === 'job_status') {
+          const evidence = client ? await jobStatusEvidence(client,control,job.jobId,!['running','waiting'].includes(job.status)) : {}
+          return JSON.stringify({...job,...evidence})
+        }
         if (!client) throw new Error('Job history service unavailable.')
         return readJobHistory(client,control,job.jobId,args)
       }

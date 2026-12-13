@@ -255,12 +255,18 @@ try {
   const unrelated = await pool.query("SELECT count(*)::int AS count FROM clungus_dreams WHERE room_id <> $1", [window.roomId]);
   assert.equal(unrelated.rows[0].count, 0);
   const progressRoom = route(12, parent.channelId);
-  await ingest(progressRoom,dreamAnchor);
+  const anchorId = await ingest(progressRoom,dreamAnchor);
   await drain(room(progressRoom));
   await store.jobState({roomId:room(parent),threadRoomId:room(progressRoom),jobId:"permit",objective:dreamAnchor,status:"running",detail:"Review in progress."});
   const pending = {kind:"research",anchor:1,citations:[1],quote:dreamAnchor,body:"Research the permit."};
-  const threadReview = await reviewer.dreamCommit({roomId:room(progressRoom),end:new Date().toISOString()},1,[pending],applied.revision);
+  const memoryFinding = {...pending,kind:"memory",body:"A model's speculative paraphrase."};
+  const threadReview = await reviewer.dreamCommit({roomId:room(progressRoom),end:new Date().toISOString()},1,[pending,memoryFinding],applied.revision);
   assert.equal(threadReview.job,undefined,"the linked parent job already covers this progress thread");
+  // The fresh verbatim row is already in history. Pin the verified quote when
+  // it becomes an explicit reference instead of injecting every dream on all turns.
+  await ingest(progressRoom,"This permit?",{replyToId:anchorId});
+  const notes = JSON.parse((await store.loadJobMemory(room(progressRoom),"permit")).state).observationsWithSourceSequences;
+  assert.deepEqual(notes,[{anchorSeq:1,citations:[1],speaker:"Pal",quote:dreamAnchor}]);
   console.log("Passed archive isolation, persona CAS/retry, scoped group reads, first inference grounding, compaction, and dream retry/window deduplication.");
 } finally {
   await compactor?.terminate("Smoke completed").catch(() => {});

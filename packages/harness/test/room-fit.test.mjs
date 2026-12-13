@@ -24,6 +24,23 @@ const input = assembleRoomPrompt({
 }, [{ role: 'system', content: 'Stable identity' }, { role: 'user', content: 'Short voice document' }],
 [{ role: 'user', content: 'Current request' }], [], [tool]);
 
+test('newest job steering is delivered after the receipts it redirects, including after a small-window repack', () => {
+  const steering='Only verify whether the schedule exists, then stop.';
+  const call={id:'check',name:'shell',type:'toolCall',arguments:{command:'temporal schedule list'}};
+  const exchange=[{role:'model',assistant:{role:'assistant',content:[call]}},
+    {role:'tool',id:'check',name:'shell',content:'Only clungus-dreams exists.'}];
+  const prompt={...assembleRoomPrompt({roomId:'job',firstSeq:1,throughSeq:100,state:'state',recent:rows,summaries:[],evidence:[]},
+    [],[{role:'user',content:'Create a schedule.'},{role:'user',content:steering}],[exchange],[tool]),latestSteeringAtEnd:true};
+  const repacked=fitRoomPrompt(prompt,{contextWindow:8192,maxOutputTokens:2048,memoryLimit:1600});
+  assert.ok(repacked.messages[1].content.length<prompt.messages[1].content.length);
+  for(const p of [prompt,repacked]){
+    const rendered=roomMessagesForInference(p);
+    assert.equal(rendered.at(-1).content,steering);
+    assert.deepEqual(rendered.slice(-3,-1),exchange);
+    assert.equal(rendered.filter(m=>m.content===steering).length,1);
+  }
+});
+
 test('a busy room retains whole job IDs, unconfirmed replies and source-linked observations when packed twice', () => {
   const jobs = Array.from({length:16}, (_,i) => ({jobId:'room/task/'+i,status:'running',
     objective:'Redesign the rabbit page. '.repeat(14),detail:'Building the site. '.repeat(10)}));

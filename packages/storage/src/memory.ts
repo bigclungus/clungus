@@ -120,11 +120,11 @@ async function rankQuery(db: PoolClient, rooms: Room[], query: string, archiveRo
       ORDER BY ts_rank_cd(to_tsvector('simple',e.content),q,32) DESC,e.created_at DESC,e.room_id,e.seq LIMIT 24`,
       [roomIds, words.join(" | "), cutoff?.roomId, cutoff?.seq, cutoff?.asOf,roomIds[0]]);
     vote(lexical.rows,1);
-    const dreams = await db.query<Hit>(`SELECT d.room_id,citation AS seq FROM clungus_dreams d,
-      unnest(d.citations) citation WHERE d.room_id=ANY($1::text[]) AND d.kind='memory' AND d.retired_at IS NULL
+    const dreams = await db.query<Hit>(`SELECT d.room_id,d.anchor_seq AS seq FROM clungus_dreams d
+      WHERE d.room_id=ANY($1::text[]) AND d.kind='memory' AND d.retired_at IS NULL
       AND to_tsvector('simple',d.body) @@ to_tsquery('simple',$2)
-      AND (d.room_id IS DISTINCT FROM $3 OR citation < $4) AND ($5::timestamptz IS NULL OR d.window_end <= $5)
-      ORDER BY d.window_end DESC, d.room_id, citation LIMIT 12`, [roomIds, words.join(" | "), cutoff?.roomId, cutoff?.seq, cutoff?.asOf]);
+      AND (d.room_id IS DISTINCT FROM $3 OR d.anchor_seq < $4) AND ($5::timestamptz IS NULL OR d.window_end <= $5)
+      ORDER BY d.window_end DESC, d.room_id, d.anchor_seq LIMIT 12`, [roomIds, words.join(" | "), cutoff?.roomId, cutoff?.seq, cutoff?.asOf]);
     vote(dreams.rows,0.55);
   }
   if (archiveRooms.length) {
@@ -248,7 +248,7 @@ async function references(db: PoolClient, rooms: Room[], replyIds: string[], que
   return [...exact,...neighbors.filter(row=>!labeled.has(key(row))).map(row=>source(row,880,"adjacent to explicit reference"))];
 }
 
-async function liveState(db: PoolClient, rooms: Room[], throughSeq: number, jobId?: string, asOf?: Date) {
+async function liveState(db: PoolClient, rooms: Room[], throughSeq: number, relevant: number[], jobId?: string, asOf?: Date) {
   const here = rooms[0]!;
   const roomIds = rooms.map(r=>r.room_id);
   const jobs = await db.query(`SELECT room_id AS "roomId",job_id AS "jobId",status,
@@ -270,10 +270,14 @@ async function liveState(db: PoolClient, rooms: Room[], throughSeq: number, jobI
     ORDER BY e.created_at DESC,r.room_id LIMIT 10`, [roomIds,here.room_id,throughSeq,asOf]);
   const queued = await db.query(`SELECT id::text,state,left(text,160) AS text FROM clungus_outbox
     WHERE room_id=$1 AND kind='send' AND state <> 'done' ORDER BY id DESC LIMIT 4`, [here.room_id]);
-  const notes = await db.query(`SELECT anchor_seq AS "anchorSeq",citations,left(body,600) AS observation
-    FROM clungus_dreams WHERE room_id=$1 AND kind='memory' AND retired_at IS NULL AND anchor_seq <= $2
-    AND ($3::timestamptz IS NULL OR window_end <= $3)
-    ORDER BY window_end DESC,anchor_seq DESC LIMIT 3`, [here.room_id,throughSeq,asOf]);
+  // The model's paraphrase can help rank a search. Show the speaker's original
+  // words in the conversation, including for notes created before quotes were saved.
+  const notes = await db.query(`SELECT d.anchor_seq AS "anchorSeq",d.citations,e.author_name AS speaker,
+    coalesce(d.anchor_quote,left(e.content,300)) AS quote
+    FROM clungus_dreams d JOIN clungus_events e ON e.room_id=d.room_id AND e.seq=d.anchor_seq
+    WHERE d.room_id=$1 AND d.kind='memory' AND d.retired_at IS NULL AND d.anchor_seq <= $2 AND d.anchor_seq=ANY($4::int[])
+    AND ($3::timestamptz IS NULL OR d.window_end <= $3)
+    ORDER BY d.window_end DESC,d.anchor_seq DESC LIMIT 3`, [here.room_id,throughSeq,asOf,relevant]);
   return JSON.stringify({route:here.route,jobId,jobs:jobs.rows,threads:threads.rows,
     observationsWithSourceSequences:notes.rows,unconfirmedReplies:queued.rows});
 }
@@ -305,7 +309,10 @@ export async function assembleMemory(db: PoolClient, rooms: Room[], throughSeq: 
   // A job receipt alone needs the current job and room history. Generic text in
   // its serialized payload used to pull unrelated archive jokes into status reports.
   const ranked = query.trim() ? await hits(db,rooms,{current:query.slice(0,1500),context:discourse},true,cutoff) : [];
-  const evidence = await neighborhoods(db,rooms,ranked.slice(0,6),1,1800,cutoff);
+  const matches = ranked.slice(0,6);
+  const evidence = await neighborhoods(db,rooms,matches,1,1800,cutoff);
+  const relevant = [...matches.filter(hit=>hit.room_id===roomId).map(hit=>hit.seq),
+    ...refs.filter(row=>row.roomId===roomId).map(row=>row.seq)];
   let summaryBytes = 0;
   const boundedSummaries = summaries.rows.filter(row => {
     summaryBytes += Buffer.byteLength(row.text);
@@ -315,7 +322,7 @@ export async function assembleMemory(db: PoolClient, rooms: Room[], throughSeq: 
     roomId, firstSeq: throughSeq > 0 ? 1 : null, throughSeq, recent,
     summaries: boundedSummaries,
     references: refs, evidence,
-    state: await liveState(db,rooms,throughSeq,jobId,asOf),
+    state: await liveState(db,rooms,throughSeq,relevant,jobId,asOf),
   };
 }
 

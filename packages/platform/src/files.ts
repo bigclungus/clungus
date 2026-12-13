@@ -76,7 +76,22 @@ function replaceFile(file: string, text: string, mode: number | undefined) {
   }
 }
 
-function editText(file: string, edits: unknown, size: number): string {
+function editContext(body: string, oldText: string): string {
+  // Require a unique shared fragment before suggesting a location. Replacing
+  // guessed text would be unsafe; the exact matcher still owns every write.
+  const fragments = [...new Set(oldText.match(/[\p{L}\p{N}_./:-]{3,}/gu) ?? [])]
+    .sort((a, b) => b.length - a.length).slice(0, 12);
+  for (const fragment of fragments) {
+    const at = body.indexOf(fragment);
+    if (at < 0 || body.indexOf(fragment, at + 1) !== -1) continue;
+    const start = Math.max(0, at - 160);
+    const end = Math.min(body.length, at + Math.min(fragment.length, 120) + 160);
+    return "\nOriginal text near the unique fragment " + JSON.stringify(fragment.slice(0, 80)) + ":\n" + body.slice(start, end);
+  }
+  return "";
+}
+
+function editText(file: string, edits: unknown, size: number): {text:string; detail:string} {
   if (!Array.isArray(edits) || !edits.length || !edits.every(e => e && typeof e.oldText === "string" && typeof e.newText === "string"))
     throw new Error("Supply edits as an array of oldText and newText pairs.");
   if (size > 16 * 1024 * 1024) throw new Error("Use a streaming shell edit for files larger than 16 MiB.");
@@ -85,8 +100,24 @@ function editText(file: string, edits: unknown, size: number): string {
   const original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
   const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = original.slice(bom.length);
-  const { replacements } = applyEditsToNormalizedContent(normalizeToLF(body), edits as Edit[], file);
-  return bom + applyReplacementsToOriginal(body, replacements);
+  try {
+    const normalized = normalizeToLF(body);
+    const { replacements } = applyEditsToNormalizedContent(normalized, edits as Edit[], file);
+    const changes = replacements.slice(0, 3).map(({matchIndex,newText}) => {
+      const line = normalized.slice(0, matchIndex).split("\n").length;
+      const preview = newText.length <= 160 ? newText : newText.slice(0,160) + "…";
+      return "Line " + line + " replacement: " + JSON.stringify(preview);
+    });
+    const endings = body.includes("\r\n") ? " Original CRLF line endings were retained." : "";
+    return {
+      text: bom + applyReplacementsToOriginal(body, replacements),
+      detail: `${replacements.length} replacement(s) applied.${endings}\n${changes.join("\n")}`,
+    };
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith("Could not find")) throw error;
+    const index = Number(/Could not find edits\[(\d+)\]/.exec(error.message)?.[1] ?? 0);
+    throw new Error(error.message + editContext(body, edits[index].oldText));
+  }
 }
 
 async function performFileTool({name, args, operationId, cancelled}: FileOperation): Promise<CommandResult> {
@@ -115,12 +146,14 @@ async function performFileTool({name, args, operationId, cancelled}: FileOperati
         const before = statSync(file, { throwIfNoEntry: false });
         if (before && !before.isFile()) throw new Error("Choose a regular workspace file.");
         if (name === "edit_file" && !before) throw new Error("File does not exist. Use write_file to create it.");
-        const text = name === "edit_file" ? editText(file, args.edits, before!.size) : args.content;
+        const change = name === "edit_file" ? editText(file, args.edits, before!.size) : undefined;
+        const text = change?.text ?? args.content;
         if (typeof text !== "string") throw new Error("Supply the full file content as a string.");
         checkCancellation();
         replaceFile(file, text, before?.mode);
         db.exec("COMMIT");
-        return ok(`${name === "edit_file" ? "Edited" : "Wrote"} ${requested} (${Buffer.byteLength(text)} bytes).`);
+        return ok(`${change ? "Edited" : "Wrote"} ${requested} (${Buffer.byteLength(text)} bytes).` +
+          (change ? " " + change.detail : ""));
       } catch (error) { db.exec("ROLLBACK"); throw error; }
     });
   } catch (error) {

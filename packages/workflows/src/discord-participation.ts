@@ -35,3 +35,18 @@ export function participationChoice(transcript:string) {
   ];
   return {purpose:"participation" as const,messages,tools:[mark]};
 }
+
+const markWork = {name:"assign_work",description:"Assign each pending message to its appropriate executor.",
+  parameters:{type:"object",properties:{assignments:{type:"array",items:{type:"object",properties:{
+    seq:{type:"integer"}, executor:{type:"string",enum:["chat","worker"]}
+  },required:["seq","executor"],additionalProperties:false}}},required:["assignments"],additionalProperties:false}};
+
+export function backgroundRequests(pending:Line[], recent:Line[], references:Line[], proposals:unknown[]) {
+  const compact = (row: Line) => [row.seq,row.authorName,excerpt(row.content,700)];
+  const messages: HarnessMessage[] = [
+    {role:"system",content:"Classify each pending Discord message using assign_work. Chat writes conversational replies, jokes and opinions. It can read the status, actions and results of its background jobs. A worker handles a requested artifact, external research or changes, and questions that require checking facts outside Discord. When an answer requires inspecting files, deployed builds, a website or a machine, choose worker. Read the conversation to resolve confirmations. Examples: 'write my imaginary epitaph' => chat writes it. 'what is the current job doing?' => chat has its history. 'which version is actually installed?' => worker checks the machine. 'can you fix the index?' => worker. 'yes' after an offer to tell a joke => chat. A proposed job can itself be unnecessary: if its objective is just to compose what the bot should say, choose chat. Label every pending seq."},
+    {role:"user",content:JSON.stringify({replyContext:references.slice(0,2).map(compact),
+      earlier:recent.slice(-5).map(compact),pending:pending.map(compact),proposals})}
+  ];
+  return {purpose:"background_requests" as const,messages,tools:[markWork]};
+}

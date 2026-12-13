@@ -108,7 +108,7 @@ function fitState(text: string, budget: number, count: Counter): string {
       const original = source[key]?.[i];
       if (!original) continue;
       const row = { ...original };
-      for (const field of ["objective", "detail", "observation", "text", "lastMessage"]) {
+      for (const field of ["objective", "detail", "observation", "quote", "text", "lastMessage"]) {
         if (typeof row[field] === "string") row[field] = clip(row[field], Math.max(32, Math.floor(budget / 8)), count);
       }
       rows[key].push(row);
@@ -303,8 +303,8 @@ export function fitRoomPrompt(input: ModelStepInput, options: PromptBudget): Mod
   if (cost <= options.contextWindow - options.maxOutputTokens &&
     (!options.memoryLimit || count(state.content) + count(body.content) <= options.memoryLimit)) return input;
   const memory = JSON.parse(body.content) as VisibleMemory;
-  return assembleRoomPrompt({ ...memory, state: state.content }, input.messages.slice(0, stateIndex),
-    input.messages.slice(stateIndex + 2, pinnedEnd), groupExchanges(input.messages.slice(pinnedEnd)), input.tools, options);
+  return {...input,...assembleRoomPrompt({ ...memory, state: state.content }, input.messages.slice(0, stateIndex),
+    input.messages.slice(stateIndex + 2, pinnedEnd), groupExchanges(input.messages.slice(pinnedEnd)), input.tools, options)};
 }
 
 // Keep the durable layout readable for old activity inputs. Only the outbound
@@ -325,5 +325,13 @@ export function roomMessagesForInference(input: ModelStepInput): HarnessMessage[
     earlierRecent: memory.recent.slice(0, split), references: memory.references, evidence: memory.evidence,
     firstSeq: memory.firstSeq, throughSeq: memory.throughSeq, missing: memory.missing,
   });
-  return [...input.messages.slice(0, at), {role: "user", content}, state, ...input.messages.slice(at + 2)];
+  const rendered: HarnessMessage[] = [...input.messages.slice(0, at), {role: "user", content}, state, ...input.messages.slice(at + 2)];
+  if (input.latestSteeringAtEnd) {
+    // Budget the active user direction with pinned messages. Present it after the
+    // work that the user is redirecting, even when older tool exchanges are cut.
+    const [instruction]=rendered.splice(input.roomLayout.pinnedEnd-1,1);
+    if (instruction?.role!=="user") throw new Error("Expected a pinned job steering message");
+    rendered.push(instruction);
+  }
+  return rendered;
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,11 +20,13 @@ function configure(t) {
     if (old === undefined) delete process.env.CLUNGUS_INFERENCE_CONFIG;
     else process.env.CLUNGUS_INFERENCE_CONFIG = old;
     unlinkSync(path);
+    rmSync(path + ".relay-pools.json", {force:true});
     rmdirSync(directory);
   });
-  return (endpoints, chat, job = chat, vision) => {
+  return (endpoints, chat, job = chat, vision, relayPools) => {
     writeFileSync(path + ".next", JSON.stringify({ endpoints, pools: { chat, job, vision } }));
     renameSync(path + ".next", path);
+    if (relayPools) writeFileSync(path + ".relay-pools.json",JSON.stringify(relayPools));
   };
 }
 
@@ -89,6 +91,32 @@ test("shared capacity, reservation, cancellation and replacement while queued", 
 });
 
 const tools = [{ name: "read_label", description: "Read a label", parameters: { type: "object", properties: {} } }];
+
+test("named RelayPool selection follows voice model updates and leaves independent vision routing intact", async t => {
+  const write = configure(t), run = createInferenceScheduler(), signal = AbortSignal.timeout(5000);
+  const routed = [];
+  t.mock.method(globalThis,"fetch",async (url,init) => {
+    routed.push([new URL(url).host,JSON.parse(init.body).model]);
+    return completion({content:"ok"},"stop");
+  });
+  const decide = images => run("chat",signal,b => inferOnBackend(b,{messages:[{role:"user",content:"hello"}],tools:[]},signal),images);
+  const setVoice = model => write({voice:{...fixtures.a,model},vision:{...fixtures.b,images:true}},
+    ["voice"],["voice"],["vision"],{voice:"fast-chat"});
+  setVoice("voice-v5");
+  const first = await decide(false);
+  assert.equal(first.route.model,"voice-v5");
+  assert.equal(first.route.relayPool,"fast-chat");
+  await decide(true);
+  setVoice("voice-v6");
+  assert.equal((await decide(false)).route.model,"voice-v6");
+  setVoice("auto");
+  await decide(false);
+  assert.deepEqual(routed,[["a.invalid","pool:fast-chat:voice-v5"],["b.invalid","b"],
+    ["a.invalid","pool:fast-chat:voice-v6"],["a.invalid","fast-chat"]]);
+  writeFileSync(process.env.CLUNGUS_INFERENCE_CONFIG + ".relay-pools.json","{}");
+  await decide(false);
+  assert.deepEqual(routed.at(-1),["a.invalid","auto"]);
+});
 
 test("queued chat gets each shared slot before a job, including across relay aliases", async t => {
   const write = configure(t);
