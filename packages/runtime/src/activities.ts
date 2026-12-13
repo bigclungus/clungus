@@ -1,4 +1,6 @@
 import { Context } from '@temporalio/activity'
+import type { Client } from '@temporalio/client'
+import { readJobHistory } from './job-history.js'
 import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
 import { inferOnBackend, ModelOutputError, type HarnessMessage } from '../../harness/src/index.js'
@@ -26,7 +28,7 @@ function recentImages(messages: HarnessMessage[]) {
 
 export function activitiesFor(
   kind: 'chat' | 'job', store: Store, control: Pool,
-  schedule: ReturnType<typeof createInferenceScheduler>, shellChannels: string[],
+  schedule: ReturnType<typeof createInferenceScheduler>, shellChannels: string[], client?:Client,
 ): Activities {
   async function shellRestriction(roomId: string) {
     if (process.env.CLUNGUS_ENABLE_SHELL !== 'true') return 'Shell execution is disabled on this worker.'
@@ -73,7 +75,7 @@ export function activitiesFor(
             if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
             return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
           })
-        }, images, input.truncationRetries)
+        }, images)
       } catch (error) {
         outcome = error instanceof Error ? error.constructor.name : 'error'
         if (error instanceof InferenceCapacityError)
@@ -92,6 +94,14 @@ export function activitiesFor(
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
+      if ((name === 'job_status' || name === 'read_job_history') && kind === 'chat' && !jobId) {
+        if (typeof args.jobId !== 'string' || !args.jobId.trim()) return 'Supply a job ID from the room job list.'
+        const job = await store.lookupJob(roomId,args.jobId)
+        if (!job) return 'No matching job in this room or linked to this thread.'
+        if (name === 'job_status') return JSON.stringify(job)
+        if (!client) throw new Error('Job history service unavailable.')
+        return readJobHistory(client,control,job.jobId,args)
+      }
       if (name === 'post_thread_update' && kind === 'job' && jobId) {
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
         await assertAllowed(control,roomId,jobId)

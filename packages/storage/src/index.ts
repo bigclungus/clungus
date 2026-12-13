@@ -96,7 +96,7 @@ async function wake(db: PoolClient, roomId: string): Promise<void> {
 
 async function listJobs(db: PoolClient, roomId: string): Promise<string> {
   const result = await db.query(`SELECT job_id AS "jobId", left(objective,240) AS objective,
-    status,left(detail,240) AS latest,retry_of AS "retryOf",thread_room_id AS "updatesIn"
+    status,left(detail,240) AS latest,updated_at AS "asOf",retry_of AS "retryOf",thread_room_id AS "updatesIn"
     FROM clungus_jobs WHERE room_id = $1 OR thread_room_id = $1
     ORDER BY (status IN ('running','waiting')) DESC, updated_at DESC, job_id LIMIT 48`, [roomId]);
   const entries: unknown[] = [];
@@ -362,12 +362,12 @@ export class Store {
   }
 
   async lookupJob(roomId:string, jobId:string, latestAttempt=false) {
-    const result = await this.pool.query<{jobId:string; status:string; detail:string; objective:string}>(`
+    const result = await this.pool.query<{jobId:string; status:string; detail:string; objective:string; updatedAt:Date}>(`
       WITH RECURSIVE attempts(id,owner,depth) AS (
         SELECT job_id,room_id,0 FROM clungus_jobs WHERE (room_id=$1 OR thread_room_id=$1) AND job_id=$2
         UNION ALL SELECT j.job_id,j.room_id,a.depth+1 FROM attempts a
           JOIN clungus_jobs j ON (j.room_id=$1 OR j.thread_room_id=$1) AND j.retry_of=a.id WHERE $3::boolean
-      ) SELECT j.job_id AS "jobId",j.status,left(j.detail,1200) AS detail,left(j.objective,1200) AS objective
+      ) SELECT j.job_id AS "jobId",j.status,left(j.detail,1200) AS detail,left(j.objective,1200) AS objective,j.updated_at AS "updatedAt"
         FROM attempts a JOIN clungus_jobs j ON j.room_id=a.owner AND j.job_id=a.id ORDER BY depth DESC LIMIT 1`,
       [roomId,jobId,latestAttempt]);
     return result.rows[0] ?? null;

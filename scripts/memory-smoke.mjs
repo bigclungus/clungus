@@ -196,7 +196,7 @@ try {
   assert.ok(!wire.includes("ARCHIVE_MARKER"), "ungranted legacy text leaked");
   for (const value of [voice, live, oldTarget, allowed]) assert.ok(wire.includes(value), `missing in actual chat request: ${value}`);
   assert.equal(captured[0].model, "fixture-qwen");
-  assert.equal(captured[0].max_tokens, 4096);
+  assert.ok(!("max_tokens" in captured[0]));
   await until(async () => (await pool.query("SELECT count(*)::int AS count FROM clungus_outbox WHERE kind='send'")).rows[0].count > 0);
   assert.equal(captured.length, 1, "automatic recall should fit in the first model request");
   // Replaying the captured request at intake is idempotent.
@@ -213,7 +213,7 @@ try {
   for (const value of [smallerRequest, voice, allowed, oldTarget, "conversation opened"]) {
     assert.ok(reduced.includes(value), `lost priority material in smaller window: ${value}`);
   }
-  assert.equal(captured[1].max_tokens, 2048);
+  assert.ok(!("max_tokens" in captured[1]));
   console.log(`Outbound chat lengths (serialized characters): 32k window ${wire.length}, 8k ${reduced.length}.`);
   await setWindow(32768, 4096);
   // Model-authored edits can be attempted with perfectly valid CAS inputs from a

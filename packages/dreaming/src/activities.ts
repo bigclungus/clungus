@@ -101,7 +101,7 @@ export function dreamActivities(pool: Pool, allowed: string[], schedule: ReturnT
           }
           consumed = context.events.length
           return inferOnBackend({...backend,model:{...backend.model,maxTokens}},{
-            messages:[{role:'system',content:review},{role:'user',content:JSON.stringify(context)}],tools:[],
+            kind:'maintenance',messages:[{role:'system',content:review},{role:'user',content:JSON.stringify(context)}],tools:[],
           },signal)
         })
         const json = step.text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,'').replace(/\s*\x60\x60\x60$/,'')

@@ -43,13 +43,13 @@ const activities = {
     return {jobId, status:"needs_attention", detail:"Recorded blocker.", objective:"fixture"};
   },
   async loadJobMemory(roomId) { return memory(roomId); },
-  async modelStep({messages,tools,roomLayout,truncationRetries}) {
+  async modelStep({messages,tools,roomLayout,round}) {
     const room = messages[roomLayout.stateIndex].content;
     const result = text => ({text,calls:[]});
     if (room === "truncated-job") {
       if (!messages.some(m=>m.role==="tool" && m.name==="shell")) return call("shell",{command:"fixture"});
       if (messages.some(m=>m.role==="user" && m.content.includes("finish from the existing file"))) return result("Recovered");
-      truncatedAttempts.push(truncationRetries ?? 0);
+      truncatedAttempts.push(round);
       throw ApplicationFailure.nonRetryable("Model output was truncated","ModelOutputError");
     }
     if (room === "long-job") {
@@ -160,7 +160,9 @@ try {
     args:[{roomId:"truncated-job",jobId:"truncated-job/1",objective:"edit a file"}]});
   handles.push(truncated);
   await waitFor(()=>jobStates.some(s=>s.roomId==="truncated-job" && s.status==="waiting"),"resumable truncation");
-  assert.deepEqual(truncatedAttempts,[0,1,2]);
+  assert.deepEqual(truncatedAttempts,[1,1,1]);
+  assert.ok(jobStates.some(s=>s.roomId==="truncated-job" && s.detail.startsWith("Step 1: calling shell")));
+  assert.ok(jobStates.some(s=>s.roomId==="truncated-job" && s.detail.includes("awaiting inference. Recent tools")));
   assert.equal((await truncated.describe()).status.name,"RUNNING");
   await truncated.signal("steer",{id:"narrower",text:"finish from the existing file",reportRejection:true});
   await truncated.result();

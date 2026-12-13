@@ -90,7 +90,7 @@ export function createCompactionActivities(store: Store, schedule: ReturnType<ty
           const input = compactionInput(batch, backend.model.contextWindow, output)
           records = input.records
           const limited = { ...backend, model: { ...backend.model, maxTokens: output } }
-          return inferOnBackend(limited, { messages: input.messages, tools: [] }, signal)
+          return inferOnBackend(limited, { kind:'maintenance', messages: input.messages, tools: [] }, signal)
         })
         return { roomId: batch.roomId, fromSeq: batch.fromSeq, throughSeq: records.at(-1)!.seq, route: result.route,
           text: groundedSummary(result.text, records) }

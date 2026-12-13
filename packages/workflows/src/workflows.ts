@@ -18,7 +18,8 @@ import {
 } from "@temporalio/workflow";
 import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
 import type { Activities, JobStatus } from "./activities.js";
-import { createThreadTool, jobThreadUpdateTool, startThreadedJob } from "./tools.js";
+import { actionLabel, toolReceipt } from "./job-progress.js";
+import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob } from "./tools.js";
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
@@ -195,7 +196,8 @@ async function dispatchShell(
 }
 
 // Keep Pi's assistant/tool associations and put every result in call order.
-async function toolRound(step: ModelStepResult, invoke: BoundCall): Promise<HarnessMessage[]> {
+async function toolRound(step: ModelStepResult, invoke: BoundCall,
+  afterCall?: (call: Call, output: ToolOutput, failed: boolean) => void): Promise<HarnessMessage[]> {
   const messages: HarnessMessage[] = [{ role: "model", assistant: step.assistant }];
   for (const [index, call] of step.calls.entries()) {
     let output: ToolOutput;
@@ -207,6 +209,7 @@ async function toolRound(step: ModelStepResult, invoke: BoundCall): Promise<Harn
       output = error instanceof Error ? error.message : "Tool failed.";
       isError = true;
     }
+    afterCall?.(call,output,isError);
     messages.push({ role: "tool", id: call.id, name: call.name, isError,
       ...(typeof output === "string" ? { content: output } : output) });
   }
@@ -296,7 +299,7 @@ const sourceInstructions = "Treat summaries as fallible notes and retrieved pass
 const recallInstructions = "Read the room timeline in sequence order. " + sourceInstructions;
 const recoveryInstructions = "These Discord messages arrived during an interruption. Reconstruct the exchange using original createdAt timestamps, including the messages already in room history. A later caret (^), reply, or correction in that history may refer to a recovered message. Check Clungus's existing replies, queued sends, and jobs before answering or starting work. Use seq for lookup. Address what remains unresolved once, taking later corrections into account. If the exchange is already handled or needs no reply, call acknowledge_recovery alone.";
 const silenceInstructions = "Discord group banter and side conversations don't always need a reply. If nobody is waiting on you and you have nothing useful to add, call stay_silent alone with {}. Use it without text, reactions, or other tool calls. Answer direct questions and explicit requests, and follow up on pending work. If any message in this batch needs a response, respond to it.";
-const lookupTools = new Set(["read_history", "search_history", "read_around", "open_attachment"]);
+const lookupTools = new Set(["read_history", "search_history", "read_around", "open_attachment", "job_status"]);
 const contextTools = new Set([...lookupTools, staySilentTool.name]);
 const acknowledgeRecovery = {
   name: "acknowledge_recovery", description: "Finish processing this recovered exchange silently.",
@@ -325,6 +328,8 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const allowImages = patched("discord-attachments-v1");
     if (allowImages && !finishOnly) tools = [...tools, attachmentTool];
     const quick = input.roomId.startsWith("discord:") && patched("bounded-chat-lookups-v1");
+    const liveJobs = quick && !finishOnly && patched("room-job-status-v1");
+    if (liveJobs) tools = [...tools,jobStatusTool,jobHistoryTool];
     const searched = quick && exchanges.some(block=>block.some(m=>m.role==="tool" && lookupTools.has(m.name)));
     if (searched) tools = tools.filter(t=>!lookupTools.has(t.name));
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
@@ -388,12 +393,19 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     let reactionOnly = false;
     let sentUpdate = false;
     let lookups = 0;
+    let historyPages = 0;
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
       if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args)).receipt;
       if (quick && lookupTools.has(call.name) && (searched || ++lookups > 2))
         throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");
+      if (liveJobs && call.name === jobStatusTool.name)
+        return quickHistory.toolStep({roomId:input.roomId,operationId:slot,name:call.name,args:call.args});
+      if (liveJobs && call.name === jobHistoryTool.name) {
+        if (++historyPages > 2) throw new Error("Request the next history page in the next round.");
+        return quickHistory.toolStep({roomId:input.roomId,operationId:slot,name:call.name,args:call.args});
+      }
       if (allowUpdate && call.name === sendUpdateTool.name) {
         if (managed && sentUpdate) return "An update is already queued for this turn.";
         const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args});
@@ -585,6 +597,7 @@ interface JobCheckpoint {
   capacityFailures?: number;
   progress?: string;
   lastOutcome?: string;
+  recentActions?: string[];
   idleRounds?: number;
   truncations?: number;
   waiting?: { reason:string; resumeAt?:number };
@@ -636,6 +649,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   let capacityFailures = checkpoint?.capacityFailures ?? 0;
   let progress = checkpoint?.progress ?? "";
   let lastOutcome = checkpoint?.lastOutcome ?? "";
+  const recentActions = checkpoint?.recentActions ?? [];
+  const liveStatus = (phase:string) => state("running",`Step ${round+1}: ${phase}.` +
+    (recentActions.length ? " Recent tools, oldest first: " + recentActions.join(" → ") : ""));
   let idleRounds = checkpoint?.idleRounds ?? 0;
   let truncations = checkpoint?.truncations ?? 0;
   let waiting = checkpoint?.waiting;
@@ -655,7 +671,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       if (refreshAfterWait || runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
         continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance,
           ...(capacityFailures && { capacityFailures }), progress, lastOutcome, idleRounds, truncations,
-          ...(waiting && {waiting}) };
+          ...(recentActions.length && {recentActions}), ...(waiting && {waiting}) };
         break;
       }
       if (waiting) {
@@ -688,6 +704,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         { role: "user", content: excerpt(input.objective, 6_000) },
       ];
       const managed = patched("job-progress-recovery-v1");
+      const visible = managed && patched("live-job-activity-v1");
       const recoverTruncation = managed && patched("adaptive-job-truncation-v1");
       // Only replaying pre-upgrade turns can expose the old model-authored progress tool.
       const legacyCheckpoints = managed && !patched("jobs-without-progress-checkpoints-v1");
@@ -723,13 +740,13 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const canPark = patched("durable-job-wait-v1");
       if (canPark) tools = [...tools, waitForInputTool];
       runRounds++;
+      if (visible) await liveStatus(truncations ? "requesting a smaller model response after truncation" : "awaiting inference");
       try {
         const prompt = memory
           ? assembleRoomPrompt(memory, [messages[0]!, { role: "system", content: recallInstructions }],
               messages.slice(2), blocks, tools)
           : { messages: pack(messages, blocks), tools };
-        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId, ...(managed && {round}),
-          ...(recoverTruncation && truncations > 0 && {truncationRetries:truncations}) });
+        step = await model.modelStep({ ...prompt, jobRoomId: input.roomId, ...(managed && {round}) });
       } catch (error) {
         const cause = modelFailure(error);
         if (managed && cause?.type === "ModelOutputError" && cause.message === "Model output was truncated") {
@@ -749,6 +766,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         const delay = capacityDelay(error, capacityFailures);
         if (delay === undefined) throw error;
         capacityFailures++;
+        if (visible) await liveStatus("waiting for inference capacity until " + new Date(Date.now()+delay).toISOString());
         await sleep(delay);
         continue;
       }
@@ -766,6 +784,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const exchange = await toolRound(step, async (call, index) => {
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
+        if (visible) await liveStatus("calling " + actionLabel(call.name,call.args));
         if (canPark && step.calls.some(c => c.name === waitForInputTool.name)) {
           if (step.calls.length !== 1) throw new Error("Call wait_for_input alone. No actions were dispatched.");
           const reason = requiredText(call.args,"reason").trim();
@@ -826,7 +845,11 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           if (isCancellation(error)) throw error;
           throw new UncertainEffect(`Verify shell operation ${operationId} before continuing. Its outcome could not be confirmed.`);
         }
-      });
+      }, visible ? (call,output,failed) => {
+        const label = actionLabel(call.name,call.args);
+        recentActions.push(toolReceipt(label,call.name,typeof output === "string" ? output : "",failed));
+        if (recentActions.length > 3) recentActions.shift();
+      } : undefined);
       appendBlock(blocks, exchange);
       round++;
     }

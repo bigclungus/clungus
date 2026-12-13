@@ -10,6 +10,7 @@ import { Pool } from "pg";
 import { assertAllowed, initControl } from "../dist/packages/operator/src/control.js";
 import { createInferenceScheduler } from "../dist/packages/harness/src/inference.js";
 import { activitiesFor } from "../dist/packages/runtime/src/activities.js";
+import { archiveJobRuns } from "../dist/packages/runtime/src/job-history.js";
 import { dispatchOne } from "../dist/packages/runtime/src/dispatch.js";
 import { Store } from "../dist/packages/storage/src/index.js";
 
@@ -190,6 +191,14 @@ try {
   await message(thread, request, "initial");
   await message(thread, request, "initial"); // Discord reconnect redelivery
   await until("one blocked shell and one parked job", () => working.has("red report") && heard(thread,question) && heard(thread,"both jobs started"));
+  const reader = activitiesFor("chat",store,pool,scheduler,[],client);
+  const red = (await pool.query("SELECT job_id,detail FROM clungus_jobs WHERE objective='red report'")).rows[0];
+  assert.match(red.detail,/calling shell/);
+  const read = (args,roomId="discord:"+thread.channelId) => reader.toolStep({roomId,operationId:"read",name:"read_job_history",args:{jobId:red.job_id,...args}});
+  const live = JSON.parse(await read({query:"scheduled shell"}));
+  assert.ok(live.pending.some(a=>a.type==="toolStep"));
+  assert.ok(live.events.some(e=>e.preview.includes("simulate-long-command")));
+  assert.match(await read({},"discord:"+parent.channelId),/No matching job/);
   workers[0].shutdown();
   await runs[0];
   await message(thread, banter);
@@ -229,6 +238,18 @@ try {
   await until("closing job reports an unapplied update",()=>heard(thread,"Guidance arrived while the job was closing."));
   finish.resolve();
   await timed.result();
+  const stopArchive = new AbortController();
+  const scan = archiveJobRuns(client,pool,stopArchive.signal);
+  try {
+    const deadline = Date.now()+15000;
+    while (!(await pool.query("SELECT 1 FROM clungus_job_runs WHERE job_id=$1 AND run_id=$2",[red.job_id,live.runId])).rowCount) {
+      if (Date.now()>deadline) throw Error("Closed job run was not archived");
+      await sleep(100);
+    }
+    const archived = JSON.parse(await read({runId:live.runId,query:"returned shell"}));
+    const receipt = JSON.parse(await read({runId:live.runId,eventId:archived.events[0].id}));
+    assert.equal(JSON.parse(receipt.fragment).output,"done");
+  } finally {stopArchive.abort();await scan;}
   assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND source_id=$2",[roomId,jobId+"/wait/0"])).rowCount,0);
   assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND source_id=$2",[roomId,jobId+"/rejected/late-guidance"])).rowCount,1);
   const seed = {roomId,objective:"retry fixture"};

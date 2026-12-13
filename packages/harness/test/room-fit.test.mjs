@@ -73,7 +73,7 @@ for (const native of [false, true]) {
     const attempts = native ? templates : generations;
     assert.ok(JSON.stringify(attempts[1].messages).length < JSON.stringify(attempts[0].messages).length);
     for (const payload of attempts) {
-      assert.equal(payload.max_tokens, model.maxTokens);
+      assert.ok(!("max_tokens" in payload));
       assert.ok(payload.messages.some(m => m.content === 'Current request'));
       assert.ok(payload.messages.some(m => m.content === 'Short voice document'));
       assert.equal(payload.tools[0].function.name, 'read_history');

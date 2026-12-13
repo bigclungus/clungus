@@ -1,0 +1,153 @@
+import type { Client } from '@temporalio/client'
+import { WorkflowNotFoundError } from '@temporalio/client'
+import type { Pool } from 'pg'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { jobWorkflowId } from '../../workflows/src/protocol.js'
+
+type Entry = {id:number; at:string; event:string; activityId?:string; data?:unknown}
+type Payloads = {payloads?:{data?:Uint8Array|null}[]|null}|null|undefined
+function first(payloads:Payloads) {
+  const data = payloads?.payloads?.[0]?.data
+  if (!data?.length) return undefined
+  return JSON.parse(Buffer.from(data).toString('utf8'))
+}
+
+// The caller authorizes the job against its owner or bound progress thread.
+// Resolve a fixed run before reading so continuation cannot change page IDs.
+export async function readJobHistory(client:Client, db:Pool, jobId:string, args:Record<string,unknown>) {
+  const {runId,before,after,eventId,offset=0,query,runOffset=0} = args
+  if (runId !== undefined && (typeof runId !== 'string' || (runId !== 'first' && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(runId))))
+    throw new Error('Use a runId from a previous page or first.')
+  if ([before,after,eventId].filter(x=>x!==undefined).length>1 ||
+      [before,after,eventId,offset,runOffset].some(x=>x!==undefined && (typeof x!=='number' || !Number.isSafeInteger(x) || x<0)) ||
+      (offset!==0 && eventId===undefined) || (query!==undefined && (typeof query!=='string' || query.length>256)))
+    throw new Error('Use one eventId, before or after cursor. offset pages a single event.')
+  async function stored(run?:string) {
+    const result=await db.query(`SELECT transcript FROM clungus_job_runs WHERE job_id=$1
+      AND ($2::text IS NULL OR run_id=$2) ORDER BY started_at DESC LIMIT 1`,[jobId,run])
+    return result.rowCount ? JSON.parse(result.rows[0].transcript) as JobRun : undefined
+  }
+  async function get(run?:string):Promise<JobRun> {
+    const cached=run && await stored(run)
+    if (cached) return cached
+    try { return await fetchRun(client,jobId,run) }
+    catch (error) {
+      if (error instanceof WorkflowNotFoundError && !run) {
+        const archived=await stored()
+        if (archived) return archived
+      }
+      throw error
+    }
+  }
+  return client.connection.withDeadline(Date.now()+4500,async()=>{
+    let record=await get(runId==='first'?undefined:runId)
+    if (runId==='first' && record.header.firstRun && record.header.runId!==record.header.firstRun)
+      record=await get(record.header.firstRun)
+    if (typeof query==='string' && query && !runId && eventId===undefined) {
+      const runs=await db.query(`SELECT run_id AS "runId",started_at AS "startedAt" FROM clungus_job_runs
+        WHERE job_id=$1 AND run_id<>$2 AND strpos(lower(transcript),lower($3))>0
+        ORDER BY started_at DESC LIMIT 9 OFFSET $4`,[jobId,record.header.runId,query,runOffset])
+      return pageOf(record,{matchingArchivedRuns:runs.rows.slice(0,8),nextRunOffset:runs.rows.length>8?Number(runOffset)+8:null})
+    }
+    return pageOf(record)
+  })
+
+  function pageOf({header,events}:JobRun, matches?:object) {
+    if (typeof eventId==='number') {
+      const item=events.find(e=>e.id===eventId)
+      if (!item) throw new Error('No work event with that ID in this run.')
+      const full=typeof item.data==='string'?item.data:JSON.stringify(item.data??null), start=Number(offset), end=start+2400
+      return JSON.stringify({...header,event:{...item,data:undefined},fragment:full.slice(start,end),nextOffset:end<full.length?end:null})
+    }
+    const matching=events.filter(e=>!query || JSON.stringify(e).toLowerCase().includes((query as string).toLowerCase()))
+    const candidates=matching.filter(e=>(typeof before!=='number'||e.id<before)&&(typeof after!=='number'||e.id>after))
+    const page=typeof after==='number' || (runId==='first' && before===undefined) ? candidates.slice(0,8) : candidates.slice(-8)
+    return JSON.stringify({...header,...matches,events:page.map(({data,...e})=>{
+      const s=typeof data==='string'?data:JSON.stringify(data)
+      return {...e,preview:s?.slice(0,300),...(s && s.length>300 && {more:true})}
+    }),older:matching.some(e=>e.id<(page[0]?.id??0))?page[0]?.id:null,
+      newer:matching.some(e=>e.id>(page.at(-1)?.id??Infinity))?page.at(-1)?.id:null})
+  }
+}
+
+type JobRun = Awaited<ReturnType<typeof fetchRun>>
+async function fetchRun(client:Client,jobId:string,runId?:string) {
+    const id=jobWorkflowId(jobId)
+    const desc=await client.workflow.getHandle(id,runId).describe()
+    if (desc.workflowId!==id || desc.type!=='JobWorkflow') throw new Error('Run does not belong to this job.')
+    const history=await client.workflow.getHandle(id,desc.runId).fetchHistory()
+    const events:Entry[] = []
+    const activities = new Map<number,{type:string; name:string; activityId:string}>()
+    for (const e of history.events??[]) {
+      const n=Number(e.eventId), at=new Date(Number(e.eventTime?.seconds)*1000 + (e.eventTime?.nanos??0)/1e6).toISOString()
+      const push=(event:string,data?:unknown,activityId?:string)=>events.push({id:n,at,event,data,activityId})
+      const task=e.activityTaskScheduledEventAttributes
+      if (task) {
+        const type=task.activityType?.name??'activity', input=first(task.input), activityId=task.activityId!
+        const name=type==='toolStep' || type==='performDiscordAction' ? input.name : type
+        activities.set(n,{type,name,activityId})
+        if (type==='modelStep') push('requested inference',{round:input.round},activityId)
+        else if (type==='jobState') push('job state',{status:input.status,detail:input.detail},activityId)
+        else push('scheduled '+name,input,activityId)
+        continue
+      }
+      const completed=e.activityTaskCompletedEventAttributes
+      const failure=e.activityTaskFailedEventAttributes
+      const end=completed??failure??e.activityTaskTimedOutEventAttributes??e.activityTaskCanceledEventAttributes
+      if (end) {
+        const a=activities.get(Number(end.scheduledEventId))
+        if (!a) continue
+        if (!completed) { push('unsuccessful '+a.name,failure?.failure?.cause?.message??failure?.failure?.message??(e.activityTaskTimedOutEventAttributes?'timed out':'cancelled'),a.activityId); continue }
+        if (a.type==='jobState' || a.type==='loadJobMemory' || a.type==='loadJobContext') continue
+        const value=first(completed.result)
+        push('returned '+a.name,a.type==='modelStep' ? {text:value.text,calls:value.calls,route:value.route} : value,a.activityId)
+      } else if (e.workflowExecutionSignaledEventAttributes) {
+        const signal=e.workflowExecutionSignaledEventAttributes
+        push('signal '+signal.signalName,first(signal.input))
+      } else if (e.timerStartedEventAttributes) push('timer set',{seconds:Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)})
+      else if (e.timerFiredEventAttributes) push('timer fired')
+      else if (e.workflowExecutionStartedEventAttributes) push('run started',{objective:first(e.workflowExecutionStartedEventAttributes.input)?.objective})
+      else if (e.workflowExecutionFailedEventAttributes) push('run failed',e.workflowExecutionFailedEventAttributes.failure?.message)
+      else if (e.workflowExecutionCompletedEventAttributes) push('run completed')
+      else if (e.workflowExecutionCanceledEventAttributes || e.workflowExecutionTerminatedEventAttributes) push('run stopped')
+    }
+    const header={jobId,runId:desc.runId,status:desc.status.name,startedAt:desc.startTime.toISOString(),
+      firstRun:history.events?.[0]?.workflowExecutionStartedEventAttributes?.firstExecutionRunId||undefined,
+      previousRun:history.events?.[0]?.workflowExecutionStartedEventAttributes?.continuedExecutionRunId||undefined,
+      nextRun:history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId||undefined,
+      pending:desc.raw.pendingActivities?.map(a=>({activityId:a.activityId,type:a.activityType?.name,state:a.lastStartedTime?'started':'scheduled',attempt:a.attempt}))}
+    return {header,events}
+}
+
+export async function archiveJobRuns(client:Client,db:Pool,signal:AbortSignal) {
+  let lastScan=0
+  while (!signal.aborted) {
+    try {
+      const began=Date.now()
+      let incomplete=false
+      const since=lastScan ? " AND CloseTime >= '"+new Date(lastScan-300000).toISOString()+"'" : ""
+      await client.connection.withAbortSignal(signal,async()=>{
+        for await (const run of client.workflow.list({query:"WorkflowType = 'JobWorkflow' AND ExecutionStatus != 'Running'"+since})) {
+          if (signal.aborted) break
+          if (!run.workflowId.startsWith('job:')) continue
+          const jobId=run.workflowId.slice(4)
+          const missing=await db.query(`SELECT 1 FROM clungus_jobs WHERE job_id=$1 AND NOT EXISTS
+            (SELECT 1 FROM clungus_job_runs WHERE job_id=$1 AND run_id=$2) LIMIT 1`,[jobId,run.runId])
+          if (!missing.rowCount) continue
+          try {
+            const transcript=await client.connection.withDeadline(Date.now()+30000,()=>fetchRun(client,jobId,run.runId))
+            await db.query('INSERT INTO clungus_job_runs(job_id,run_id,started_at,transcript) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+              [jobId,run.runId,run.startTime,JSON.stringify(transcript)])
+          } catch (error) {
+            if (!signal.aborted && !(error instanceof WorkflowNotFoundError)) {
+              incomplete=true
+              console.warn('Job run archive deferred',run.runId)
+            }
+          }
+        }
+      })
+      if (!incomplete) lastScan=began
+    } catch { if (!signal.aborted) console.warn('Job history archive scan deferred') }
+    await sleep(60000,undefined,{signal}).catch(()=>{})
+  }
+}

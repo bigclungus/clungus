@@ -12,6 +12,7 @@ import { assertAllowed } from '../../operator/src/control.js'
 import { workerDeployment } from '../../operator/src/deployment.js'
 import { runCommand, type CommandRequest } from '../../platform/src/commands.js'
 import { activitiesFor } from './activities.js'
+import { archiveJobRuns } from './job-history.js'
 import { address, ids, namespace, openServices } from './services.js'
 
 async function registerBackgroundWork(name: string, connection: Connection, signal: AbortSignal, register: () => Promise<unknown>) {
@@ -43,7 +44,7 @@ async function main() {
     const common = { connection, namespace, workflowBundle, ...workerDeployment() }
     const schedule = createInferenceScheduler()
     const bind = (kind: 'chat' | 'job') => ({
-      ...activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS')),
+      ...activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS'),client),
       async runtimeProbe(challenge:string) {
         await services.control.query('SELECT 1')
         return {challenge,revision:readFileSync('REVISION','utf8').trim(),role:kind}
@@ -63,6 +64,7 @@ async function main() {
       },
     })
     background.push(
+      archiveJobRuns(client,services.control,shutdown.signal),
       registerBackgroundWork('dream schedule', clientConnection, shutdown.signal, () => ensureDreamSchedule(client)),
       registerBackgroundWork('conversation compaction', clientConnection, shutdown.signal, () => startRoomCompaction(client)),
       runEmbeddingIndex(services.control, shutdown.signal),

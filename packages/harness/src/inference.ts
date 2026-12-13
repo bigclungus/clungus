@@ -3,7 +3,6 @@ import { InferenceCapacityError } from "./provider-limits.js";
 import type { ModelStepResult } from "./index.js";
 
 interface Request {
-  truncationRetries: number;
   signal: AbortSignal;
   images: boolean;
   work: (backend: Backend, signal: AbortSignal) => Promise<ModelStepResult>;
@@ -14,7 +13,6 @@ interface Request {
 
 type Priority = Kind | "maintenance";
 export class MaintenanceDeferred extends Error {}
-const sharedJobOutputTokens = 1024;
 
 export function createInferenceScheduler(singleEndpointSlots?: number) {
   const queues = { chat: new Set<Request>(), job: new Set<Request>(), maintenance: new Set<Request>() };
@@ -165,10 +163,6 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       }
       const queue = queues[kind];
       const { request, backend } = selection;
-      const sharedJob = kind === "job" && [...pools.chat, ...pools.vision].some(chat => chat.capacityKey === backend.capacityKey);
-      const sharedLimit = sharedJobOutputTokens * 2 ** Math.min(request.truncationRetries, 2);
-      const admittedBackend = sharedJob && backend.model.maxTokens > sharedLimit
-        ? { ...backend, model: { ...backend.model, maxTokens: sharedLimit } } : backend;
       queue.delete(request);
       request.stopListening();
       const admission = ++sequence;
@@ -179,7 +173,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       const signal = controller ? AbortSignal.any([request.signal, controller.signal]) : request.signal;
       void Promise.resolve().then(async () => {
         signal.throwIfAborted();
-        const result = await request.work(admittedBackend, signal);
+        const result = await request.work(backend, signal);
         signal.throwIfAborted();
         const p = pressure.get(backend.capacityKey);
         if (p && admission > p.generation && kind !== "maintenance" && (!p.foreground || kind === "chat" || p.foreground === kind)) {
@@ -196,7 +190,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     }
   }
 
-  return function run(kind: Priority, signal: AbortSignal, work: Request["work"], images = false, truncationRetries = 0): Promise<ModelStepResult> {
+  return function run(kind: Priority, signal: AbortSignal, work: Request["work"], images = false): Promise<ModelStepResult> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const queue = queues[kind];
@@ -205,7 +199,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         if (!queues.chat.size && !queues.job.size && !queues.maintenance.size) clearTimeout(reload);
         reject(signal.reason);
       }
-      const request: Request = { signal, images, work, truncationRetries, resolve, reject, stopListening: () => signal.removeEventListener("abort", cancel) };
+      const request: Request = { signal, images, work, resolve, reject, stopListening: () => signal.removeEventListener("abort", cancel) };
       queue.add(request);
       signal.addEventListener("abort", cancel, { once: true });
       drain();

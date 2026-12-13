@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS clungus_jobs (
 ALTER TABLE clungus_jobs ADD COLUMN IF NOT EXISTS retry_of text;
 ALTER TABLE clungus_jobs ADD COLUMN IF NOT EXISTS thread_room_id text REFERENCES clungus_rooms(room_id);
 CREATE INDEX IF NOT EXISTS clungus_jobs_thread ON clungus_jobs(thread_room_id) WHERE thread_room_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS clungus_job_runs (
+    job_id text NOT NULL,
+    run_id text NOT NULL,
+    started_at timestamptz NOT NULL,
+    transcript text NOT NULL,
+    PRIMARY KEY(job_id,run_id)
+);
+CREATE INDEX IF NOT EXISTS clungus_job_runs_latest ON clungus_job_runs(job_id,started_at DESC);
 DO $$ BEGIN
     IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='clungus_jobs'::regclass AND conname='clungus_jobs_lifecycle') THEN
         ALTER TABLE clungus_jobs DROP CONSTRAINT IF EXISTS clungus_jobs_status_check;

@@ -26,7 +26,7 @@ export type HarnessMessage =
 
 export interface ModelStepInput {
   round?: number;
-  kind?: "chat" | "job";
+  kind?: "chat" | "job" | "maintenance";
   messages: HarnessMessage[];
   tools: Tool<Record<string, unknown>>[];
   roomLayout?: { stateIndex: number; pinnedEnd: number };
@@ -130,7 +130,7 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
-      apiKey, maxRetries: 0, transport: "sse", signal, maxTokens,
+      apiKey, maxRetries: 0, transport: "sse", signal, ...(input.kind === "maintenance" && {maxTokens}),
       fetch: async (request, init) => {
         const http = await globalThis.fetch(request, { ...init, redirect: "error" });
         // Some adapters return an assistant error before invoking onResponse.
@@ -148,12 +148,9 @@ export async function inferOnBackend(backend: Backend, input: ModelStepInput, si
         },
       }),
     };
-    // Room packing has already reserved the exact output allowance. Pi's
-    // streamSimple adds another 4096-token input margin and can reduce a
-    // correctly packed 8k turn to a single output token.
-    const stream = input.roomLayout
-      ? backend.client.stream(model, context, options)
-      : backend.client.streamSimple(model, context, options);
+    // Packing reserves space for a response; the server sets the generation
+    // limit. streamSimple would synthesize a limit even when none was requested.
+    const stream = backend.client.stream(model, context, options);
     assistant = await stream.result();
     signal.throwIfAborted();
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
