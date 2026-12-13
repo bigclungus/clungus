@@ -35,7 +35,8 @@ function shellEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-function execute(command: string, cwd: string): Promise<CommandResult> {
+function execute(command: string, cwd: string, abort?: AbortSignal): Promise<CommandResult> {
+  abort?.throwIfAborted();
   const windows = process.platform === "win32";
   const shell = windows ? "pwsh.exe" : "/bin/bash";
   const args = windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["--noprofile", "--norc", "-c", command];
@@ -55,8 +56,7 @@ function execute(command: string, cwd: string): Promise<CommandResult> {
     child.stdout.on("data", append);
     child.stderr.on("data", append);
     child.on("error", (error) => { spawnError = error; });
-    const timer = setTimeout(() => {
-      timedOut = true;
+    function killGroup() {
       if (child.pid) {
         try {
           if (windows) child.kill("SIGKILL");
@@ -67,24 +67,28 @@ function execute(command: string, cwd: string): Promise<CommandResult> {
       }
       child.stdout.destroy();
       child.stderr.destroy();
-    }, timeoutMs);
+    }
+    abort?.addEventListener("abort", killGroup, {once:true});
+    const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
     child.once("close", (code, signal) => {
       clearTimeout(timer);
+      abort?.removeEventListener("abort",killGroup);
       const lines = [];
       if (total > maxOutputBytes) lines.push(`[Showing final ${maxOutputBytes} of ${total} bytes]`);
       if (tail.length) lines.push(tail.toString("utf8"));
       if (spawnError) lines.push(spawnError.message);
-      if (timedOut) lines.push("Command exceeded its five-minute execution limit.");
+      if (abort?.aborted) lines.push("Command cancelled.");
+      else if (timedOut) lines.push("Command exceeded its five-minute execution limit.");
       else if (signal) lines.push(`Shell exited on ${signal}.`);
       resolve({
-        status: code === 0 && !timedOut && !spawnError ? "completed" : "failed",
+        status: code === 0 && !abort?.aborted && !timedOut && !spawnError ? "completed" : "failed",
         exitCode: code, output: lines.join("\n"),
       });
     });
   });
 }
 
-export async function runCommand(request: CommandRequest): Promise<CommandResult> {
+export async function runCommand(request: CommandRequest, signal?: AbortSignal): Promise<CommandResult> {
   if (!request || typeof request.operationId !== "string" || !request.operationId.trim() ||
       typeof request.command !== "string" || !request.command.trim() ||
       (request.cwd !== undefined && typeof request.cwd !== "string")) {
@@ -131,7 +135,7 @@ export async function runCommand(request: CommandRequest): Promise<CommandResult
       if (offset === ".." || offset.startsWith(`..${path.sep}`) || path.isAbsolute(offset)) {
         result = failed("The starting directory must be inside CLUNGUS_WORKSPACE.");
       } else {
-        result = await execute(request.command, directory);
+        result = await execute(request.command, directory, signal);
       }
     } catch (error) {
       result = failed(error instanceof Error ? error.message : String(error));

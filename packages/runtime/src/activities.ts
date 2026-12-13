@@ -154,9 +154,17 @@ export function activitiesFor(
           throw ApplicationFailure.nonRetryable(error.message, error.state === 'paused' ? 'ControlPaused' : 'ControlStopped')
         throw error
       }
-      const result = await runCommand({ operationId, command: args.command, cwd: args.cwd as string | undefined })
-      if (result.status === 'unknown') throw new Error(result.output)
-      return JSON.stringify(result)
+      const ctx = Context.current()
+      ctx.heartbeat()
+      const heartbeat = setInterval(() => ctx.heartbeat(), 2000)
+      try {
+        const result = await runCommand({ operationId, command: args.command, cwd: args.cwd as string | undefined },ctx.cancellationSignal)
+        ctx.cancellationSignal.throwIfAborted()
+        if (result.status === 'unknown') throw new Error(result.output)
+        return JSON.stringify(result)
+      } finally {
+        clearInterval(heartbeat)
+      }
     },
   }
 }

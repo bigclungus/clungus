@@ -2,6 +2,9 @@
 // Supply CLUNGUS_SMOKE_DATABASE_URL and CLUNGUS_SMOKE_TEMPORAL_ADDRESS after building.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client, Connection } from "@temporalio/client";
@@ -33,6 +36,9 @@ const guidance = "Use violet for the blue report.";
 const question = "Which shade of blue?";
 const banter = "the pigeon union is meeting again";
 const deliveries = [];
+const shellDir = await mkdtemp(join(tmpdir(),"clungus-stop-"));
+const stopTarget = "discord:"+parent.channelId+"/stop-fixture";
+const stopCommand = "echo $$ > shell.pid; sleep 180 & echo $! > child.pid; wait";
 const working = new Set();
 const gate = Promise.withResolvers();
 const closing = Promise.withResolvers();
@@ -63,6 +69,8 @@ function modelResult(text, calls = []) {
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
 async function modelStep({ messages, tools, roomLayout }) {
   if (tools.some(tool => tool.name === "shell")) {
+    if (messages.some(m=>m.role==="user" && m.content==="stop fixture"))
+      return modelResult("",[{name:"shell",id:"long-shell",args:{command:stopCommand}}]);
     if (messages.some(m=>m.role==="user" && m.content==="scheduled check")) {
       if (messages.some(m=>m.role==="user" && m.content.includes("scheduled check is due"))) return modelResult("timed check finished");
       return modelResult("",[{name:"wait_for_input",id:"timer",args:{
@@ -100,6 +108,10 @@ async function modelStep({ messages, tools, roomLayout }) {
     return modelResult(last.name === "start_job" ? "both jobs started" : "steering processed");
   }
   const events = last.content.split("\n").filter(line=>line.startsWith("{")).map(line => JSON.parse(line));
+  if (events.some(e=>e.content==="stop the fixture")) {
+    assert.ok(tools.some(t=>t.name==="stop_job"));
+    return modelResult("",[{name:"stop_job",id:"stop",args:{jobId:stopTarget}}]);
+  }
   if (events.some(event=>event.content===banter)) {
     return modelResult("",[
       {name:"read_history",id:"quick-1",args:{}},{name:"read_around",id:"quick-2",args:{seq:1}},
@@ -141,7 +153,7 @@ async function until(description, ready) {
     deliveries.push({ route, text, id });
     return `fake-discord-${id}`;
   };
-  while (!ready()) {
+  while (!await ready()) {
     if (workerFailure) throw workerFailure;
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${description}. Sent: ${JSON.stringify(deliveries)}`);
     const check = roomId => assertAllowed(pool, roomId);
@@ -165,7 +177,7 @@ try {
   const scheduler = createInferenceScheduler();
   let chatOptions, jobOptions;
   for (const [taskQueue, kind] of [["clungus-chat", "chat"], ["clungus-jobs", "job"]]) {
-    const activities = { ...activitiesFor(kind, store, pool, scheduler, []), modelStep };
+    const activities = { ...activitiesFor(kind, store, pool, scheduler, [parent.channelId]), modelStep };
     const writeState = activities.jobState;
     activities.jobState = async input => {
       if (input.status==="completed" && input.objective==="scheduled check") {
@@ -177,6 +189,7 @@ try {
     const realTool = activities.toolStep;
     activities.toolStep = async op => {
       if (op.name !== "shell") return realTool(op);
+      if (op.args.command === stopCommand) return realTool(op);
       assert.equal(kind,"job");
       assert.equal(op.args.command,"simulate-long-command");
       working.add("red report");
@@ -261,6 +274,30 @@ try {
   assert.equal((await store.lookupJob(roomId,"original",true)).detail,"Second result");
   assert.equal((await store.lookupJob(roomId,"original")).status,"failed");
   assert.equal((await pool.query("SELECT 1 FROM clungus_events WHERE room_id=$1 AND metadata->>'jobMilestone'='true'",[roomId])).rowCount,1);
+  if (process.platform === "linux") {
+    Object.assign(process.env,{CLUNGUS_WORKSPACE:shellDir,CLUNGUS_STATE_DIR:shellDir,CLUNGUS_ENABLE_SHELL:"true"});
+    const owner = "discord:"+parent.channelId;
+    const target = await client.workflow.start("JobWorkflow",{workflowId:"job:"+stopTarget,taskQueue:"clungus-jobs",
+      args:[{roomId:owner,jobId:stopTarget,threadRoomId:roomId,objective:"stop fixture"}]});
+    await until("real child process",()=>readFile(join(shellDir,"child.pid"),"utf8").catch(e=>{
+      if (e.code!=="ENOENT") throw e;
+      return "";
+    }));
+    await message(thread,"stop the fixture");
+    await until("Temporal stop receipt",()=>heard(thread,"Stop requested for “stop fixture”"));
+    await until("terminal confirmation in progress thread",()=>heard(thread,"Stopped the job “stop fixture”"));
+    assert.equal((await target.describe()).status.name,"CANCELLED");
+    const running = async file => {
+      const pid = (await readFile(join(shellDir,file),"utf8")).trim();
+      const stat = await readFile("/proc/"+pid+"/stat","utf8").catch(e=>{if(e.code!=="ENOENT")throw e;return ""});
+      return Boolean(stat && !stat.includes(") Z "));
+    };
+    assert.equal(await running("shell.pid"),false);
+    assert.equal(await running("child.pid"),false);
+    await message(parent,"stop the fixture");
+    await until("already closed receipt",()=>heard(parent,"already closed (cancelled)"));
+    assert.equal(deliveries.filter(d=>d.text.startsWith("Stopped the job “stop fixture”")).length,1);
+  }
   console.log("Passed duplicate delivery, chat during a blocked shell, durable input waits, offline job steering, worker restart and thread-bound completion.");
 } finally {
   gate.resolve();
@@ -275,6 +312,7 @@ try {
   await native?.close();
   await connection?.close();
   await store.close();
+  await rm(shellDir,{recursive:true,force:true});
   await pool.end();
   try {
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

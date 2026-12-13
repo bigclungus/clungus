@@ -362,12 +362,12 @@ export class Store {
   }
 
   async lookupJob(roomId:string, jobId:string, latestAttempt=false) {
-    const result = await this.pool.query<{jobId:string; status:string; detail:string; objective:string; updatedAt:Date}>(`
+    const result = await this.pool.query<{jobId:string; status:string; detail:string; objective:string; updatedAt:Date; threadRoomId:string|null}>(`
       WITH RECURSIVE attempts(id,owner,depth) AS (
         SELECT job_id,room_id,0 FROM clungus_jobs WHERE (room_id=$1 OR thread_room_id=$1) AND job_id=$2
         UNION ALL SELECT j.job_id,j.room_id,a.depth+1 FROM attempts a
           JOIN clungus_jobs j ON (j.room_id=$1 OR j.thread_room_id=$1) AND j.retry_of=a.id WHERE $3::boolean
-      ) SELECT j.job_id AS "jobId",j.status,left(j.detail,1200) AS detail,left(j.objective,1200) AS objective,j.updated_at AS "updatedAt"
+      ) SELECT j.job_id AS "jobId",j.status,left(j.detail,1200) AS detail,left(j.objective,1200) AS objective,j.updated_at AS "updatedAt",j.thread_room_id AS "threadRoomId"
         FROM attempts a JOIN clungus_jobs j ON j.room_id=a.owner AND j.job_id=a.id ORDER BY depth DESC LIMIT 1`,
       [roomId,jobId,latestAttempt]);
     return result.rows[0] ?? null;
@@ -404,7 +404,9 @@ export class Store {
       if (changed.rowCount && status !== "running" && (status !== "waiting" || waitRound !== undefined)) {
         const source = status === "waiting" ? jobId + "/wait/" + waitRound : jobId;
         await appendEvent(db, destination, "job_result", source, `Job ${jobId}`,
-          JSON.stringify({jobId, objective, status, detail}), {});
+          JSON.stringify({jobId, objective, status, detail}), status === "cancelled" ? {
+            stopNotice: `Stopped the job “${excerpt(objective,180)}”.` + (detail && detail !== "Cancelled." ? " " + detail : "")
+          } : {});
         await wake(db, destination);
       } else if (changed.rowCount && milestone && status === "running") {
         const source = jobId + "/milestone";

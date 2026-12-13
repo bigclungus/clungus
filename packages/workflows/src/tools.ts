@@ -12,6 +12,9 @@ function tool(
 }
 
 const text = { type: "string" };
+export const stopJobTool = tool("stop_job",
+  "Cancel the specific running or waiting job a person asks you to stop. Resolve the exact job ID from the room or its linked thread. Ask if the target is ambiguous. A stop request is acknowledged immediately and the final status is delivered to the job's room.",
+  { jobId: text }, ["jobId"]);
 const history = [
   tool("read_history", "Read original messages in this room. Continue with nextBefore and nextOffset from the last page.", { before: { type: "integer" }, offset: { type: "integer" } }),
   tool("search_history", "Search the original messages in this room.", { query: text }, ["query"]),

@@ -19,7 +19,7 @@ import {
 import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
 import type { Activities, JobStatus } from "./activities.js";
 import { actionLabel, toolReceipt } from "./job-progress.js";
-import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob } from "./tools.js";
+import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob, stopJobTool } from "./tools.js";
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack } from "./context.js";
 import { assembleRoomPrompt } from "./room-memory.js";
@@ -57,6 +57,10 @@ const { resolveReplyTarget } = proxyActivities<Pick<Activities, "resolveReplyTar
 const effects = proxyActivities<Pick<Activities, "toolStep">>({
   startToCloseTimeout: "7 minutes",
   retry: { maximumAttempts: 1 },
+});
+const cancellableShell = proxyActivities<Pick<Activities, "toolStep">>({
+  startToCloseTimeout: "7 minutes", heartbeatTimeout: "10 seconds", cancellationType: "WAIT_CANCELLATION_COMPLETED",
+  retry: {maximumAttempts: 1},
 });
 
 type Call = ModelStepResult["calls"][number];
@@ -172,7 +176,8 @@ async function dispatchShell(
     if (superseded()) return "Skipped before dispatch because new steering arrived.";
     markInFlight(true);
     try {
-      const output = await effects.toolStep(input);
+      const runner = patched("job-shell-cancellation-v1") ? cancellableShell : effects;
+      const output = await runner.toolStep(input);
       markInFlight(false);
       return output;
     } catch (error) {
@@ -221,7 +226,7 @@ type Forward = (jobId: string, update: Steering) => Promise<string>;
 type PendingEvent = Awaited<ReturnType<Activities["loadRoom"]>>["events"][number] & {
   sourceId?: string; createdAt?: string; kind?: string; repliesToClungus?: boolean;
   metadata?: { recoveryBatch?: string; recoveredFromDiscord?: boolean; replyToId?: string; attachments?: unknown[];
-    addressedToClungus?: boolean; jobMilestone?:boolean };
+    addressedToClungus?: boolean; jobMilestone?:boolean; stopNotice?:string };
 };
 
 function recoveryRows(rows: PendingEvent[]): string {
@@ -280,7 +285,14 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   let cursor = room.cursor;
   let remaining = 7_000;
   let canStaySilent = room.isGuild === true;
+  let stopNotice: string | undefined;
   for (const event of rows) {
+    if (event.kind === "job_result" && event.metadata?.stopNotice && patched("job-stop-notice-v1")) {
+      if (events.length) break;
+      stopNotice = event.metadata.stopNotice;
+      cursor = event.seq;
+      break;
+    }
     const encoded = JSON.stringify(event);
     if (events.length && bytes(encoded) > remaining) break;
     events.push(bytes(encoded) > remaining
@@ -292,7 +304,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
       || (event.kind === "job_result" && event.metadata?.jobMilestone === true);
   }
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
-    recovered: false, canStaySilent, sources:rows.filter(row=>row.seq<=cursor && row.kind==="inbound").map(row=>row.seq) };
+    recovered: false, canStaySilent, stopNotice, sources:rows.filter(row=>row.seq<=cursor && row.kind==="inbound").map(row=>row.seq) };
 }
 
 const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
@@ -311,7 +323,26 @@ interface WaitingTurn {
   exchanges: HarnessMessage[][];
 }
 
+async function stopRoomJob(roomId: string, jobId: string): Promise<string> {
+  const job = await db.lookupJob(roomId,jobId);
+  if (!job) return "I couldn't find that job in this room or its linked thread.";
+  const title = `“${excerpt(job.objective,180)}”`;
+  const active = (status: string) => status === "running" || status === "waiting";
+  if (!active(job.status)) return `${title} is already closed (${job.status}).`;
+  try {
+    await getExternalWorkflowHandle(jobWorkflowId(job.jobId)).cancel();
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    const latest = await db.lookupJob(roomId, jobId);
+    if (latest && !active(latest.status)) return `${title} is already closed (${latest.status}).`;
+    return `I couldn't confirm the stop request for ${title}.`;
+  }
+  const destination = job.threadRoomId && job.threadRoomId !== roomId ? `in <#${job.threadRoomId.slice(8)}>` : "here";
+  return `Stop requested for ${title}. I'll post the outcome ${destination}.`;
+}
+
 async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gate: Gate, forward: Forward) {
+  if (batch.stopNotice) return batch.stopNotice;
   const chatInstructions = "You are Clungus. Speak as yourself in this Discord room. Use the original messages and known jobs to resolve references. Send instructions to an active job when someone is directing its work. Handle banter here. Ask if several jobs fit equally well. Use a background job for work that takes time.";
   const messages: HarnessMessage[] = [
     { role: "system", content: batch.recovered ? chatInstructions + "\n" + recoveryInstructions : chatInstructions },
@@ -336,6 +367,8 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const managed = patched("room-task-ownership-v1") && !!batch.sources;
     if (managed) tools = tools.flatMap(t => t.name !== "start_job" ? [t] : batch.sources.length ? [startRequestedJob] : []);
     const notificationOnly = managed && !batch.sources.length && patched("job-notification-report-only-v1");
+    const allowStop = !finishOnly && managed && batch.sources.length > 0 && patched("chat-stop-job-v1");
+    if (allowStop) tools = [...tools,stopJobTool];
     const threadActions = !finishOnly && !notificationOnly && input.roomId.startsWith("discord:") && patched("job-progress-threads-v1");
     if (threadActions) tools = [...tools.map(t => t === startRequestedJob ? startThreadedJob : t),createThreadTool];
     if (notificationOnly) tools = tools.filter(t => t.name !== "steer_job");
@@ -361,6 +394,8 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     if (!step.calls.length) {
       return step.text;
     }
+    if (allowStop && step.calls.length === 1 && step.calls[0]!.name === stopJobTool.name)
+      return stopRoomJob(input.roomId, requiredText(step.calls[0]!.args,"jobId"));
     if (batch.recovered && step.calls.length === 1 && step.calls[0]!.name === acknowledgeRecovery.name) return "";
     if (allowSilence && step.calls.some(call => call.name === staySilentTool.name)) {
       if (step.calls.length === 1 && Object.keys(step.calls[0]!.args).length === 0) return "";
@@ -397,6 +432,7 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     exchanges.push(await toolRound(step, async (call, index) => {
       await gate();
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
+      if (allowStop && call.name === stopJobTool.name) return stopRoomJob(input.roomId,requiredText(call.args,"jobId"));
       if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args)).receipt;
       if (quick && lookupTools.has(call.name) && (searched || ++lookups > 2))
         throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");

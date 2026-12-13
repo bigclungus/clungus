@@ -25,7 +25,7 @@ export interface Activities {
   }): Promise<string>;
   jobState(input: JobInput & { status: JobStatus; detail: string; milestone?:boolean; waitRound?:number }): Promise<void>;
   rejectJobGuidance(roomId:string, jobId:string, operationId:string, reason:"closing"|"full"): Promise<void>;
-  lookupJob(roomId:string, jobId:string, latestAttempt?:boolean): Promise<{jobId:string; status:string; detail:string; objective:string} | null>;
+  lookupJob(roomId:string, jobId:string, latestAttempt?:boolean): Promise<{jobId:string; status:string; detail:string; objective:string; threadRoomId?:string|null} | null>;
   loadJobContext(roomId: string, jobId: string): Promise<string>;
   loadJobMemory(roomId: string, jobId: string): Promise<RoomMemory>;
 }
