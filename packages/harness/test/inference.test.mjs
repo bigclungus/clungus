@@ -246,8 +246,18 @@ test("a real 429 releases the slot, reclaims maintenance, honors Retry-After and
   // Another foreground caller can return to Temporal immediately while the host cools.
   await assert.rejects(submit(), InferenceCapacityError);
   assert.equal(writes.length, 1);
-  await sleep(retryAfterMs);
-  const turn = await submit();
+  let turn;
+  while (!turn) {
+    await sleep(retryAfterMs,undefined,{signal});
+    try { turn = await submit(); }
+    catch (error) {
+      // Timers and the wall clock on a VM can differ by a few milliseconds.
+      // The real room workflow waits again on the reported remaining cooldown.
+      if (!(error instanceof InferenceCapacityError)) throw error;
+      assert.equal(writes.length,1);
+      retryAfterMs = error.retryAfterMs;
+    }
+  }
   assert.deepEqual(turn.calls, [{id:"only-call",name:"read_label",args:{}}]);
   assert.equal(writes.length, 2);
   assert.ok(writes[1].at - writes[0].at >= 1000);
