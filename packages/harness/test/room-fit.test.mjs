@@ -36,13 +36,14 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
   const sent=[];
   t.mock.method(globalThis,'fetch',async (_,init)=>{
     sent.push(JSON.parse(init.body));
-    const data={choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]};
+    const data={model:'served-voice-v3',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]};
     return new Response('data: '+JSON.stringify(data)+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
   });
   async function step(kind) {
     const b=readPools()[kind][0];
     const result=await inferOnBackend(b,{kind,tools:[],messages:[{role:'user',content:'hi'}]},AbortSignal.timeout(5000));
     assert.equal(sent.at(-1).model,'pool:voice:fixture');
+    assert.equal(result.servedModel,'served-voice-v3');
     assert.equal(sent.at(-1).reasoning_effort,result.route.reasoningEffort);
     return sent.at(-1).reasoning_effort;
   }

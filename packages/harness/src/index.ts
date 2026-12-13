@@ -13,6 +13,7 @@ import {
   type Tool,
 } from "@earendil-works/pi-ai";
 import type { DiscordImageRef } from "../../core/src/types.js";
+import type { ChatModelSource } from "../../core/src/feedback.js";
 import { InferenceConfigError, type Backend, type ReasoningEffort } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
@@ -35,6 +36,8 @@ export interface ModelStepInput {
 }
 
 export interface ModelStepResult {
+  modelSource?: ChatModelSource;
+  servedModel?: string;
   text: string;
   calls: { id: string; name: string; args: Record<string, unknown> }[];
   assistant: AssistantMessage;
@@ -149,7 +152,9 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
   let window = Math.min(32_768, model.contextWindow);
   let assistant: AssistantMessage;
+  const provenance: {servedModel?:string} = {};
   for (let attempt = 0; ; attempt++) {
+    delete provenance.servedModel;
     let packed: ModelStepInput;
     try {
       // Ordinary chat on a small local slot should not prefill the entire
@@ -166,6 +171,10 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
+      onProviderStreamEvent: event => {
+        const id = (event as {model?:unknown} | null)?.model;
+        if (typeof id === "string" && /^[\w./:+-]{1,160}$/.test(id) && id !== "auto" && !id.startsWith("pool:")) provenance.servedModel = id;
+      },
       apiKey, maxRetries: 0, transport: "sse", signal, ...effort, ...(input.kind === "maintenance" && {maxTokens}),
       ...((input.purpose === "background_requests" || input.purpose === "terminal_status") && {toolChoice:"required"}),
       fetch: async (request, init) => {
@@ -269,7 +278,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   if (calls.length === 0 && (assistant.stopReason === "toolUse" || !text.trim())) {
     throw new ModelOutputError("Model step ended without a reply or a tool call");
   }
-  return { text, calls, assistant, route: {
+  return { text, calls, assistant, ...provenance, route: {
     endpoint: backend.id, provider: backend.provider, model: model.id, api: model.api,
     ...(backend.relayPool && {relayPool:backend.relayPool}), ...effort,
   } };

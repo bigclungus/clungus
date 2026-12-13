@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type { InboundMessage, Route } from "../../core/src/types.js";
+import type { ChatModelSource } from "../../core/src/feedback.js";
 import { discordDeliveryNonce } from "../../core/src/discord-nonce.js";
 import { schema } from "./schema.js";
 import { advanceRoomCursor, enrollAdmission, floorDate, initialFloor, lockDiscordRoom, recoverBatch, recoveryStart } from "./discord-intake.js";
@@ -339,9 +340,9 @@ export class Store {
     }, true);
   }
 
-  async queueUpdate(roomId: string, key: string, text: string): Promise<void> {
-    await this.pool.query(`INSERT INTO clungus_outbox (room_id,kind,update_key,text) VALUES ($1,'send',$2,$3)
-      ON CONFLICT (room_id,update_key) WHERE update_key IS NOT NULL DO NOTHING`, [roomId, key, text]);
+  async queueUpdate(roomId: string, key: string, text: string, servedModel?:string,modelSource?:ChatModelSource,sourceCursor?:number): Promise<void> {
+    await this.pool.query(`INSERT INTO clungus_outbox (room_id,kind,update_key,text,served_model,model_source,source_cursor) VALUES ($1,'send',$2,$3,$4,$5,$6)
+      ON CONFLICT (room_id,update_key) WHERE update_key IS NOT NULL DO NOTHING`, [roomId, key, text,servedModel,modelSource,sourceCursor]);
   }
 
   async registerJobThread(roomId:string, route:Route, jobId?:string): Promise<void> {
@@ -386,7 +387,7 @@ export class Store {
     return match && /^[1-9][0-9]{0,19}$/.test(match) ? match : null;
   }
 
-  async finishTurn({roomId, cursor, text, replyToId}: {roomId: string; cursor: number; text: string; replyToId?: string}): Promise<void> {
+  async finishTurn({roomId, cursor, text, replyToId,servedModel,sources,modelSource}: {roomId: string; cursor: number; text: string; replyToId?: string; servedModel?:string; sources?:number[]; modelSource?:ChatModelSource}): Promise<void> {
     await this.transaction(async db => {
       const room = await db.query<{ cursor: number }>(
         "SELECT cursor FROM clungus_rooms WHERE room_id = $1 FOR UPDATE", [roomId]);
@@ -397,6 +398,9 @@ export class Store {
           AND metadata->>'recoveryContextOnly' IS DISTINCT FROM 'true'`, [roomId, cursor]);
       if (!event.rowCount) throw new Error("Invalid conversation cursor");
       await advanceRoomCursor(db,roomId,cursor);
+      if (sources?.length) await db.query(`INSERT INTO clungus_turn_sources(room_id,seq,turn_cursor)
+        SELECT room_id,seq,$2 FROM clungus_events WHERE room_id=$1 AND seq=ANY($3) AND kind='inbound'
+        ON CONFLICT DO NOTHING`,[roomId,cursor,sources]);
       if (text.trim()) {
         // A model can send a progress update and repeat it as its final (possibly
         // targeted) reply. Reuse the original delivery, including its receipt or
@@ -412,10 +416,10 @@ export class Store {
             )`, [roomId,cursor,`${roomId}/${cursor}/`,text,replyToId]);
           if (reused.rowCount) return;
         }
-        await db.query(`INSERT INTO clungus_outbox (room_id,kind,text,turn_cursor,reply_to_id)
-          SELECT $1,'send',part,$3,CASE WHEN n=1 THEN $4::text END
+        await db.query(`INSERT INTO clungus_outbox (room_id,kind,text,turn_cursor,reply_to_id,served_model,model_source)
+          SELECT $1,'send',part,$3,CASE WHEN n=1 THEN $4::text END,$5,$6::jsonb
           FROM unnest($2::text[]) WITH ORDINALITY AS chunks(part,n) ORDER BY n`,
-          [roomId, chunks(text), cursor, replyToId]);
+          [roomId, chunks(text), cursor, replyToId,servedModel,modelSource]);
       }
     });
   }

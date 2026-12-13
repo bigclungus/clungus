@@ -79,7 +79,7 @@ export function activitiesFor(
               fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined)
           if (restriction) prefix.push({ role: 'system', content: restriction + ' If the objective requires shell access, report this blocker and finish the job.' })
           const layout = input.roomLayout
-          return inferOnBackend(backend, {
+          const result=await inferOnBackend(backend, {
             ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && !isFileTool(t.name)) : input.tools,
             messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
@@ -90,6 +90,9 @@ export function activitiesFor(
             if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
             return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
           }, request => requests.push(request))
+          if (kind==='chat' && ctx.info.workflowExecution)
+            result.modelSource={runId:ctx.info.workflowExecution.runId,activityId:ctx.info.activityId}
+          return result
         }, images)
       } catch (error) {
         outcome = error instanceof Error ? error.constructor.name : 'error'
@@ -108,7 +111,7 @@ export function activitiesFor(
           workerWaitMs:(admitted ?? ended)-started,modelServiceMs:admitted === undefined ? 0 : ended-admitted}))
       }
     },
-    async toolStep({ roomId, jobId, operationId, name, args }) {
+    async toolStep({ roomId, jobId, operationId, name, args, servedModel,modelSource,turnCursor }) {
       if (name === 'read_job_history' && kind === 'job' && jobId) {
         if ('jobId' in args && args.jobId !== jobId) return 'Only this job’s work log is accessible.'
         if (!client) throw new Error('Job history service unavailable.')
@@ -134,7 +137,7 @@ export function activitiesFor(
         if (jobId) return 'Chat handles public updates. Continue working and return the outcome to the room.'
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
         await assertAllowed(control, roomId, jobId)
-        await store.queueUpdate(roomId, operationId, args.text)
+        await store.queueUpdate(roomId, operationId, args.text, servedModel,modelSource,turnCursor)
         return 'Update queued for this room. That text is already your public response. Continue the work, then share a new result or call stay_silent.'
       }
       const sourceRoom = typeof args.roomId === 'string' ? args.roomId : undefined

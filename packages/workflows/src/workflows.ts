@@ -311,7 +311,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   ) && patched("coherent-discord-recovery-v1")) {
     return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
       events: turnHeader + recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false,
-      sources: rows.filter(row=>row.kind === "inbound").map(row=>row.seq) };
+      humanOnly:rows.every(row=>row.kind==="inbound"),sources: rows.filter(row=>row.kind === "inbound").map(row=>row.seq) };
   }
   const events: string[] = [];
   let cursor = room.cursor;
@@ -346,7 +346,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
     recovered: false, canStaySilent, stopNotice, fallbackNotice, participation, requests,
     singlePlainMessage:handled.length===1 && handled[0]?.kind==="inbound" && !handled[0].metadata?.attachments?.length,
-    sources:requests.map(row=>row.seq) };
+    humanOnly:handled.length>0 && handled.every(row=>row.kind==="inbound"),sources:requests.map(row=>row.seq) };
 }
 
 const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
@@ -523,8 +523,9 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
     if (turn.backgroundSources?.length===0) prompt.tools = prompt.tools.filter(t=>t.name!=="start_job");
     const step = turn.reviewingStep ?? await model.modelStep(managed ? {...prompt,round} : prompt);
+    const source=batch.humanOnly ? step.modelSource : undefined;
     if (!step.calls.length) {
-      return step.text;
+      return {text:step.text,servedModel:step.servedModel,modelSource:source};
     }
     if (allowStop && step.calls.length === 1 && step.calls[0]!.name === stopJobTool.name)
       return stopRoomJob(input.roomId, requiredText(step.calls[0]!.args,"jobId"));
@@ -579,7 +580,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
         reply = {text, replyToId: id};
         return "Reply target resolved.";
       });
-      if (reply) return reply;
+      if (reply) return {...reply,servedModel:step.servedModel,
+        ...(source && {modelSource:{...source,toolCallId:step.calls[0]!.id}})};
       exchanges.push(block);
       continue;
     }
@@ -611,7 +613,9 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       }
       if (allowUpdate && call.name === sendUpdateTool.name) {
         if (managed && sentUpdate) return "An update is already queued for this turn.";
-        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args});
+        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args,
+          ...(step.servedModel && {servedModel:step.servedModel}),turnCursor:batch.cursor,
+          ...(source && {modelSource:{...source,toolCallId:call.id}})});
         sentUpdate = receipt.startsWith("Update queued");
         return receipt;
       }
@@ -769,7 +773,7 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       }
       turn = { batch: roomBatch(room), exchanges: [] };
     }
-    let response: string | {text: string; replyToId: string};
+    let response: string | {text: string; replyToId?: string; servedModel?:string; modelSource?:ModelStepResult["modelSource"]};
     try {
       response = await chatTurn(input, turn, gate.wait, forward);
     } catch (error) {
@@ -790,7 +794,8 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       const draft = repeatedNoticeDraft(final.text, turn.exchanges);
       if (draft !== undefined && patched("discord-repeated-job-notice-v1")) final.text = draft;
     }
-    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...final });
+    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...final,
+      ...(turn.batch.sources?.length && {sources:turn.batch.sources}) });
     turn = undefined;
     failures = 0;
     dirty = true; // Drain any remaining page, including messages received during this turn.

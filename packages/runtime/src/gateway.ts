@@ -8,6 +8,7 @@ import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
 import { jobCardsService } from './job-cards.js'
+import { feedbackStore } from '../../storage/src/feedback.js'
 import { address, ids, namespace, openServices } from './services.js'
 
 async function main() {
@@ -27,6 +28,7 @@ async function main() {
     const client = new Client({ connection, namespace })
     const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
+      ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
       onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })

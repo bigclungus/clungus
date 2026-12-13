@@ -1,6 +1,7 @@
 // Use a dedicated, disposable Temporal server. Workers poll the real Clungus queues.
 // Supply CLUNGUS_SMOKE_DATABASE_URL and CLUNGUS_SMOKE_TEMPORAL_ADDRESS after building.
 import assert from "node:assert/strict";
+import { exerciseFeedback } from "./feedback-smoke.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -191,6 +192,7 @@ async function until(description, ready) {
 try {
   await admin.query(`CREATE SCHEMA ${schema}`);
   await store.init();
+  await exerciseFeedback(pool,store);
   await initControl(pool);
   Runtime.install({ logger: new DefaultLogger("WARN") });
   connection = await Connection.connect({ address });

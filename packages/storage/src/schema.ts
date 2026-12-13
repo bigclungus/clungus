@@ -122,6 +122,23 @@ CREATE TABLE IF NOT EXISTS clungus_outbox (
 );
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS reply_to_id text;
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS update_key text;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS served_model text;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS model_source jsonb;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS source_cursor integer;
+CREATE TABLE IF NOT EXISTS clungus_turn_sources (
+    room_id text NOT NULL, seq integer NOT NULL, turn_cursor integer NOT NULL,
+    PRIMARY KEY (room_id,seq), FOREIGN KEY (room_id,seq) REFERENCES clungus_events ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS clungus_outbox_receipt ON clungus_outbox(room_id,receipt) WHERE kind='send' AND receipt IS NOT NULL;
+CREATE TABLE IF NOT EXISTS clungus_feedback (
+    guild_id text NOT NULL, channel_id text NOT NULL, message_id text NOT NULL, reviewer_id text NOT NULL,
+    field text NOT NULL CHECK (field IN ('voice','participation','rewrite')),
+    value text CHECK (length(value) BETWEEN 1 AND 2000),
+    interaction_id numeric(20,0) NOT NULL,
+    author_kind text NOT NULL CHECK (author_kind IN ('clungus','human')),
+    turn_cursor integer, served_model text,
+    PRIMARY KEY (guild_id,channel_id,message_id,reviewer_id,field)
+);
 CREATE INDEX IF NOT EXISTS clungus_outbox_turn_replies ON clungus_outbox (room_id, turn_cursor DESC, id)
     WHERE turn_cursor IS NOT NULL AND kind='send';
 CREATE UNIQUE INDEX IF NOT EXISTS clungus_outbox_update_key ON clungus_outbox(room_id,update_key) WHERE update_key IS NOT NULL;

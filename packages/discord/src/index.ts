@@ -6,6 +6,8 @@ import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
 import { discordJobCards, type CardHandler } from './job-cards.js';
+import { feedbackInteractions, registerFeedback } from './feedback.js';
+import type { FeedbackStore } from '../../core/src/feedback.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
@@ -15,6 +17,7 @@ export interface DiscordOptions {
   onDelivery?: (route: Route, nonce: string, messageId: string) => Promise<void>;
   recovery?: RecoveryStore;
   onCard?: CardHandler;
+  feedback?: {guild:string; store:FeedbackStore};
 }
 
 export interface PresenceActivity {
@@ -84,7 +87,7 @@ function incoming(message: Message, allowed: Set<string>, botId: string | undefi
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, feedback }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -218,6 +221,17 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   client.on(Events.Error, error => console.error('Discord client error', error));
   client.on(Events.MessageCreate, receive);
   const cards = discordJobCards(client,verifyRoute,onCard);
+  const onFeedback=feedback && feedbackInteractions(client,feedback.guild,allowed,feedback.store);
+  if (onFeedback) client.on(Events.InteractionCreate,onFeedback);
+  const register=async () => {
+    if (!feedback) return;
+    while (!stopping.signal.aborted) {
+      try { await registerFeedback(client,feedback.guild); return; }
+      catch { console.warn('Discord feedback registration deferred'); }
+      await delay(30000,undefined,{signal:stopping.signal}).catch(()=>{});
+    }
+  };
+  client.once(Events.ClientReady,register);
   try {
     await client.login(token);
     if (recovery) {
@@ -314,6 +328,8 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     },
     async close(): Promise<void> {
       cards.close();
+      client.off(Events.ClientReady,register);
+      if (onFeedback) client.off(Events.InteractionCreate,onFeedback);
       client.off(Events.MessageCreate, receive);
       clearInterval(timer);
       stopping.abort();
