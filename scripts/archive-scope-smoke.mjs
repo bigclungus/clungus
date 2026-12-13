@@ -75,7 +75,7 @@ try {
   let id = 990000000000000000n;
   for (const route of [main, testing, thread, outside, hidden]) await store.ingest({
     id: String(++id), createdAt: new Date().toISOString(), authorName: "Fixture", authorId: "1001",
-    route, content: "which brassbell history can I see?",
+    route, content: `which brassbell history can I see? https://discord.com/channels/${guildId}/${main.channelId}/${sid(10)} https://discord.com/channels/${guildId}/${main.channelId}/${sid(20)}`,
   });
 
   await store.discordRecoveryStart(main.channelId, main.channelId, new Date().toISOString());
@@ -132,6 +132,8 @@ try {
     }
     const memory = (await store.loadRoom(reader)).memory;
     assert.equal(memory.evidence.some(row => row.content === extra), seesExtra, `automatic recall ${reader}`);
+    assert.equal(memory.references.some(row=>row.content===original && row.reason==="linked Discord message"),seesOriginal,`linked original ${reader}`);
+    assert.equal(memory.references.some(row=>row.content===extra && row.reason==="linked Discord message"),seesExtra,`linked supplement ${reader}`);
   }
   console.log("Passed populated legacy migration, namespace-scoped search, paging, neighbor reads and automatic recall.");
 } finally {

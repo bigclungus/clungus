@@ -18,8 +18,8 @@ export interface DreamReceipt {
 export interface DreamActivities {
   dreamRooms(end: string, after: string): Promise<string[]>
   dreamSnapshot(input: Window): Promise<{ through: number; receipt?: DreamReceipt }>
-  dreamPage(input: Window, through: number, after: number, prior: Finding[], priorPersonaRevision?: string): Promise<{
-    after: number; more: boolean; findings: Finding[]; personaRevision: string
+  dreamPage(input: Window, through: number, after: number, prior: Finding[], priorPersonaRevision?: string, deferOnCapacity?: boolean): Promise<{
+    after: number; more: boolean; findings: Finding[]; personaRevision: string; deferredMs?: number
   }>
   dreamCommit(input: Window, through: number, findings: Finding[], revision: string): Promise<DreamReceipt>
   dreamEditPersona(input: Window, edit: NonNullable<DreamReceipt['persona']>): Promise<void>

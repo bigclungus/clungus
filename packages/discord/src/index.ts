@@ -1,16 +1,17 @@
-import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
+import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
 import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
-import { discordImage } from './images.js';
+import { discordAttachment } from './attachments.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
   token: string;
   channelIds: string[];
   onMessage: (message: InboundMessage) => Promise<void>;
+  onDelivery?: (route: Route, nonce: string, messageId: string) => Promise<void>;
   recovery?: RecoveryStore;
 }
 
@@ -39,8 +40,7 @@ function isAllowed(route: Route, allowed: Set<string>): boolean {
   return allowed.has(route.channelId) || (route.parentId !== null && allowed.has(route.parentId));
 }
 
-function incoming(message: Message, allowed: Set<string>, botId: string | undefined): InboundMessage | undefined {
-  if (message.author.bot || message.webhookId || message.system) return;
+function messageRoute(message: Message, allowed: Set<string>): Route {
   const channel = message.channel;
   const parentId = channel.isThread() ? channel.parentId : null;
   // Only public threads under explicitly admitted parents share the parent audience.
@@ -50,13 +50,18 @@ function incoming(message: Message, allowed: Set<string>, botId: string | undefi
   const shared = message.guildId !== null && (channel.isThread()
     ? publicThread && parentId !== null && allowed.has(parentId)
     : sharedRoot && allowed.has(message.channelId));
-  const route: Route = {
+  return {
     guildId: message.guildId,
     channelId: message.channelId,
     parentId,
     visibility: shared ? 'public' : 'private',
     ...(message.guildId && 'name' in channel && channel.name && { displayName: channel.name }),
   };
+}
+
+function incoming(message: Message, allowed: Set<string>, botId: string | undefined): InboundMessage | undefined {
+  if (message.author.bot || message.webhookId || message.system) return;
+  const route = messageRoute(message, allowed);
   if (!isAllowed(route, allowed)) return;
 
   const attachments = message.attachments.map(file => ({
@@ -77,7 +82,7 @@ function incoming(message: Message, allowed: Set<string>, botId: string | undefi
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, recovery }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -157,6 +162,15 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
   }
 
   function receive(raw: Message): void {
+    // Discord returns our nonce on MESSAGE_CREATE, including when the sender
+    // lost its HTTP response. History fetches are not a source for this field.
+    if (onDelivery && raw.author.id === client.user?.id && !raw.webhookId && !raw.system &&
+        typeof raw.nonce === 'string' && /^[0-9a-f]{25}$/.test(raw.nonce)) {
+      const route = messageRoute(raw,allowed);
+      const nonce = raw.nonce;
+      if (isAllowed(route,allowed)) enqueue(route.channelId, () => onDelivery(route,nonce,raw.id));
+      return;
+    }
     const message = incoming(raw, allowed, client.user?.id);
     if (!message) return;
     const id = message.route.channelId;
@@ -249,9 +263,9 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
       await verifyRoute(route);
       return applyDiscordAction(client.rest, route, action, resolveMessage, check, signal);
     },
-    async findImage(route: Route, messageId: string, name: string | undefined, signal: AbortSignal) {
+    async findAttachment(route: Route, messageId: string, name: string | undefined, signal: AbortSignal) {
       await verifyRoute(route);
-      return discordImage(client.rest, route.channelId, messageId, name, signal);
+      return discordAttachment(client.rest, route.channelId, messageId, name, signal);
     },
     updatePresence(activity: PresenceActivity): void {
       if (!client.isReady()) return;
@@ -282,7 +296,7 @@ export async function startDiscord({ token, channelIds, onMessage, recovery }: D
       if (guildId !== route.guildId || parentId !== route.parentId) {
         throw new DiscordDeliveryError('Discord destination differs from the recorded route', false);
       }
-      const nonce = createHash('sha256').update(`${route.channelId}/${deliveryId}`).digest('hex').slice(0, 25);
+      const nonce = discordDeliveryNonce(route.channelId,deliveryId);
       try {
         const sent = await channel.send({ content: text, nonce, enforceNonce: true,
           allowedMentions: { parse: [], repliedUser: false },

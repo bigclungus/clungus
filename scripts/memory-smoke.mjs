@@ -61,6 +61,7 @@ const captured = [];
 const dreamAnchor = "Please circle back to the park permit on Monday";
 const followup = "Did we settle on a day for the park permit?";
 const dreamWindow = route(11, parent.channelId);
+let deferDream = true;
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const data of req) body += data;
@@ -75,6 +76,11 @@ const server = createServer(async (req, res) => {
     const first = JSON.parse(request.messages.at(-1).content.split("\n")[0]);
     answer = JSON.stringify([{ text: "The conversation opened with a note about the handle.", sources: [first.seq] }]);
   } else if (system.includes("Review this room")) {
+    if (deferDream) {
+      deferDream = false;
+      res.writeHead(429,{"content-type":"application/json","retry-after":"1"}).end(JSON.stringify({error:{message:"at capacity"}}));
+      return;
+    }
     answer = JSON.stringify([{ kind: "follow_up", anchor: 1, citations: [1], quote: dreamAnchor, body: followup }]);
   } else captured.push(request);
   const chunks = [{ content: answer }, {}].map((delta, index) =>
@@ -233,9 +239,12 @@ try {
   await drain(room(dreamWindow));
   const window = { roomId: room(dreamWindow), end: new Date(Date.now() + 50).toISOString() };
   for (const [i, end] of [window.end, window.end, new Date(Date.now() + 500).toISOString()].entries()) {
-    await client.workflow.execute("DreamRoomWorkflow", {
+    const reviewHandle = await client.workflow.start("DreamRoomWorkflow", {
       workflowId: `dream-smoke-${nonce}-${i}`, taskQueue: queue, workflowExecutionTimeout: "45 seconds", args: [{ ...window, end }],
     });
+    await reviewHandle.result();
+    if (i===0) assert.ok((await reviewHandle.fetchHistory()).events.some(e=>e.timerStartedEventAttributes),
+      "A busy endpoint parks the current dream page in Temporal and resumes the same review.");
   }
   const records = await pool.query("SELECT text FROM clungus_outbox WHERE kind='send' AND room_id=$1", [window.roomId]);
   assert.deepEqual(records.rows, [{ text: followup }]);
@@ -245,6 +254,13 @@ try {
   assert.equal(leaked.rowCount, 0);
   const unrelated = await pool.query("SELECT count(*)::int AS count FROM clungus_dreams WHERE room_id <> $1", [window.roomId]);
   assert.equal(unrelated.rows[0].count, 0);
+  const progressRoom = route(12, parent.channelId);
+  await ingest(progressRoom,dreamAnchor);
+  await drain(room(progressRoom));
+  await store.jobState({roomId:room(parent),threadRoomId:room(progressRoom),jobId:"permit",objective:dreamAnchor,status:"running",detail:"Review in progress."});
+  const pending = {kind:"research",anchor:1,citations:[1],quote:dreamAnchor,body:"Research the permit."};
+  const threadReview = await reviewer.dreamCommit({roomId:room(progressRoom),end:new Date().toISOString()},1,[pending],applied.revision);
+  assert.equal(threadReview.job,undefined,"the linked parent job already covers this progress thread");
   console.log("Passed archive isolation, persona CAS/retry, scoped group reads, first inference grounding, compaction, and dream retry/window deduplication.");
 } finally {
   await compactor?.terminate("Smoke completed").catch(() => {});

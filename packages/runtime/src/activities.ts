@@ -1,17 +1,20 @@
 import { Context } from '@temporalio/activity'
 import type { Client } from '@temporalio/client'
-import { readJobHistory } from './job-history.js'
+import { readJobHistory, restoreArchivedContext } from './job-history.js'
 import { ApplicationFailure } from '@temporalio/common'
 import type { Pool } from 'pg'
-import { inferOnBackend, ModelOutputError, type HarnessMessage } from '../../harness/src/index.js'
+import { inferOnBackend, ModelOutputError, type HarnessMessage, type InferenceTiming } from '../../harness/src/index.js'
 import { InferenceConfigError } from '../../harness/src/backends.js'
 import { createInferenceScheduler } from '../../harness/src/inference.js'
 import { InferenceCapacityError, InferenceQuotaError } from '../../harness/src/provider-limits.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { runCommand } from '../../platform/src/commands.js'
+import { runFileTool } from '../../platform/src/files.js'
+import { isFileTool } from '../../workflows/src/file-tools.js'
 import type { Store } from '../../storage/src/index.js'
 import type { Activities } from '../../workflows/src/activities.js'
 import { editPersona, PersonaInputError, personaMessages, readPersona } from './persona.js'
+import { summarizeJobContext } from './job-compaction.js'
 
 function recentImages(messages: HarnessMessage[]) {
   const seen = new Set<string>()
@@ -39,6 +42,14 @@ export function activitiesFor(
     if (!route.rowCount) return 'Shell execution is disabled for this room.'
   }
   return {
+    restoreJobContext:(roomId,jobId)=>restoreArchivedContext(control,roomId,jobId),
+    async compactJobContext(input) {
+      const ctx=Context.current()
+      const heartbeat=setInterval(()=>ctx.heartbeat(),5000)
+      try {
+        return await summarizeJobContext(input,schedule,ctx.cancellationSignal)
+      } finally {clearInterval(heartbeat)}
+    },
     loadRoom: roomId => store.loadRoom(roomId),
     finishTurn: input => store.finishTurn(input),
     resolveReplyTarget: (roomId, target) => store.resolveReplyTarget(roomId, target),
@@ -53,6 +64,7 @@ export function activitiesFor(
       let admitted: number | undefined
       let endpoint: string | undefined
       let outcome = 'completed'
+      const requests: InferenceTiming[] = []
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
         const { messages, images } = recentImages(input.messages)
@@ -61,11 +73,13 @@ export function activitiesFor(
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           admitted = Date.now()
           endpoint = backend.id
-          const prefix = personaMessages(await readPersona(), {endpoint: backend.id, requestedModel: backend.model.id})
+          const prefix = kind === 'chat' && input.purpose === 'participation' ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
+            kind === 'job' ? {workspace:restriction ? undefined : process.env.CLUNGUS_WORKSPACE,
+              fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined)
           if (restriction) prefix.push({ role: 'system', content: restriction + ' If the objective requires shell access, report this blocker and finish the job.' })
           const layout = input.roomLayout
           return inferOnBackend(backend, {
-            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell') : input.tools,
+            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && !isFileTool(t.name)) : input.tools,
             messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
           }, signal, async image => {
@@ -74,7 +88,7 @@ export function activitiesFor(
               [image.roomId, image.seq, image.attachmentId])
             if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
             return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
-          })
+          }, request => requests.push(request))
         }, images)
       } catch (error) {
         outcome = error instanceof Error ? error.constructor.name : 'error'
@@ -89,11 +103,16 @@ export function activitiesFor(
         clearInterval(heartbeat)
         const ended = Date.now()
         console.info(JSON.stringify({event:'inference_step',kind,workflow:ctx.info.workflowExecution?.workflowId,
-          activity:ctx.info.activityId,attempt:ctx.info.attempt,round:input.round,endpoint,outcome,
+          activity:ctx.info.activityId,attempt:ctx.info.attempt,round:input.round,purpose:input.purpose,endpoint,outcome,requests,
           workerWaitMs:(admitted ?? ended)-started,modelServiceMs:admitted === undefined ? 0 : ended-admitted}))
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
+      if (name === 'read_job_history' && kind === 'job' && jobId) {
+        if ('jobId' in args && args.jobId !== jobId) return 'Only this job’s work log is accessible.'
+        if (!client) throw new Error('Job history service unavailable.')
+        return readJobHistory(client,control,jobId,args)
+      }
       if ((name === 'job_status' || name === 'read_job_history') && kind === 'chat' && !jobId) {
         if (typeof args.jobId !== 'string' || !args.jobId.trim()) return 'Supply a job ID from the room job list.'
         const job = await store.lookupJob(roomId,args.jobId)
@@ -142,8 +161,8 @@ export function activitiesFor(
       }
       if (name === 'search_history' && typeof args.query === 'string')
         return store.searchHistory(roomId, args.query, args.scope === 'group' ? 'group' : 'room')
-      if (name !== 'shell' || kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
-      if (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string'))
+      if ((name !== 'shell' && !isFileTool(name)) || kind !== 'job' || !jobId) return 'Tool unavailable in this context.'
+      if (name === 'shell' && (typeof args.command !== 'string' || (args.cwd !== undefined && typeof args.cwd !== 'string')))
         return 'Supply command text and an optional working directory.'
       const restriction = await shellRestriction(roomId)
       if (restriction) return restriction
@@ -156,9 +175,15 @@ export function activitiesFor(
       }
       const ctx = Context.current()
       ctx.heartbeat()
-      const heartbeat = setInterval(() => ctx.heartbeat(), 2000)
+      let latest: Buffer | undefined
+      let totalBytes = 0
+      const heartbeat = setInterval(() => ctx.heartbeat(latest && {
+        operationId, totalBytes, outputTail: latest.subarray(-1200).toString('utf8')
+      }), 2000)
       try {
-        const result = await runCommand({ operationId, command: args.command, cwd: args.cwd as string | undefined },ctx.cancellationSignal)
+        const result = isFileTool(name) ? await runFileTool(name,args,operationId,ctx.cancellationSignal) :
+          await runCommand({ operationId, command: args.command as string, cwd: args.cwd as string | undefined },
+            ctx.cancellationSignal,(tail,size) => { latest = tail; totalBytes = size })
         ctx.cancellationSignal.throwIfAborted()
         if (result.status === 'unknown') throw new Error(result.output)
         return JSON.stringify(result)

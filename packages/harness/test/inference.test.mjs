@@ -292,6 +292,15 @@ test("written tool calls get one fresh decision with the same available actions"
   }
   responses = [{content:markup},{content:markup}];
   await assert.rejects(infer([]),ModelOutputError);
+  const invalid = native(reply.name,{text:{malformed:true}}).tool_calls[0];
+  const sibling = {...native("read_label",{}).tool_calls[0],index:1,id:"call-2"};
+  responses = [{tool_calls:[invalid,sibling]},native(reply.name,{text:"Corrected response"})];
+  const repaired = await infer([...tools,reply]);
+  assert.deepEqual(repaired.calls.map(c=>[c.name,c.args]),[[reply.name,{text:"Corrected response"}]]);
+  const receipts = requests.at(-1).messages.filter(m=>m.role==="tool");
+  assert.deepEqual(receipts.map(m=>m.tool_call_id),["call-1","call-2"]);
+  assert.match(receipts[0].content,/text:.*string/);
+  assert.match(receipts[1].content,/No actions in this batch ran/);
   const example = "Wire format example:\n```xml\n"+markup+"\n```";
   responses = [{content:example}];
   assert.equal((await infer([])).text,example);
@@ -393,5 +402,5 @@ test("an in-flight Responses tool turn can continue on OpenRouter and a private 
   delete process.env.CLUNGUS_TEST_INFERENCE_KEY;
   write(fixtures, ["oai"]);
   await assert.rejects(turn(), /Missing CLUNGUS_TEST_INFERENCE_KEY/);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
 });

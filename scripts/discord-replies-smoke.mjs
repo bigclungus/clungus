@@ -1,6 +1,6 @@
 // Run against a disposable database. Discord login and HTTP delivery are intercepted.
 import assert from 'node:assert/strict'
-import { ChannelType, Client, MessagePayload } from 'discord.js'
+import { ChannelType, Client, Message, MessagePayload } from 'discord.js'
 import { Pool } from 'pg'
 import { Store } from '../dist/packages/storage/src/index.js'
 import { initControl } from '../dist/packages/operator/src/control.js'
@@ -18,13 +18,21 @@ const store = new Store(scoped.href)
 const route = {guildId:'123', channelId:'456', parentId:'321'}
 const room = 'discord:456'
 const sent = []
-let adapter
+let adapter, gateway, afterSend, barrier
+const bot = {id:'99',bot:true,username:'clungus-fixture'}
 const login = Client.prototype.login
 try {
   await admin.query('CREATE SCHEMA ' + schema)
   await store.init()
   await initControl(pool)
   Client.prototype.login = async function () {
+    gateway = this
+    this.user = this.users._add(bot)
+    this.channels.cache.set(route.channelId,{
+      id:route.channelId,parentId:route.parentId,guildId:route.guildId,type:ChannelType.PublicThread,
+      isThread:()=>true,isTextBased:()=>true,_patch(){},
+      messages:{cache:new Map(),_add:data=>new Message(this,data)},
+    })
     const thread = {id:'456',parent_id:'321',guild_id:'123',type:ChannelType.PublicThread,name:'Progress'}
     let created = false
     this.rest.post = async (url,{body}) => {
@@ -42,12 +50,17 @@ try {
         ...route, client:this, isThread:()=>true, isSendable:()=>true, messages:{resolveId:id=>id},
         async send(options) {
           sent.push(MessagePayload.create(this, options).resolveBody().body)
+          if (afterSend) await afterSend(sent.at(-1))
           return {id:String(700 + sent.length)}
         },
       }
     }
   }
-  adapter = await startDiscord({token:'fixture',channelIds:[route.parentId],onMessage:async()=>{}})
+  adapter = await startDiscord({token:'fixture',channelIds:[route.parentId],onMessage:async()=>{},
+    onDelivery:async (route,nonce,id)=>{
+      await store.confirmDiscordSend(route,nonce,id)
+      if (id==='99000') barrier.resolve()
+    }})
   const dispatch = () => dispatchOne(store, null, adapter.send, async()=>{}, 'send')
   const message = {id:'500',route,authorId:'30',authorName:'friend',content:'Question',createdAt:new Date().toISOString()}
   await store.ingest(message)
@@ -140,7 +153,59 @@ try {
   await store.jobState({...job,status:'completed',detail:'Done'})
   const results = await pool.query("SELECT room_id, content::jsonb->>'status' AS status FROM clungus_events WHERE kind='job_result' ORDER BY seq")
   assert.deepEqual(results.rows,[{room_id:room,status:'waiting'},{room_id:room,status:'completed'}])
-  console.log('Distinct progress and final replies, same-turn duplicate suppression, reply payload and multipart delivery passed.')
+  const emitReceipt = (nonce,id,extra={}) => gateway.actions.MessageCreate.handle({
+    id,nonce,channel_id:route.channelId,guild_id:route.guildId,author:bot,type:0,content:'',...extra,
+  })
+  const flushReceipts = async () => {
+    barrier = Promise.withResolvers()
+    emitReceipt('0'.repeat(25),'99000')
+    await Promise.race([barrier.promise,new Promise((_,reject)=>{
+      setTimeout(()=>reject(Error('Gateway receipt queue timed out')),3000).unref()
+    })])
+  }
+  for (const [i,phase] of ['before-fail','after-fail','after-expiry'].entries()) {
+    const anchor = String(12000+i), receipt = String(20000+i)
+    await store.ingest({...message,id:anchor,content:'Long reply please'})
+    const cursor = (await store.loadRoom(room)).events.at(-1).seq
+    await store.finishTurn({roomId:room,cursor,replyToId:anchor,text:'x'.repeat(2001)})
+    const states = async ()=>(await pool.query(`SELECT state FROM clungus_outbox WHERE room_id=$1
+      AND turn_cursor=$2 AND kind='send' ORDER BY id`,[room,cursor])).rows.map(r=>r.state)
+    const before = sent.length
+    let nonce
+    afterSend = async body => {
+      nonce = body.nonce
+      assert.ok(body.enforce_nonce)
+      if (phase==='before-fail') {emitReceipt(nonce,receipt); await flushReceipts()}
+      throw Error('HTTP connection lost after POST')
+    }
+    if (phase==='after-expiry') {
+      const leased = await store.claim('send')
+      await assert.rejects(adapter.send(leased.route,leased.text,leased.id,leased.replyToId),/delivery .* failed/)
+      await pool.query("UPDATE clungus_outbox SET lease_until=now() WHERE id=$1",[leased.id])
+      assert.equal(await store.claim('send'),null)
+    } else {
+      assert.ok(await dispatch())
+    }
+    afterSend = undefined
+    if (phase!=='before-fail') {
+      emitReceipt(nonce,receipt,{author:{...bot,id:'98'}})
+      emitReceipt(nonce,receipt,{webhook_id:'50'})
+      emitReceipt(nonce,receipt,{guild_id:'50'})
+      emitReceipt('f'.repeat(25),receipt)
+      await flushReceipts()
+      assert.deepEqual(await states(),['parked','parked'])
+    }
+    emitReceipt(nonce,receipt)
+    emitReceipt(nonce,receipt) // gateway replay and HTTP race converge on one event
+    await flushReceipts()
+    assert.deepEqual(await states(),['done','pending'])
+    while (await dispatch()) {}
+    assert.equal(sent.length,before+2,'first part posted only once')
+    assert.deepEqual(await states(),['done','done'])
+    const ledger = await pool.query("SELECT metadata->>'replyToId' target,metadata->'gatewayReceipt' observed FROM clungus_events WHERE kind='delivered' AND metadata->>'messageId'=$1",[receipt])
+    assert.deepEqual(ledger.rows,[{target:anchor,observed:true}])
+  }
+  console.log('Discord delivery, duplicate suppression, progress threads, and lost HTTP acknowledgements before failure, after parking and after lease expiry passed.')
 } finally {
   Client.prototype.login = login
   await adapter?.close()

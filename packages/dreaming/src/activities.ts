@@ -1,7 +1,8 @@
 import { Context } from '@temporalio/activity'
 import type { Pool } from 'pg'
 import { inferOnBackend } from '../../harness/src/index.js'
-import type { createInferenceScheduler } from '../../harness/src/inference.js'
+import { MaintenanceDeferred, type createInferenceScheduler } from '../../harness/src/inference.js'
+import { InferenceCapacityError } from '../../harness/src/provider-limits.js'
 import { editPersona, readPersona } from '../../runtime/src/persona.js'
 import type { DreamActivities, DreamReceipt, Finding, Kind } from './types.js'
 
@@ -55,7 +56,7 @@ export function dreamActivities(pool: Pool, allowed: string[], schedule: ReturnT
       const row = result.rows[0]
       return { through: row?.through ?? 0, receipt: row?.result ?? undefined }
     },
-    async dreamPage({end,roomId}, through, after, prior, priorPersonaRevision) {
+    async dreamPage({end,roomId}, through, after, prior, priorPersonaRevision, deferOnCapacity) {
       const result = await pool.query(`SELECT e.seq,e.kind,e.author_name AS author,left(e.content,4000) AS content
         FROM clungus_rooms r JOIN clungus_events e ON e.room_id=r.room_id
         WHERE r.room_id=$3 AND ${permitted} AND ${unheld} AND ${inWindow} AND e.seq > $4 AND e.seq <= $5
@@ -67,12 +68,18 @@ export function dreamActivities(pool: Pool, allowed: string[], schedule: ReturnT
       const recent = await pool.query(`SELECT kind,anchor_seq,body FROM clungus_dreams
         WHERE room_id=$1 AND kind='memory' AND retired_at IS NULL
         ORDER BY window_end DESC,anchor_seq DESC LIMIT 6`,[roomId])
-      const jobs = await pool.query(`SELECT status,left(objective,300) AS objective FROM clungus_jobs
-        WHERE room_id=$1 ORDER BY updated_at DESC LIMIT 6`,[roomId])
+      const jobs = await pool.query(`SELECT status,left(objective,300) AS objective,left(detail,240) AS detail FROM clungus_jobs
+        WHERE room_id=$1 OR thread_room_id=$1 ORDER BY updated_at DESC LIMIT 6`,[roomId])
       const ctx = Context.current()
       const beat = setInterval(() => ctx.heartbeat({roomId,after}),5000)
+      // A busy local worker can also leave maintenance queued without ever
+      // admitting it. Move that wait into Temporal before the activity expires.
+      const admission = new AbortController()
+      const queueTimer = deferOnCapacity ? setTimeout(() => admission.abort(
+        new MaintenanceDeferred('Waiting for an idle inference slot')),30_000) : undefined
       try {
-        const step = await schedule('maintenance',ctx.cancellationSignal,(backend,signal) => {
+        const step = await schedule('maintenance',AbortSignal.any([ctx.cancellationSignal,admission.signal]),(backend,signal) => {
+          clearTimeout(queueTimer)
           const maxTokens = Math.min(2048,backend.model.maxTokens,Math.floor(backend.model.contextWindow / 4))
           const context = { roomId,end,persona:persona.text,existing:[...recent.rows],jobs:[...jobs.rows],
             prior:prior.filter(f => f.kind !== 'persona' || priorPersonaRevision === persona.revision),
@@ -107,7 +114,13 @@ export function dreamActivities(pool: Pool, allowed: string[], schedule: ReturnT
         const json = step.text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,'').replace(/\s*\x60\x60\x60$/,'')
         return { after:result.rows[consumed-1].seq, more:result.rows.length>consumed,
           findings:findingsOf(JSON.parse(json)), personaRevision:editableRevision }
-      } finally { clearInterval(beat) }
+      } catch (error) {
+        if (deferOnCapacity && (error instanceof MaintenanceDeferred || error instanceof InferenceCapacityError)) {
+          return {after,more:true,findings:prior,personaRevision:priorPersonaRevision ?? persona.revision,
+            deferredMs:error instanceof InferenceCapacityError ? Math.max(1000,error.retryAfterMs ?? 30_000) : 30_000}
+        }
+        throw error
+      } finally { clearTimeout(queueTimer); clearInterval(beat) }
     },
     async dreamCommit({end,roomId}, through, raw, revision) {
       const findings = findingsOf(raw)
@@ -144,7 +157,7 @@ export function dreamActivities(pool: Pool, allowed: string[], schedule: ReturnT
               OR EXISTS (SELECT 1 FROM clungus_outbox WHERE room_id=$1 AND kind='send'
                 AND (state <> 'done' OR (created_at >= $4 AND lower(trim(text))=lower(trim($5::text)))))
               OR EXISTS (SELECT 1 FROM clungus_events WHERE room_id=$1 AND kind IN ('inbound','job_result') AND seq > $6)
-              OR EXISTS (SELECT 1 FROM clungus_jobs WHERE room_id=$1 AND
+              OR EXISTS (SELECT 1 FROM clungus_jobs WHERE (room_id=$1 OR thread_room_id=$1) AND
                 (status IN ('running','waiting') OR updated_at >= $4::timestamptz))`, [roomId,end,f.citations,anchor.created_at,f.body,room.cursor])
             if (busy.rowCount) continue
           }

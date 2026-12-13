@@ -2,6 +2,8 @@
 
 Discord chat reads the room and its job records. Jobs run Bash in the persistent workspace, can use the Temporal CLI, and share a writable Git checkout at `/var/lib/clungus/workspace/clungus`. Use a job for investigations. Its Temporal history and result stay linked to the initiating request.
 
+For recurring work, put the executable in the persistent workspace and use the registered `RunCommand` workflow on the `clungus-jobs` queue. The platform manual gives the full `temporal schedule create` command and its JSON input. Verify the first occurrence and its resulting artifact. [Schedule a command](../packages/platform/README.md#schedule-a-command)
+
 ## Build and deploy from a job
 
 The local `work` branch starts at the operator release. The `operator/base` ref tracks later operator deployments. Local commits and uncommitted work survive an operator update. Commit the intended changes, then run:
@@ -35,3 +37,5 @@ Before confirmation the host runs a Temporal canary with a fresh challenge. Acti
 Run `infra/vbox/RuntimeSupervisor.ps1 -Canary` for an operator check. From the guest operator account, `sudo /opt/clungus/tools/clungus-promote status` shows the active and previous revisions; `rollback REV` restores the predecessor only if REV is still active. Operator builds continue to use `Deploy.ps1 -RuntimeOnly`. A newer operator base supersedes candidates built against the older one.
 
 Rollback switches executable code. SQL migrations and Temporal command changes must remain compatible with the preceding release and open histories. Keep independent backups of the work volume for data recovery.
+
+After building a candidate, run `CLUNGUS_REPLAY_TEMPORAL_ADDRESS=localhost:7233 node scripts/replay-workflows.mjs` against the deployment's namespace. This replays recorded decisions from open conversations, jobs, and maintenance workflows and samples closed histories. Pass workflow IDs as arguments to check specific incidents. Replay reads Temporal history, executes the candidate workflow code locally, and uses the original activity receipts.

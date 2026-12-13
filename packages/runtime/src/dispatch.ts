@@ -27,8 +27,8 @@ export async function dispatchOne(
     }
   } catch (error) {
     const ambiguous = attemptedSend && (!(error instanceof DiscordDeliveryError) || error.ambiguous)
-    await store.fail(item, error instanceof Error ? error.message : String(error), ambiguous)
-    console.error('Outbox dispatch failed', { id: item.id, kind: item.kind, ambiguous }, error)
+    const recorded = await store.fail(item, error instanceof Error ? error.message : String(error), ambiguous)
+    if (recorded) console.error('Outbox dispatch failed', { id: item.id, kind: item.kind, ambiguous }, error)
     return true
   }
   // If this commit fails the send may already exist in Discord. Leave the lease

@@ -11,8 +11,9 @@ export interface DiscordAction {
 export interface DiscordActionActivities {
   createDiscordThread(input: {roomId:string; seq:number; name:string; jobId?:string}): Promise<{channelId:string; receipt:string}>
   performDiscordAction(action: DiscordAction): Promise<string>
-  openDiscordImage(action: { roomId: string; jobId?: string; seq: number; name?: string }):
-    Promise<{ content: string; image: DiscordImageRef }>
+  // Keep the registered Temporal activity name for histories recorded before text uploads.
+  openDiscordImage(action: { roomId: string; jobId?: string; seq: number; name?: string; offset?: number }):
+    Promise<{ content: string; image?: DiscordImageRef }>
 }
 
 const snowflake = /^[1-9][0-9]{0,19}$/

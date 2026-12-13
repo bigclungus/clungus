@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import type { Route } from "../../core/src/types.js";
 import type { MemorySource, RoomMemory } from "../../workflows/src/room-memory.js";
-import { authorizedLegacyRoomIds, readLegacyAround, readLegacyPage, selectLegacyEvidence } from "./legacy.js";
+import { authorizedLegacyRoomIds, legacyReferences, readLegacyAround, readLegacyPage, selectLegacyEvidence, type DiscordReference } from "./legacy.js";
 import { semanticMatches } from "./semantic.js";
 
 export type MemoryGroups = Readonly<Record<string, readonly string[]>>;
@@ -190,7 +190,11 @@ async function neighborhoods(db: PoolClient, rooms: Room[], selected: Hit[], rad
       if (!records.has(key(row))) records.set(key(row),record);
     }
   }
-  return [...records.values()];
+  // A small model may only have room for one or two sources. Keep the ranked
+  // matches ahead of their neighbours, including when neighbourhoods overlap.
+  const anchors = selected.flatMap(hit=>records.get(key({roomId:hit.room_id,seq:hit.seq})) ?? []);
+  const anchorKeys = new Set(anchors.map(key));
+  return [...anchors,...[...records.values()].filter(row=>!anchorKeys.has(key(row)))];
 }
 
 export async function search(db: PoolClient, rooms: Room[], query: string, group: boolean) {
@@ -216,24 +220,32 @@ export async function around(db: PoolClient, rooms: Room[], target: string, seq:
   return rows.map(row=>source(row, Math.floor(12000 / rows.length), "read_around"));
 }
 
-async function references(db: PoolClient, rooms: Room[], replyIds: string[], through: number, asOf?: Date) {
+async function references(db: PoolClient, rooms: Room[], replyIds: string[], query: string, through: number, asOf?: Date) {
   const here = rooms[0]!;
-  if (!replyIds.length && !here.route.parentId) return [];
-  const parent = `discord:${here.route.parentId}`;
+  const targets: DiscordReference[] = replyIds.map(messageId=>({messageId,channelId:here.route.channelId,reason:"reply target"}));
+  for (const match of query.matchAll(/https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d{15,22}|@me)\/(\d{15,22})\/(\d{15,22})(?!\d)/gi)) {
+    if (targets.length >= 16) break;
+    if (match[1] === (here.route.guildId ?? "@me"))
+      targets.push({channelId:match[2]!,messageId:match[3]!,reason:"linked Discord message"});
+  }
+  if (here.route.parentId) targets.push({channelId:here.route.parentId,messageId:here.route.channelId,reason:"thread starter"});
+  if (!targets.length) return [];
   const result = await db.query<StoredSource & {reason:string}>(`SELECT ${sourceColumns},
-    CASE WHEN e.room_id=$3 AND COALESCE(e.metadata->>'messageId',e.source_id)=$4
-      THEN 'thread starter' ELSE 'reply target' END AS reason FROM clungus_events e
-    WHERE e.room_id=ANY($1::text[]) AND (e.room_id<>$5 OR e.seq<=$6)
-      AND e.kind IN ('delivered','inbound') AND
-      (COALESCE(e.metadata->>'messageId',e.source_id)=ANY($2::text[]) OR
-       (e.room_id=$3 AND COALESCE(e.metadata->>'messageId',e.source_id)=$4))
-    AND ($7::timestamptz IS NULL OR e.created_at <= $7)
-    ORDER BY e.created_at DESC LIMIT 8`, [rooms.map(r=>r.room_id),replyIds,parent,here.route.channelId,here.room_id,through,asOf]);
+    t.reason FROM unnest($2::text[],$3::text[],$4::text[]) WITH ORDINALITY t(channel_id,message_id,reason,n)
+    JOIN clungus_events e ON (t.reason='reply target' OR e.room_id='discord:'||t.channel_id)
+      AND COALESCE(e.metadata->>'messageId',e.source_id)=t.message_id
+    WHERE e.room_id=ANY($1::text[]) AND (e.room_id<>$5 OR e.seq<=$6) AND e.kind IN ('delivered','inbound')
+      AND ($7::timestamptz IS NULL OR e.created_at <= $7)
+    ORDER BY t.n`, [rooms.map(r=>r.room_id),targets.map(t=>t.channelId),targets.map(t=>t.messageId),
+      targets.map(t=>t.reason),here.room_id,through,asOf]);
   const anchors = result.rows.map(row => source(row,4200,row.reason));
+  const liveIds = new Set(result.rows.map(row=>String(row.metadata.messageId ?? row.sourceId)));
+  const archived = await legacyReferences(db,archiveGrants(rooms),targets.filter(t=>!liveIds.has(t.messageId)),asOf);
   const labeled = new Set(anchors.map(key));
   const neighbors = await hydrate(db,here.room_id,anchors.map(row=>({room_id:row.roomId,seq:row.seq})),1,
     {roomId:here.room_id,seq:through+1,asOf});
-  return [...anchors,...neighbors.filter(row=>!labeled.has(key(row))).map(row=>source(row,880,"adjacent to explicit reference"))];
+  const exact = [...anchors,...archived].sort((a,b)=>Number(a.reason==="thread starter")-Number(b.reason==="thread starter"));
+  return [...exact,...neighbors.filter(row=>!labeled.has(key(row))).map(row=>source(row,880,"adjacent to explicit reference"))];
 }
 
 async function liveState(db: PoolClient, rooms: Room[], throughSeq: number, jobId?: string, asOf?: Date) {
@@ -284,13 +296,15 @@ export async function assembleMemory(db: PoolClient, rooms: Room[], throughSeq: 
     FROM clungus_compactions WHERE room_id=$1 AND through_seq <= $2 ORDER BY through_seq DESC LIMIT 64`, [roomId,throughSeq]);
   // Retrieve from outside the newest verbatim window; the packer may select a shorter tail.
   const cutoff = {roomId,seq:Math.max(1,throughSeq-12),asOf};
-  const refs = await references(db,rooms,replyIds,throughSeq,asOf);
+  const refs = await references(db,rooms,replyIds,query,throughSeq,asOf);
   const active = await db.query<{objective:string}>(`SELECT left(objective,180) AS objective FROM clungus_jobs
     WHERE room_id=$1 AND status IN ('running','waiting') ORDER BY updated_at DESC LIMIT 2`, [roomId]);
   // A short callback such as "classic" inherits its subject from the conversation.
   const discourse = [rooms[0]!.route.displayName, ...refs.slice(0,2).map(r=>r.content.slice(0,160)),
     ...tail.rows.slice(0,3).map(r=>r.content.slice(0,180)), ...active.rows.map(r=>r.objective)].filter(Boolean).join("\n");
-  const ranked = await hits(db,rooms,{current:query.slice(0,1500),context:discourse},true,cutoff);
+  // A job receipt alone needs the current job and room history. Generic text in
+  // its serialized payload used to pull unrelated archive jokes into status reports.
+  const ranked = query.trim() ? await hits(db,rooms,{current:query.slice(0,1500),context:discourse},true,cutoff) : [];
   const evidence = await neighborhoods(db,rooms,ranked.slice(0,6),1,1800,cutoff);
   let summaryBytes = 0;
   const boundedSummaries = summaries.rows.filter(row => {

@@ -16,12 +16,17 @@ import {
   startChild,
   workflowInfo,
 } from "@temporalio/workflow";
-import type { HarnessMessage, ModelStepResult } from "../../harness/src/index.js";
+import type { HarnessMessage, ModelStepInput, ModelStepResult } from "../../harness/src/index.js";
 import type { Activities, JobStatus } from "./activities.js";
+import { fileTools, isFileTool } from "./file-tools.js";
 import { actionLabel, toolReceipt } from "./job-progress.js";
+import { boundJobExchange, emptyObservations, fallbackDigest, jobEvidence, observeWork, workTally,
+  type JobDigest, type JobObservations } from "./job-context.js";
+import { ownJobHistoryTool } from "./tools.js";
 import { createThreadTool, jobHistoryTool, jobStatusTool, jobThreadUpdateTool, startThreadedJob, stopJobTool } from "./tools.js";
 import type { DiscordAction, DiscordActionActivities } from "../../discord/src/actions.js";
 import { bytes, excerpt, pack } from "./context.js";
+import { participationChoice, participationTranscript } from "./discord-participation.js";
 import { assembleRoomPrompt } from "./room-memory.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
 import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
@@ -43,6 +48,9 @@ const model = proxyActivities<Pick<Activities, "modelStep">>({
   startToCloseTimeout: "10 minutes",
   heartbeatTimeout: "30 seconds",
   retry: { maximumAttempts: 3 },
+});
+const compactor = proxyActivities<Pick<Activities, "compactJobContext" | "restoreJobContext">>({
+  scheduleToCloseTimeout:"3 minutes", heartbeatTimeout:"15 seconds", retry:{maximumAttempts:1},
 });
 const history = proxyActivities<Pick<Activities, "toolStep">>({
   startToCloseTimeout: "30 seconds",
@@ -104,13 +112,14 @@ async function openProgressThread(roomId:string, args:Call["args"], owner?:strin
 }
 
 async function openAttachment(input: RoomInput & { jobId?: string }, args: Call["args"], quick=false) {
-  const { seq, name } = args;
+  const { seq, name, offset } = args;
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1 || seq > 2_147_483_647 ||
-      (name !== undefined && (typeof name !== "string" || !name || name.length > 256))) {
-    throw new Error("Supply a positive room seq and an optional exact attachment name or ID.");
+      (name !== undefined && (typeof name !== "string" || !name || name.length > 256)) ||
+      (offset !== undefined && (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0))) {
+    throw new Error("Supply a positive room seq, optional exact attachment name or ID, and optional nextOffset from a previous page.");
   }
   try {
-    return await (quick ? quickImage : discord).openDiscordImage({ roomId: input.roomId, jobId: input.jobId, seq, name });
+    return await (quick ? quickImage : discord).openDiscordImage({ roomId: input.roomId, jobId: input.jobId, seq, name, ...(offset !== undefined && {offset}) });
   } catch (error) {
     if (isCancellation(error)) throw error;
     throw new Error(modelFailure(error)?.message || "Could not open the Discord attachment.");
@@ -224,6 +233,7 @@ async function toolRound(step: ModelStepResult, invoke: BoundCall,
 type Forward = (jobId: string, update: Steering) => Promise<string>;
 
 type PendingEvent = Awaited<ReturnType<Activities["loadRoom"]>>["events"][number] & {
+  priorPublicUpdate?: {messageId:string; text:string};
   sourceId?: string; createdAt?: string; kind?: string; repliesToClungus?: boolean;
   metadata?: { recoveryBatch?: string; recoveredFromDiscord?: boolean; replyToId?: string; attachments?: unknown[];
     addressedToClungus?: boolean; jobMilestone?:boolean; stopNotice?:string };
@@ -301,16 +311,20 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     cursor = event.seq;
     remaining -= bytes(encoded) + 1;
     canStaySilent &&= (event.kind === "inbound" && !event.metadata?.addressedToClungus && !event.repliesToClungus)
-      || (event.kind === "job_result" && event.metadata?.jobMilestone === true);
+      || (event.kind === "job_result" && (event.metadata?.jobMilestone === true ||
+        (!!event.priorPublicUpdate && patched("room-job-already-reported-v1"))));
   }
+  const handled = rows.filter(row=>row.seq<=cursor);
+  const participation = canStaySilent && room.memory && !handled.some(row=>row.metadata?.attachments?.length)
+    ? participationTranscript(handled,room.memory.recent,room.memory.references) : undefined;
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
-    recovered: false, canStaySilent, stopNotice, sources:rows.filter(row=>row.seq<=cursor && row.kind==="inbound").map(row=>row.seq) };
+    recovered: false, canStaySilent, stopNotice, participation, sources:handled.filter(row=>row.kind==="inbound").map(row=>row.seq) };
 }
 
 const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
 const recallInstructions = "Read the room timeline in sequence order. " + sourceInstructions;
 const recoveryInstructions = "These Discord messages arrived during an interruption. Reconstruct the exchange using original createdAt timestamps, including the messages already in room history. A later caret (^), reply, or correction in that history may refer to a recovered message. Check Clungus's existing replies, queued sends, and jobs before answering or starting work. Use seq for lookup. Address what remains unresolved once, taking later corrections into account. If the exchange is already handled or needs no reply, call acknowledge_recovery alone.";
-const silenceInstructions = "Discord group banter and side conversations don't always need a reply. If nobody is waiting on you and you have nothing useful to add, call stay_silent alone with {}. Use it without text, reactions, or other tool calls. Answer direct questions and explicit requests, and follow up on pending work. If any message in this batch needs a response, respond to it.";
+const silenceInstructions = "You are one participant in a group transcript. Read the speakers in order: who is talking to whom, and who is still waiting for you? When another member answers a question, let their answer stand. For a side conversation, call stay_silent alone with {}. Join in for a fresh joke that fits or a concrete contribution the group needs. Answer people addressing you by name, mention or reply, and follow through when someone is waiting on your work.";
 const lookupTools = new Set(["read_history", "search_history", "read_around", "open_attachment", "job_status"]);
 const contextTools = new Set([...lookupTools, staySilentTool.name]);
 const acknowledgeRecovery = {
@@ -321,6 +335,18 @@ const acknowledgeRecovery = {
 interface WaitingTurn {
   batch: ReturnType<typeof roomBatch>;
   exchanges: HarnessMessage[][];
+  joined?:boolean;
+}
+
+function nextAttachmentPage(exchanges: HarnessMessage[][]) {
+  const reads = exchanges.flat().filter(m => m.role === "tool" && m.name === "open_attachment");
+  const first = reads[0];
+  if (reads.length !== 1 || first?.role !== "tool" || first.isError || first.image) return;
+  try {
+    const page = JSON.parse(first.content);
+    if (page.source === "discord_attachment" && Number.isSafeInteger(page.nextOffset) && page.nextOffset > 0)
+      return {seq:page.seq, offset:page.nextOffset, name:page.name, id:page.attachmentId};
+  } catch { /* Earlier activity results were plain text. */ }
 }
 
 async function stopRoomJob(roomId: string, jobId: string): Promise<string> {
@@ -341,8 +367,20 @@ async function stopRoomJob(roomId: string, jobId: string): Promise<string> {
   return `Stop requested for ${title}. I'll post the outcome ${destination}.`;
 }
 
-async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gate: Gate, forward: Forward) {
+async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward: Forward) {
+  const {batch,exchanges} = turn;
   if (batch.stopNotice) return batch.stopNotice;
+  if (batch.participation && !turn.joined && !exchanges.length && patched("discord-group-participation-v1")) {
+    await gate();
+    try {
+      const choice = await model.modelStep(participationChoice(batch.participation));
+      const call = choice.calls.length === 1 && choice.calls[0];
+      if (call && call.name==="mark_addressee" && call.args.invitationSeq===0) return "";
+    } catch (error) {
+      if (modelFailure(error)?.type!=="ModelOutputError") throw error;
+    }
+    turn.joined = true; // Keep the decision across a later capacity wait on this batch.
+  }
   const chatInstructions = "You are Clungus. Speak as yourself in this Discord room. Use the original messages and known jobs to resolve references. Send instructions to an active job when someone is directing its work. Handle banter here. Ask if several jobs fit equally well. Use a background job for work that takes time.";
   const messages: HarnessMessage[] = [
     { role: "system", content: batch.recovered ? chatInstructions + "\n" + recoveryInstructions : chatInstructions },
@@ -362,11 +400,16 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const liveJobs = quick && !finishOnly && patched("room-job-status-v1");
     if (liveJobs) tools = [...tools,jobStatusTool,jobHistoryTool];
     const searched = quick && exchanges.some(block=>block.some(m=>m.role==="tool" && lookupTools.has(m.name)));
-    if (searched) tools = tools.filter(t=>!lookupTools.has(t.name));
+    const nextPage = searched && !finishOnly && nextAttachmentPage(exchanges);
+    if (searched) tools = tools.filter(t=>!lookupTools.has(t.name) || (nextPage && t === attachmentTool));
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const managed = patched("room-task-ownership-v1") && !!batch.sources;
     if (managed) tools = tools.flatMap(t => t.name !== "start_job" ? [t] : batch.sources.length ? [startRequestedJob] : []);
     const notificationOnly = managed && !batch.sources.length && patched("job-notification-report-only-v1");
+    const reporting = notificationOnly && patched("discord-job-report-tools-v1");
+    // The pending event is an internal worker notification. Its seq has no Discord
+    // message to reply to. The room can look up facts and post a fresh result.
+    if (reporting) tools = tools.filter(t=>["read_history","search_history","read_around","job_status","read_job_history"].includes(t.name));
     const allowStop = !finishOnly && managed && batch.sources.length > 0 && patched("chat-stop-job-v1");
     if (allowStop) tools = [...tools,stopJobTool];
     const threadActions = !finishOnly && !notificationOnly && input.roomId.startsWith("discord:") && patched("job-progress-threads-v1");
@@ -376,15 +419,16 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
     const allowSilence = updated || (batch.canStaySilent && patched("discord-stay-silent-v1") &&
       exchanges.every(block => block.every(m => m.role !== "tool" || contextTools.has(m.name))));
     if (allowSilence) tools = [...tools, staySilentTool];
-    const allowReply = !finishOnly && input.roomId.startsWith("discord:") && patched("discord-targeted-reply-v1");
+    const allowReply = !reporting && !finishOnly && input.roomId.startsWith("discord:") && patched("discord-targeted-reply-v1");
     if (allowReply) tools = [...tools, replyToMessageTool];
     const allowUpdate = !notificationOnly && !updated && !finishOnly && !batch.recovered && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
     if (allowUpdate) tools = [...tools, sendUpdateTool];
     const instructions: HarnessMessage = {role:"system", content:chatInstructions +
       (quick ? " Handle quick recall or image questions in one lookup round with at most two reads. Delegate deeper investigation to a background job, then return to the conversation." : "") +
-      (allowSilence ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
+      (allowSilence && batch.canStaySilent && !notificationOnly ? "\n" + silenceInstructions : batch.recovered ? "\n" + recoveryInstructions : "") +
       (managed ? " You handle public updates. Use existing room jobs for status or steering. Running means the worker is active; claim a schedule exists, a site was published, or a job was restarted only with a receipt for that specific action. Report terminal job results once. Start a retry only on a fresh human request. If your update already answered the batch, call stay_silent alone. Share a new result when there is one." : "") +
-      (notificationOnly ? " This batch contains job notifications only. Report the recorded outcome or blocker briefly. A waiting job can resume on guidance. A closed job retains its history. Only describe follow-up work as underway if you have a receipt that it started." : "")};
+      (notificationOnly ? " This batch contains job notifications only. Report the recorded outcome or blocker briefly. A waiting job can resume on guidance. A closed job retains its history. Only describe follow-up work as underway if you have a receipt that it started." : "") +
+      (allowSilence && notificationOnly ? " Compare each result with its priorPublicUpdate, the message Discord already delivered for that job. If it covers the result, call stay_silent alone. Share any new outcome or blocker." : "")};
     const prompt = batch.memory
       ? assembleRoomPrompt(batch.memory, [instructions, { role: "system", content: batch.recovered
           ? sourceInstructions : recallInstructions }],
@@ -434,8 +478,12 @@ async function chatTurn(input: RoomInput, { batch, exchanges }: WaitingTurn, gat
       const slot = `${input.roomId}/${batch.cursor}/${round}/${index}`;
       if (allowStop && call.name === stopJobTool.name) return stopRoomJob(input.roomId,requiredText(call.args,"jobId"));
       if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args)).receipt;
-      if (quick && lookupTools.has(call.name) && (searched || ++lookups > 2))
-        throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");
+      if (quick && lookupTools.has(call.name)) {
+        const continuation = nextPage && call.name === attachmentTool.name && call.args.seq === nextPage.seq &&
+          call.args.offset === nextPage.offset && [undefined,nextPage.name,nextPage.id].includes(call.args.name);
+        if (++lookups > (searched ? 1 : 2) || (searched && !continuation))
+          throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");
+      }
       if (liveJobs && call.name === jobStatusTool.name)
         return quickHistory.toolStep({roomId:input.roomId,operationId:slot,name:call.name,args:call.args});
       if (liveJobs && call.name === jobHistoryTool.name) {
@@ -623,6 +671,8 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
 }
 
 interface JobCheckpoint {
+  digest?: JobDigest;
+  observations?: JobObservations;
   round: number;
   blocks: HarnessMessage[][];
   pending: Steering[];
@@ -681,6 +731,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
   });
   const state = (status: JobStatus, detail: string) => db.jobState({ ...input, status, detail });
   const blocks = checkpoint?.blocks ?? [];
+  let digest = checkpoint?.digest ?? {summary:"",evidence:[]};
+  let observations = checkpoint?.observations ?? emptyObservations();
+  let restorePreviousRuns = !!checkpoint?.round && !checkpoint.digest;
   let round = checkpoint?.round ?? 0;
   let capacityFailures = checkpoint?.capacityFailures ?? 0;
   let progress = checkpoint?.progress ?? "";
@@ -706,6 +759,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       await condition(() => !gate.paused() || workflowInfo().continueAsNewSuggested);
       if (refreshAfterWait || runRounds >= 24 || workflowInfo().continueAsNewSuggested) {
         continuation = { round, blocks, pending, seen: [...seen], paused: gate.paused(), guidance, earlierGuidance,
+          ...((digest.evidence.length || digest.summary) && {digest}),
+          ...(Object.keys(observations.counts).length && {observations}),
           ...(capacityFailures && { capacityFailures }), progress, lastOutcome, idleRounds, truncations,
           ...(recentActions.length && {recentActions}), ...(waiting && {waiting}) };
         break;
@@ -723,10 +778,12 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         await state("running",`Resumed: ${cause}. ${progress}`.trimEnd());
         appendBlock(blocks,[{role:"user",content:`Your wait ended because ${cause}. Wait reason: ${waiting.reason}`}]);
         waiting = undefined;
+        observations = emptyObservations();
         refreshAfterWait = true;
         continue;
       }
       if (pending.length) {
+        observations = emptyObservations();
         idleRounds = 0;
         guidance.push(...pending.splice(0));
         while (guidance.length > 1 && bytes(JSON.stringify(guidance)) > 4_000) {
@@ -741,6 +798,23 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       ];
       const managed = patched("job-progress-recovery-v1");
       const visible = managed && patched("live-job-activity-v1");
+      const retainJobContext = managed && patched("job-working-context-v1");
+      if (retainJobContext && restorePreviousRuns) {
+        restorePreviousRuns=false;
+        try {
+          ({digest,observations} = await compactor.restoreJobContext(input.roomId,input.jobId));
+        } catch (error) { if (isCancellation(error)) throw error; }
+      }
+      if (retainJobContext && (bytes(digest.evidence.join("\n")) >= 7000 ||
+          (runRounds === 0 && round > 0 && digest.evidence.length >= 4))) {
+        // This activity has no tools. Failed or preempted maintenance never
+        // drops the underlying receipts or reruns any work.
+        let summary: string | null = null;
+        try { summary = await compactor.compactJobContext({...digest,objective:input.objective}); }
+        catch (error) { if (isCancellation(error)) throw error; }
+        digest.summary = summary || fallbackDigest(digest);
+        digest.evidence = [];
+      }
       const recoverTruncation = managed && patched("adaptive-job-truncation-v1");
       // Only replaying pre-upgrade turns can expose the old model-authored progress tool.
       const legacyCheckpoints = managed && !patched("jobs-without-progress-checkpoints-v1");
@@ -750,6 +824,11 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
             ? "Chat delivers your outcome. Save a private record_progress checkpoint when you verify a change, including artifact paths and your next action. If blocked, report the specific blocker."
             : "Work toward the objective and verify the deliverable before reporting it. If a tool keeps giving you the same information, change approach. Use wait_for_input when you need help or are waiting for an external event. Chat delivers your outcome.",
           input.previousResult && "Previous attempt: " + input.previousResult,
+          retainJobContext && round > 0 && "Use read_job_history for this job's full trail before repeating an earlier investigation. The current step is " + (round+1) + ".",
+          digest.summary && "Earlier working notes (verify against original receipts):\n" + digest.summary,
+          retainJobContext && round > 0 && "Recurring tools since last guidance or wait: " + (workTally(observations) || "none"),
+          observations.warning && "Repeated observation: " + observations.warning +
+            " Use the evidence already gathered to take a different action, finish with verified results, or use wait_for_input. For an expected external change, provide resumeAt to schedule the next check.",
           progress && "Latest checkpoint: " + progress,
           lastOutcome && "Last tool receipt: " + lastOutcome,
           legacyCheckpoints && idleRounds >= 16 && `${idleRounds} tool rounds since a checkpoint. Finish, record a verified change, or report the blocker before round 24.`,
@@ -765,7 +844,10 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       let step: ModelStepResult;
       const allowDiscord = patched("discord-self-actions-v1");
       const allowImages = patched("discord-attachments-v1");
-      let tools = memory ? jobMemoryTools : jobTools;
+      let tools: ModelStepInput["tools"] = memory ? jobMemoryTools : jobTools;
+      const filesAvailable = patched("job-workspace-file-tools-v1");
+      if (filesAvailable) tools = [...tools,...fileTools];
+      if (retainJobContext) tools = [...tools,ownJobHistoryTool];
       const threadActions = input.roomId.startsWith("discord:") && patched("job-progress-threads-v1");
       if (threadActions) tools = [...tools,createThreadTool,jobThreadUpdateTool];
       if (allowDiscord) tools = [...tools, ...discordTools];
@@ -817,6 +899,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         return;
       }
       if (legacyCheckpoints) idleRounds++;
+      let repeatedReads: string | undefined;
       const exchange = await toolRound(step, async (call, index) => {
         await gate.wait();
         if (pending.length) return "Skipped before dispatch because new steering arrived.";
@@ -840,6 +923,8 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           return "Wait recorded. Continue when new guidance arrives or the scheduled check is due.";
         }
         const operationId = `${input.jobId}/step/${round}/${index}`;
+        if (retainJobContext && call.name === ownJobHistoryTool.name)
+          return history.toolStep({roomId:input.roomId,jobId:input.jobId,operationId,name:call.name,args:call.args});
         if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args,input.jobId)).receipt;
         if (threadActions && call.name === jobThreadUpdateTool.name)
           return history.toolStep({roomId:input.roomId,jobId:input.jobId,operationId,name:call.name,args:call.args});
@@ -864,30 +949,39 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
         if (allowDiscord && isDiscordAction(call.name)) {
           return actOnDiscord({ roomId: input.roomId, jobId: input.jobId, name: call.name, args: call.args });
         }
-        if (call.name !== "shell") return readHistory(input, operationId, call);
+        if (call.name !== "shell" && !(filesAvailable && isFileTool(call.name))) return readHistory(input, operationId, call);
         try {
           const output = await dispatchShell({ roomId: input.roomId, jobId: input.jobId,
             operationId, name: call.name, args: call.args }, gate.wait,
-            () => pending.length > 0, value => { shellInFlight = value; });
+            () => pending.length > 0, value => { shellInFlight = value && call.name === "shell"; });
           if (managed) {
             // Record the confirmed receipt without copying shell output or secrets to Discord.
             try {
               const result = JSON.parse(output);
-              lastOutcome = `${operationId}: shell ${result.status}, exit ${result.exitCode ?? "unknown"}`;
+              lastOutcome = `${operationId}: ${call.name} ${result.status}, exit ${result.exitCode ?? "unknown"}`;
             } catch { /* control messages are not execution receipts */ }
           }
           return output;
         } catch (error) {
           if (isCancellation(error)) throw error;
-          throw new UncertainEffect(`Verify shell operation ${operationId} before continuing. Its outcome could not be confirmed.`);
+          throw new UncertainEffect(`Verify ${call.name} operation ${operationId} before continuing. Its outcome could not be confirmed.`);
         }
       }, visible ? (call,output,failed) => {
         const label = actionLabel(call.name,call.args);
         recentActions.push(toolReceipt(label,call.name,typeof output === "string" ? output : "",failed));
         if (recentActions.length > 3) recentActions.shift();
+        if (retainJobContext && typeof output === "string")
+          repeatedReads = observeWork(observations,round+1,call.name,call.args,output) ?? repeatedReads;
       } : undefined);
-      appendBlock(blocks, exchange);
+      if (retainJobContext) {
+        digest.evidence.push(jobEvidence(round+1,exchange));
+        appendBlock(blocks,boundJobExchange(exchange,round+1,workflowInfo().runId));
+      } else appendBlock(blocks,exchange);
       round++;
+      if (repeatedReads && observations.warning && !pending.length && !waiting) {
+        await db.jobState({...input,status:"waiting",detail:repeatedReads,waitRound:round-1});
+        waiting={reason:repeatedReads};
+      }
     }
   } catch (error) {
     closing = true;

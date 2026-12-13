@@ -1,6 +1,8 @@
 # Model turns
 
-Each Temporal model activity takes one turn through Pi on an explicitly configured backend. The activity result records the endpoint ID, provider, model and API in `route`. It also carries the native assistant message needed to continue the tool exchange. The worker resolves credentials from its environment.
+Each Temporal model activity takes one decision through Pi on a configured backend. The result records the endpoint ID, provider, requested model and API in `route`, plus the native assistant message and associated tool IDs. The worker resolves credentials from its environment. If the model supplies invalid arguments, it gets one correction with a receipt for each rejected call. The worker validates the whole batch before any tool can run.
+
+The worker's `inference_step` journal records admission wait and model service time. Its `requests` array includes repacks and correction attempts. Each entry records elapsed time, time to the first streamed delta when one arrives, and token counts when the provider supplies usage. Pi's input, cache-read and cache-write counts are separate. First-delta latency includes relay queueing, prompt evaluation and transport. Use server timings for the split between queueing and prefill.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

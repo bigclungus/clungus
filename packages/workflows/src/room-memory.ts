@@ -81,6 +81,44 @@ function clip(text: string, allowance: number, count: Counter): string {
 
 type VisibleMemory = Omit<RoomMemory, "state"> & { missing: Range[] };
 
+// Room state is JSON produced by storage. An arbitrary text cut can leave half a
+// job ID and drop every later section, even when short entries would still fit.
+const stateSections = ["jobs", "unconfirmedReplies", "observationsWithSourceSequences", "threads"] as const;
+type StateSection = typeof stateSections[number];
+
+function fitState(text: string, budget: number, count: Counter): string {
+  if (count(text) <= budget) return text;
+  let source;
+  try { source = JSON.parse(text); } catch { return clip(text, budget, count); }
+  if (!source || !Array.isArray(source.jobs)) return clip(text, budget, count);
+
+  const base = { route: source.route, jobId: source.jobId };
+  const rows: Record<StateSection, unknown[]> = {jobs:[], unconfirmedReplies:[], observationsWithSourceSequences:[], threads:[]};
+  const omitted = Object.fromEntries(stateSections.map(key => [key,
+    (source[key]?.length ?? 0) + (source.omitted?.[key] ?? 0)])) as Record<StateSection, number>;
+  const encode = () => JSON.stringify({ ...base, ...rows, omitted });
+  if (count(encode()) > budget) {
+    const minimal = JSON.stringify({ ...base, omitted });
+    return count(minimal) <= budget ? minimal : "{}";
+  }
+  // Give each populated section a first entry before adding a second job.
+  const length = Math.max(...stateSections.map(key => source[key]?.length ?? 0));
+  for (let i = 0; i < length; i++) {
+    for (const key of stateSections) {
+      const original = source[key]?.[i];
+      if (!original) continue;
+      const row = { ...original };
+      for (const field of ["objective", "detail", "observation", "text", "lastMessage"]) {
+        if (typeof row[field] === "string") row[field] = clip(row[field], Math.max(32, Math.floor(budget / 8)), count);
+      }
+      rows[key].push(row);
+      omitted[key]--;
+      if (count(encode()) > budget) { rows[key].pop(); omitted[key]++; }
+    }
+  }
+  return encode();
+}
+
 function selectMemory(memory: RoomMemory, budget: number, count: Counter): VisibleMemory {
   const used = { recent: 0, summaries: 0, evidence: 0 };
   const recent: MemorySource[] = [];
@@ -141,9 +179,9 @@ function selectMemory(memory: RoomMemory, budget: number, count: Counter): Visib
       if (selected.has(key(row))) continue;
       let item = row;
       if (used.evidence + cost(row) > cap) {
-        if (target !== references || cap - used.evidence < 160) break;
+        if (cap - used.evidence < 100) break;
         const partial = excerptSource(row, Math.min(800, cap - used.evidence));
-        if (!partial) break;
+        if (!partial) continue;
         item = partial;
       }
       target.push(item);
@@ -239,7 +277,7 @@ export function assembleRoomPrompt(
   const exchangeLimit = Math.min(12_000, Math.floor(available * 0.65));
   const exchanges = selectExchanges(blocks, exchangeLimit, count);
   const memoryLimit = Math.min(options.memoryLimit ?? 21_000, available - exchanges.reduce((sum, m) => sum + messageCost(m, count), 0));
-  const state = clip(memory.state, Math.min(2000, Math.floor(memoryLimit * 0.15)), count);
+  const state = fitState(memory.state, Math.min(2000, Math.floor(memoryLimit * 0.22)), count);
   const allowance = Math.max(0, memoryLimit - count(state) - 32);
   let target = allowance;
   let visible = selectMemory(memory, target, count);

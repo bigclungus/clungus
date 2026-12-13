@@ -15,7 +15,7 @@ import {
 import type { DiscordImageRef } from "../../core/src/types.js";
 import { InferenceConfigError, type Backend } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
-import { estimateTokens, fitRoomPrompt, roomMessagesForInference, RoomPromptBudgetError } from "../../workflows/src/room-memory.js";
+import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
 
@@ -25,6 +25,7 @@ export type HarnessMessage =
   | { role: "tool"; id: string; name: string; content: string; isError?: boolean; image?: DiscordImageRef };
 
 export interface ModelStepInput {
+  purpose?: "participation";
   round?: number;
   kind?: "chat" | "job" | "maintenance";
   messages: HarnessMessage[];
@@ -40,6 +41,13 @@ export interface ModelStepResult {
 }
 
 export class ModelOutputError extends Error {}
+
+export interface InferenceTiming {
+  elapsedMs:number;
+  firstDeltaMs?:number;
+  stopReason:string;
+  usage?:{input:number; output:number; cacheRead:number; cacheWrite:number};
+}
 
 async function toPiMessage(message: HarnessMessage, model: Model<Api>,
   loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<Message> {
@@ -85,20 +93,25 @@ export function modelStep(input: ModelStepInput, signal = new AbortController().
 }
 
 export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal,
-  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<ModelStepResult> {
-  const step = await inferOnce(backend, input, signal, loadImage);
-  if (!containsWrittenCall(step)) return step;
-
-  // No calls from the discarded decision have reached the workflow. Preserve its
-  // tool receipts and offered tools, including a final round with no action tools.
-  const correction: HarnessMessage = {role:"system", content:
-    "Your last decision wrote tool protocol into visible text. Decide again using the existing tool receipts. " +
-    "Use native tool calls for available actions. If the action is unavailable, answer briefly with its actual status."};
-  const layout = input.roomLayout;
-  const repaired = await inferOnce(backend, {...input, messages:[correction, ...input.messages],
-    ...(layout && {roomLayout:{stateIndex:layout.stateIndex+1, pinnedEnd:layout.pinnedEnd+1}})}, signal, loadImage);
-  if (containsWrittenCall(repaired)) throw new ModelOutputError("Model repeated a tool call in visible text");
-  return repaired;
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>, observe?: (request:InferenceTiming)=>void): Promise<ModelStepResult> {
+  let request = input;
+  for (let attempt = 0; ; attempt++) {
+    const step = await inferOnce(backend, request, signal, loadImage, observe);
+    if ("validationFeedback" in step) {
+      if (attempt) throw new ModelOutputError("Model repeated an invalid tool decision");
+      request = {...input,messages:[...input.messages,...step.validationFeedback]};
+    } else {
+      if (!containsWrittenCall(step)) return step;
+      if (attempt) throw new ModelOutputError("Model repeated a tool call in visible text");
+      // This round has no native call to pair with a tool result.
+      const correction: HarnessMessage = {role:"system", content:
+        "Your last decision wrote tool protocol into visible text. Decide again using the existing tool receipts. " +
+        "Use native tool calls for available actions. If the action is unavailable, answer briefly with its actual status."};
+      const layout = input.roomLayout;
+      request = {...input,messages:[correction,...input.messages],
+        ...(layout && {roomLayout:{stateIndex:layout.stateIndex+1,pinnedEnd:layout.pinnedEnd+1}})};
+    }
+  }
 }
 
 function containsWrittenCall(step: ModelStepResult): boolean {
@@ -113,7 +126,7 @@ function containsWrittenCall(step: ModelStepResult): boolean {
 }
 
 async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortSignal,
-  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>): Promise<ModelStepResult> {
+  loadImage?: (image: DiscordImageRef) => Promise<ImageContent>, observe?: (request:InferenceTiming)=>void): Promise<ModelStepResult | {validationFeedback: HarnessMessage[]}> {
   signal.throwIfAborted();
   const model = backend.model;
   const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
@@ -135,21 +148,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
       // Ordinary chat on a small local slot should not prefill the entire
       // window each time. Leave room for explicit history reads and tool results.
       const memoryLimit = input.kind && backend.provider === "openai-compatible" && model.contextWindow <= 16384
-        ? Math.min(input.kind === "chat" ? 3200 : 4800, Math.floor(window / 3)) : undefined;
+        ? Math.min(input.kind === "chat" ? 1900 : 3200, Math.floor(window / 3)) : undefined;
       packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens, memoryLimit });
-      // Relays generally do not expose the selected model's tokenizer. Guard
-      // small slots against dense IDs, escaped JSON and arbitrary tool output.
-      // Start from the selected memory so this pass cannot grow a short chat.
-      if (input.roomLayout && backend.provider === "openai-compatible" && !backend.tokenizer && model.contextWindow <= 16384) {
-        try {
-          packed = fitRoomPrompt(packed, { contextWindow: window, maxOutputTokens: maxTokens, count: text => Buffer.byteLength(text) });
-        } catch (error) {
-          // Bytes are an upper bound. A long current Discord batch can exceed
-          // the byte allowance while easily fitting in tokens. Keep the fitted
-          // request and let the provider's actual overflow check arbitrate.
-          if (!(error instanceof RoomPromptBudgetError)) throw error;
-        }
-      }
     } catch (error) {
       throw new ModelOutputError(error instanceof Error ? error.message : "Room prompt could not fit the selected model");
     }
@@ -178,8 +178,19 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     };
     // Packing reserves space for a response; the server sets the generation
     // limit. streamSimple would synthesize a limit even when none was requested.
+    const began = performance.now();
+    let firstDeltaMs: number | undefined;
     const stream = backend.client.stream(model, context, options);
+    // Drain the SDK's event queue during generation. Only the completed native
+    // message goes to Temporal; no prompt or generated text enters timing logs.
+    for await (const event of stream) {
+      if (firstDeltaMs === undefined && event.type.endsWith("_delta"))
+        firstDeltaMs = Math.round(performance.now() - began);
+    }
     assistant = await stream.result();
+    const {input:inputTokens,output,cacheRead,cacheWrite,totalTokens} = assistant.usage;
+    observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,
+      ...(totalTokens > 0 && {usage:{input:inputTokens,output,cacheRead,cacheWrite}})});
     signal.throwIfAborted();
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
       const limit = providerLimit(response, assistant.errorMessage ?? "");
@@ -218,16 +229,26 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     throw new Error(assistant.errorMessage || `Model step ended with ${assistant.stopReason}`);
   }
 
-  const calls = assistant.content.filter((block) => block.type === "toolCall").map((call) => {
+  const native = assistant.content.filter(block => block.type === "toolCall");
+  const ids = new Set(native.map(call => call.id));
+  if (ids.has("") || ids.size !== native.length) throw new ModelOutputError("Each tool call needs a unique ID within its turn");
+  const calls: ModelStepResult["calls"] = [];
+  const issues = new Map<string,string>();
+  for (const call of native) {
     try {
-      return { id: call.id, name: call.name, args: validateToolCall(tools, call) as Record<string, unknown> };
-    } catch {
-      throw new ModelOutputError(`Invalid call to tool ${call.name}`);
+      calls.push({id:call.id,name:call.name,args:validateToolCall(tools,call) as Record<string,unknown>});
+    } catch (error) {
+      const message = error instanceof Error ? error.message.split("\n\nReceived arguments:")[0]! : "Invalid tool arguments";
+      issues.set(call.id,message.slice(0,700));
     }
-  });
-  const ids = new Set(calls.map((call) => call.id));
-  if (ids.has("") || ids.size !== calls.length) {
-    throw new ModelOutputError("Each tool call needs a unique ID within its turn");
+  }
+  if (issues.size) {
+    // Every native ID needs a receipt, including valid siblings. None of these
+    // calls has left the inference activity, so retrying the batch is safe.
+    const feedback: HarnessMessage[] = [{role:"model",assistant}];
+    for (const call of native) feedback.push({role:"tool",id:call.id,name:call.name,isError:true,
+      content:(issues.get(call.id) ?? "Another call in the same batch was invalid.") + " No actions in this batch ran. Choose again using the available tools."});
+    return {validationFeedback:feedback};
   }
   const text = contentText(assistant.content);
   if (calls.length === 0 && (assistant.stopReason === "toolUse" || !text.trim())) {

@@ -1,6 +1,6 @@
 import { ApplicationFailure, WorkflowExecutionAlreadyStartedError } from '@temporalio/common'
 import {
-  continueAsNew, executeChild, ParentClosePolicy, patched, proxyActivities, startChild, workflowInfo,
+  continueAsNew, executeChild, ParentClosePolicy, patched, proxyActivities, sleep, startChild, workflowInfo,
 } from '@temporalio/workflow'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import type { DreamActivities, Finding, Window } from './types.js'
@@ -47,13 +47,21 @@ export async function DreamRoomWorkflow(input: Window, progress?: Progress): Pro
     let findings = progress?.findings ?? []
     let revision = progress?.personaRevision
     for (;;) {
-      const page = await reviewer.dreamPage(input, through, after, findings, revision)
-      after = page.after
-      findings = page.findings
-      revision = page.personaRevision
-      if (!page.more) {
-        receipt = await data.dreamCommit(input,through,findings,page.personaRevision)
-        break
+      const page = patched('dream-defer-on-capacity-v1')
+        ? await reviewer.dreamPage(input, through, after, findings, revision, true)
+        : await reviewer.dreamPage(input, through, after, findings, revision)
+      if (page.deferredMs) {
+        // The chat scheduler reclaimed this slot. Keep the current page and
+        // draft in workflow history and retry when the endpoint is available.
+        await sleep(page.deferredMs)
+      } else {
+        after = page.after
+        findings = page.findings
+        revision = page.personaRevision
+        if (!page.more) {
+          receipt = await data.dreamCommit(input,through,findings,page.personaRevision)
+          break
+        }
       }
       if (workflowInfo().continueAsNewSuggested || workflowInfo().historyLength > 1500) {
         await continueAsNew<typeof DreamRoomWorkflow>(input,{ through, after, findings, personaRevision:revision })

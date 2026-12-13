@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type { InboundMessage, Route } from "../../core/src/types.js";
+import { discordDeliveryNonce } from "../../core/src/discord-nonce.js";
 import { schema } from "./schema.js";
 import { advanceRoomCursor, enrollAdmission, floorDate, initialFloor, lockDiscordRoom, recoverBatch, recoveryStart } from "./discord-intake.js";
 import { archivePage, assembleMemory, authorizedRooms, around, nextBatch, search, type MemoryGroups } from "./memory.js";
@@ -92,6 +93,31 @@ async function appendEvent(db: PoolClient, roomId: string, kind: string, sourceI
 
 async function wake(db: PoolClient, roomId: string): Promise<void> {
   await db.query("INSERT INTO clungus_outbox (room_id,kind,text) VALUES ($1,'wake','')", [roomId]);
+}
+
+// Called with the room locked for sends. A null token is used only after
+// matching a gateway receipt to an attempted send in this exact Discord room.
+async function acknowledgeOutbox(db:PoolClient, id:string, leaseToken:string|null, messageId?:string) {
+  const delivered = await db.query(`UPDATE clungus_outbox
+    SET state='done',receipt=$3,lease_until=NULL,lease_token=NULL,last_error=NULL
+    WHERE id=$1 AND state<>'done' AND (
+      (lease_token=$2 AND state IN ('leased','parked')) OR
+      ($2::uuid IS NULL AND kind='send' AND attempts>0))
+    RETURNING kind,text,room_id,reply_to_id,turn_cursor`,[id,leaseToken,messageId]);
+  const row = delivered.rows[0];
+  if (row?.kind !== "send") return;
+  await appendEvent(db,row.room_id,"delivered",id,"Clungus",row.text,
+    {messageId,...(row.reply_to_id && {replyToId:row.reply_to_id}),...(leaseToken === null && {gatewayReceipt:true})});
+  if (row.turn_cursor === null) return;
+  // The first part can be confirmed after its siblings were parked. Resume
+  // only tails held for this reason, through the next independently failed part.
+  await db.query(`UPDATE clungus_outbox part SET state='pending',last_error=NULL
+    WHERE part.room_id=$1 AND part.turn_cursor=$2 AND part.id>$3 AND part.state='parked'
+      AND part.last_error='Earlier part of reply was parked'
+      AND NOT EXISTS (SELECT 1 FROM clungus_outbox earlier
+        WHERE earlier.room_id=part.room_id AND earlier.turn_cursor=part.turn_cursor AND earlier.id<part.id
+          AND earlier.state='parked' AND earlier.last_error IS DISTINCT FROM 'Earlier part of reply was parked')`,
+    [row.room_id,row.turn_cursor,id]);
 }
 
 async function listJobs(db: PoolClient, roomId: string): Promise<string> {
@@ -249,6 +275,19 @@ export class Store {
       const batch = batchOf(awaiting[0]!);
       const boundary = awaiting.findIndex(row=>batchOf(row)!==batch);
       const pending = boundary < 0 ? awaiting : awaiting.slice(0,boundary);
+      // A worker can post its result in the progress thread before returning it to chat.
+      // Only a confirmed Discord send from this job in this room counts as prior delivery.
+      const results = pending.filter(row=>row.kind==="job_result").map(row=>row.sourceId);
+      const published = results.length ? (await db.query<{jobId:string; text:string; messageId:string}>(`
+        SELECT j.job_id AS "jobId", post.text, post.receipt AS "messageId"
+        FROM clungus_jobs j CROSS JOIN LATERAL (
+          SELECT text,receipt FROM clungus_outbox
+          WHERE room_id=$1 AND kind='send' AND state='done' AND receipt IS NOT NULL
+            AND starts_with(update_key,j.job_id || '/step/')
+          ORDER BY id DESC LIMIT 1
+        ) post WHERE j.job_id=ANY($2::text[]) AND j.status='completed'
+          AND coalesce(j.thread_room_id,j.room_id)=$1`, [roomId,results])).rows : [];
+      const priorPosts = new Map(published.map(row=>[row.jobId,{messageId:row.messageId,text:excerpt(row.text,850)}]));
       const recent = await db.query<HistoryEvent>(`SELECT ${eventColumns} FROM clungus_events
         WHERE room_id = $1 AND (seq < $2 OR kind = 'delivered') ORDER BY seq DESC LIMIT 32`, [roomId, pending[0]!.seq]);
       const queued = await db.query(`SELECT id::text,state,left(text,256) AS text FROM clungus_outbox
@@ -264,11 +303,12 @@ export class Store {
           WHERE room_id=$1 AND kind='delivered' AND (metadata->>'messageId')=ANY($2::text[])`, [roomId, replyIds],
       )).rows.map(row => row.id) : []);
       const events = pending.map(row => ({ ...row, content: excerpt(row.content, 6200),
+        ...(row.kind==="job_result" && priorPosts.has(row.sourceId) && {priorPublicUpdate:priorPosts.get(row.sourceId)}),
         ...(repliedToClungus.has(replyId(row) ?? "") && { repliesToClungus: true }),
         createdAt: row.createdAt.toISOString() }));
       const rooms = await authorizedRooms(db, roomId, this.admittedChannelIds, this.memoryGroups);
       const memory = await assembleMemory(db, rooms, events[0]!.seq - 1,
-        pending.map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.at(-1)!.createdAt);
+        pending.filter(row=>row.kind==="inbound").map(row=>row.content).join("\n").slice(0,6000),replyIds,pending.at(-1)!.createdAt);
       // A reply can be committed or delivered after newer user messages have already
       // arrived. It belongs to the previous turn even when it falls outside memory's cutoff.
       const replies = await db.query<{throughSeq:number; state:string; text:string}>(`SELECT DISTINCT ON (turn_cursor)
@@ -548,25 +588,34 @@ export class Store {
       // finishTurn can adopt this send while recording the turn. Both writers
       // lock the room before the outbox row and its delivered event.
       if (item.kind === "send") await db.query("SELECT 1 FROM clungus_rooms WHERE room_id=$1 FOR UPDATE", [item.roomId]);
-      const delivered = await db.query<{kind: string; text: string; room_id: string}>(`
-        UPDATE clungus_outbox SET state='done', receipt=$3, lease_until=NULL, lease_token=NULL, last_error=NULL
-        WHERE id=$1 AND lease_token=$2 AND state IN ('leased','parked') RETURNING kind,text,room_id`,
-        [item.id, item.leaseToken, messageId]);
-      const row = delivered.rows[0];
-      if (row?.kind === "send") {
-        await appendEvent(db, row.room_id, "delivered", item.id, "Clungus", row.text, {messageId, ...(item.replyToId && {replyToId: item.replyToId})});
-      }
+      await acknowledgeOutbox(db,item.id,item.leaseToken,messageId);
     });
   }
 
-  async fail(item: OutboxItem, error: string, ambiguous: boolean): Promise<void> {
-    await this.pool.query(`WITH failed AS (UPDATE clungus_outbox SET
+  async confirmDiscordSend(route:Route, nonce:string, messageId:string):Promise<void> {
+    await this.transaction(async db => {
+      const roomId = 'discord:'+route.channelId;
+      const room = await db.query(`SELECT 1 FROM clungus_rooms WHERE room_id=$1 AND route->>'channelId'=$2
+        AND (route->>'guildId') IS NOT DISTINCT FROM $3 AND (route->>'parentId') IS NOT DISTINCT FROM $4
+        FOR UPDATE`,[roomId,route.channelId,route.guildId,route.parentId]);
+      if (!room.rowCount) return;
+      const attempts = await db.query<{id:string}>(`SELECT id::text FROM clungus_outbox
+        WHERE room_id=$1 AND kind='send' AND attempts>0 AND state<>'done'`,[roomId]);
+      const match = attempts.rows.find(row=>discordDeliveryNonce(route.channelId,row.id) === nonce);
+      if (match) await acknowledgeOutbox(db,match.id,null,messageId);
+    });
+  }
+
+  async fail(item: OutboxItem, error: string, ambiguous: boolean): Promise<boolean> {
+    const result = await this.pool.query<{recorded:boolean}>(`WITH failed AS (UPDATE clungus_outbox SET
       state=CASE WHEN kind='send' AND ($4 OR attempts >= 8) THEN 'parked' ELSE 'pending' END,
       available_at=now() + interval '1 second' * power(2,least(attempts,8)),
       last_error=left($3,2048), lease_until=NULL, lease_token=NULL
       WHERE id=$1 AND lease_token=$2 AND state='leased' RETURNING room_id,turn_cursor,state
-    ) UPDATE clungus_outbox o SET state='parked', last_error='Earlier part of reply was parked'
+    ), held AS (UPDATE clungus_outbox o SET state='parked', last_error='Earlier part of reply was parked'
       FROM failed f WHERE f.state='parked' AND o.room_id=f.room_id AND o.turn_cursor=f.turn_cursor
-        AND o.state='pending'`, [item.id, item.leaseToken, error, ambiguous]);
+        AND o.state='pending')
+      SELECT EXISTS (SELECT 1 FROM failed) AS recorded`, [item.id, item.leaseToken, error, ambiguous]);
+    return result.rows[0]!.recorded;
   }
 }

@@ -1,6 +1,12 @@
+import { isFileTool } from "./file-tools.js";
+
 // Project tool receipts into room-visible status. Shell arguments, command
 // bodies, stdout, stderr and model reasoning stay out of the chat prompt.
 export function actionLabel(name: string, args: Record<string, unknown>): string {
+  if (isFileTool(name)) {
+    const file = String(args.path ?? "").split(/[\\/]/).at(-1);
+    return file && /^[\w.-]{1,64}$/.test(file) ? `${name} (${file})` : name;
+  }
   if (name !== "shell") return name;
   const line = String(args.command ?? "").split("\n",1)[0]!.trim()
     .replace(/^cd\s+[\w./~-]+\s*&&\s*/, "");
@@ -12,6 +18,12 @@ export function actionLabel(name: string, args: Record<string, unknown>): string
 
 export function toolReceipt(label: string, name: string, output: string, failed: boolean): string {
   if (failed) return label + " returned an error";
+  if (isFileTool(name)) {
+    try {
+      const {status} = JSON.parse(output);
+      if (status === "completed" || status === "failed") return label + " " + status;
+    } catch { /* Pre-dispatch validation or control message. */ }
+  }
   if (name === "shell") {
     try {
       const receipt = JSON.parse(output);

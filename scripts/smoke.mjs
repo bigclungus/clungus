@@ -2,7 +2,7 @@
 // Supply CLUNGUS_SMOKE_DATABASE_URL and CLUNGUS_SMOKE_TEMPORAL_ADDRESS after building.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -38,7 +38,8 @@ const banter = "the pigeon union is meeting again";
 const deliveries = [];
 const shellDir = await mkdtemp(join(tmpdir(),"clungus-stop-"));
 const stopTarget = "discord:"+parent.channelId+"/stop-fixture";
-const stopCommand = "echo $$ > shell.pid; sleep 180 & echo $! > child.pid; wait";
+const stopCommand = "echo $$ > shell.pid; sleep 180 & echo $! > child.pid; echo 'fixture build is compiling'; wait";
+const diffCommand = "git -c color.ui=false diff --no-index -- before.ts after.ts";
 const working = new Set();
 const gate = Promise.withResolvers();
 const closing = Promise.withResolvers();
@@ -69,6 +70,18 @@ function modelResult(text, calls = []) {
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
 async function modelStep({ messages, tools, roomLayout }) {
   if (tools.some(tool => tool.name === "shell")) {
+    if (messages.some(m=>m.role==="user" && m.content==="inspect the large patch")) {
+      const page = messages.find(m=>m.role==="tool" && m.name==="read_job_history");
+      if (page) {
+        assert.match(JSON.parse(page.content).fragment,/FIRST_DIAGNOSTIC/);
+        return modelResult("Verified the diagnostic at the beginning of the patch.");
+      }
+      const shell = messages.find(m=>m.role==="tool" && m.name==="shell");
+      if (!shell) return modelResult("",[{name:"shell",id:"diff",args:{command:diffCommand}}]);
+      assert.ok(!shell.content.includes("FIRST_DIAGNOSTIC"));
+      const receipt = JSON.parse(shell.content.split("\nExcerpt of step")[0]);
+      return modelResult("",[{name:"read_job_history",id:"older-output",args:{outputRef:receipt.outputArchive.ref}}]);
+    }
     if (messages.some(m=>m.role==="user" && m.content==="stop fixture"))
       return modelResult("",[{name:"shell",id:"long-shell",args:{command:stopCommand}}]);
     if (messages.some(m=>m.role==="user" && m.content==="scheduled check")) {
@@ -177,7 +190,7 @@ try {
   const scheduler = createInferenceScheduler();
   let chatOptions, jobOptions;
   for (const [taskQueue, kind] of [["clungus-chat", "chat"], ["clungus-jobs", "job"]]) {
-    const activities = { ...activitiesFor(kind, store, pool, scheduler, [parent.channelId]), modelStep };
+    const activities = { ...activitiesFor(kind, store, pool, scheduler, [parent.channelId],client), modelStep };
     const writeState = activities.jobState;
     activities.jobState = async input => {
       if (input.status==="completed" && input.objective==="scheduled check") {
@@ -189,7 +202,7 @@ try {
     const realTool = activities.toolStep;
     activities.toolStep = async op => {
       if (op.name !== "shell") return realTool(op);
-      if (op.args.command === stopCommand) return realTool(op);
+      if (op.args.command === stopCommand || op.args.command === diffCommand) return realTool(op);
       assert.equal(kind,"job");
       assert.equal(op.args.command,"simulate-long-command");
       working.add("red report");
@@ -283,6 +296,10 @@ try {
       if (e.code!=="ENOENT") throw e;
       return "";
     }));
+    await until("chat can inspect output while the job is still running",async()=>{
+      const snapshot = JSON.parse(await reader.toolStep({roomId,operationId:"inspect-live",name:"read_job_history",args:{jobId:stopTarget}}));
+      return snapshot.pending.some(a=>a.shell?.outputTail.includes("fixture build is compiling"));
+    });
     await message(thread,"stop the fixture");
     await until("Temporal stop receipt",()=>heard(thread,"Stop requested for “stop fixture”"));
     await until("terminal confirmation in progress thread",()=>heard(thread,"Stopped the job “stop fixture”"));
@@ -297,6 +314,25 @@ try {
     await message(parent,"stop the fixture");
     await until("already closed receipt",()=>heard(parent,"already closed (cancelled)"));
     assert.equal(deliveries.filter(d=>d.text.startsWith("Stopped the job “stop fixture”")).length,1);
+    const lines = Array.from({length:24000},(_,i)=>`export const line${i} = "new implementation ${i}";`).join("\n");
+    await writeFile(join(shellDir,"before.ts"),"// FIRST_DIAGNOSTIC\nold implementation\n");
+    await writeFile(join(shellDir,"after.ts"),lines);
+    const diffJob = roomId+"/large-diff";
+    const handle = await client.workflow.start("JobWorkflow",{workflowId:"job:"+diffJob,taskQueue:"clungus-jobs",
+      workflowExecutionTimeout:"60 seconds",args:[{roomId,jobId:diffJob,objective:"inspect the large patch"}]});
+    await handle.result();
+    assert.match((await store.lookupJob(roomId,diffJob)).detail,/Verified the diagnostic/);
+    const readOutput = (args,room=roomId)=> reader.toolStep({roomId:room,operationId:"inspect-diff",name:"read_job_history",
+      args:{jobId:diffJob,outputRef:"step/0/0",...args}});
+    const firstPage = JSON.parse(await readOutput({}));
+    assert.match(firstPage.fragment,/FIRST_DIAGNOSTIC/);
+    assert.ok(firstPage.totalBytes>firstPage.retainedBytes && firstPage.retainedBytes===1024*1024);
+    const next = JSON.parse(await readOutput({offset:firstPage.nextOffset}));
+    assert.equal(next.offset,firstPage.nextOffset);
+    assert.ok(next.fragment.length && !next.fragment.includes("FIRST_DIAGNOSTIC"));
+    assert.match(await readOutput({},owner),/No matching job/);
+    await assert.rejects(readOutput({outputRef:"../../etc/passwd"}),/Use the outputRef/);
+    console.log(`Recovered the beginning of a ${firstPage.totalBytes}-byte Git diff from job and chat history; retained ${firstPage.retainedBytes} bytes outside Temporal.`);
   }
   console.log("Passed duplicate delivery, chat during a blocked shell, durable input waits, offline job steering, worker restart and thread-bound completion.");
 } finally {

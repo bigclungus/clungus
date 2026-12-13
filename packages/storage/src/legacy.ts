@@ -90,6 +90,17 @@ function fields(whole: boolean, fullMetadata = false) {
       THEN jsonb_build_object('archiveBucket',m.archive_bucket) ELSE '{}'::jsonb END AS metadata`;
 }
 
+export interface DiscordReference {channelId: string; messageId: string; reason: string}
+
+export async function legacyReferences(db: PoolClient, grantRoomIds: string[], targets: DiscordReference[], asOf?: Date) {
+  if (!targets.length) return [];
+  return (await db.query<MemorySource>(`SELECT ${fields(false)},t.reason
+    FROM unnest($2::text[],$3::text[],$4::text[]) WITH ORDINALITY t(channel_id,message_id,reason,n)
+    JOIN clungus_archive_sources m ON m.message_id=t.message_id AND m.channel_id=t.channel_id
+    WHERE ${grant} AND ($5::timestamptz IS NULL OR m.created_at <= $5)
+    ORDER BY t.n`,[grantRoomIds,targets.map(t=>t.channelId),targets.map(t=>t.messageId),targets.map(t=>t.reason),asOf])).rows;
+}
+
 export async function selectLegacyEvidence(db: PoolClient, roomId: string, query: string, limit = 6,
   grantRoomIds: readonly string[]=[], ownSupplementOnly = false): Promise<MemorySource[]> {
   const words = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])

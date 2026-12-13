@@ -3,7 +3,7 @@ import { Client, Connection } from '@temporalio/client'
 import { Context } from '@temporalio/activity'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import type { DiscordActionActivities } from '../../discord/src/actions.js'
-import { downloadDiscordImage } from '../../discord/src/images.js'
+import { attachmentActivity } from './attachment.js'
 import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
@@ -25,8 +25,9 @@ async function main() {
     connection = await Connection.connect({ address })
     const client = new Client({ connection, namespace })
     discord = await startDiscord({ token, channelIds, recovery: services.store,
+      onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
-    const { send, showTyping, updatePresence, performAction, findImage, createThread } = discord
+    const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
       async createDiscordThread({roomId, seq, name, jobId}) {
         if (!Number.isSafeInteger(seq) || seq < 1 || typeof name !== 'string' || !name.trim() || [...name.trim()].length > 100)
@@ -60,25 +61,7 @@ async function main() {
           () => assertAllowed(services.control, action.roomId, action.jobId),
           AbortSignal.any([Context.current().cancellationSignal, AbortSignal.timeout(40_000)]))
       },
-      async openDiscordImage({ roomId, jobId, seq, name }) {
-        await assertAllowed(services.control, roomId, jobId)
-        const event = await services.control.query(`SELECT r.route, e.source_id FROM clungus_events e
-          JOIN clungus_rooms r ON r.room_id=e.room_id
-          WHERE e.room_id=$1 AND e.seq=$2 AND e.kind='inbound' AND r.room_id='discord:'||(r.route->>'channelId')`, [roomId, seq])
-        const row = event.rows[0]
-        if (!row) throw new Error('No Discord message matches that sequence in this room.')
-        const signal = AbortSignal.any([Context.current().cancellationSignal, AbortSignal.timeout(38_000)])
-        const upload = await findImage(row.route, row.source_id, name, signal)
-        const key = [roomId, seq, upload.id]
-        const cached = await services.control.query(
-          'SELECT 1 FROM clungus_discord_images WHERE room_id=$1 AND seq=$2 AND attachment_id=$3', key)
-        if (!cached.rowCount) {
-          const data = await downloadDiscordImage(upload, signal)
-          await services.control.query(`INSERT INTO clungus_discord_images(room_id,seq,attachment_id,mime_type,data)
-            VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [...key, upload.mimeType, data])
-        }
-        return { content: `Image attached from message seq ${seq}: ${upload.name}`, image: { roomId, seq, attachmentId: upload.id } }
-      },
+      openDiscordImage: attachmentActivity(services.control,findAttachment),
     }
     actionConnection = await NativeConnection.connect({ address })
     const actionWorker = await Worker.create({ connection: actionConnection, namespace, taskQueue: 'clungus-discord', activities: actions })

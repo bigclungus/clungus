@@ -3,8 +3,37 @@ import { WorkflowNotFoundError } from '@temporalio/client'
 import type { Pool } from 'pg'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
+import { readCommandOutput } from '../../platform/src/command-output.js'
+import { emptyObservations, headTail, observeWork, type JobDigest } from '../../workflows/src/job-context.js'
 
 type Entry = {id:number; at:string; event:string; activityId?:string; data?:unknown}
+
+// A job that existed before automatic compaction can recover observations from
+// its previous run without copying raw model messages or reasoning into chat.
+export async function restoreArchivedContext(db:Pool,roomId:string,jobId:string) {
+  const rows=await db.query(`SELECT a.transcript FROM clungus_job_runs a JOIN clungus_jobs j USING(job_id)
+    WHERE j.room_id=$1 AND j.job_id=$2 ORDER BY a.started_at DESC LIMIT 3`,[roomId,jobId])
+  const observations=emptyObservations()
+  const digest:JobDigest={summary:'',evidence:[]}
+  for (const row of rows.rows.reverse()) {
+    const scheduled=new Map<string,{args:Record<string,unknown>; step:number}>()
+    for (const e of JSON.parse(row.transcript).events) {
+      if (e.event==='scheduled shell') {
+        const match=/\/step\/(\d+)\/\d+$/.exec(e.data?.operationId??'')
+        if (match && e.data?.args) scheduled.set(e.activityId,{args:e.data.args,step:Number(match[1])+1})
+      } else if (e.event==='returned shell') {
+        const op=scheduled.get(e.activityId)
+        if (!op || typeof e.data!=='string') continue
+        observeWork(observations,op.step,'shell',op.args,e.data)
+        digest.evidence.push(`Step ${op.step}: ${headTail(String(op.args.command),180)} → ${headTail(e.data,250)}`)
+        if (digest.evidence.length>20) digest.evidence.shift()
+      }
+    }
+  }
+  delete observations.warning
+  delete observations.warnedAt
+  return {observations,digest}
+}
 type Payloads = {payloads?:{data?:Uint8Array|null}[]|null}|null|undefined
 function first(payloads:Payloads) {
   const data = payloads?.payloads?.[0]?.data
@@ -16,6 +45,11 @@ function first(payloads:Payloads) {
 // Resolve a fixed run before reading so continuation cannot change page IDs.
 export async function readJobHistory(client:Client, db:Pool, jobId:string, args:Record<string,unknown>) {
   const {runId,before,after,eventId,offset=0,query,runOffset=0} = args
+  if (args.outputRef!==undefined) {
+    if ([runId,before,after,eventId,query,args.runOffset].some(v=>v!==undefined))
+      throw new Error('Page outputRef with offset alone.')
+    return readCommandOutput(jobId,args.outputRef,offset)
+  }
   if (runId !== undefined && (typeof runId !== 'string' || (runId !== 'first' && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(runId))))
     throw new Error('Use a runId from a previous page or first.')
   if ([before,after,eventId].filter(x=>x!==undefined).length>1 ||
@@ -115,7 +149,13 @@ async function fetchRun(client:Client,jobId:string,runId?:string) {
       firstRun:history.events?.[0]?.workflowExecutionStartedEventAttributes?.firstExecutionRunId||undefined,
       previousRun:history.events?.[0]?.workflowExecutionStartedEventAttributes?.continuedExecutionRunId||undefined,
       nextRun:history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId||undefined,
-      pending:desc.raw.pendingActivities?.map(a=>({activityId:a.activityId,type:a.activityType?.name,state:a.lastStartedTime?'started':'scheduled',attempt:a.attempt}))}
+      pending:desc.raw.pendingActivities?.map(a=>{
+        const progress = a.activityType?.name === 'toolStep' ? first(a.heartbeatDetails) : undefined
+        const shell = typeof progress?.outputTail === 'string' && typeof progress.operationId === 'string'
+          ? {operationId:progress.operationId,totalBytes:progress.totalBytes,outputTail:progress.outputTail.slice(-1200)} : undefined
+        return {activityId:a.activityId,type:a.activityType?.name,state:a.lastStartedTime?'started':'scheduled',attempt:a.attempt,
+          ...(shell && {shell,lastHeartbeatAt:a.lastHeartbeatTime ? new Date(Number(a.lastHeartbeatTime.seconds)*1000).toISOString() : undefined})}
+      })}
     return {header,events}
 }
 

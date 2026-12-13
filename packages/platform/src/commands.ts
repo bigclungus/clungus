@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { prefixLimit, saveCommandOutput, type OutputArchive } from "./command-output.js";
 
 export interface CommandRequest {
   operationId: string;
@@ -14,6 +15,7 @@ export interface CommandResult {
   status: "completed" | "failed" | "unknown";
   exitCode: number | null;
   output: string;
+  outputArchive?: OutputArchive;
 }
 
 const timeoutMs = 5 * 60_000;
@@ -35,7 +37,10 @@ function shellEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-function execute(command: string, cwd: string, abort?: AbortSignal): Promise<CommandResult> {
+type OutputObserver = (tail: Buffer, totalBytes: number) => void;
+
+function execute(command: string, cwd: string, abort?: AbortSignal, observe?: OutputObserver,
+  archive?: (prefix:Buffer,total:number) => OutputArchive): Promise<CommandResult> {
   abort?.throwIfAborted();
   const windows = process.platform === "win32";
   const shell = windows ? "pwsh.exe" : "/bin/bash";
@@ -46,12 +51,21 @@ function execute(command: string, cwd: string, abort?: AbortSignal): Promise<Com
       detached: !windows, windowsHide: true,
     });
     let tail: Buffer = Buffer.alloc(0);
+    let prefix: Buffer | undefined;
     let total = 0;
     let spawnError: Error | undefined;
     let timedOut = false;
     function append(chunk: Buffer) {
+      if (archive && total+chunk.length>maxOutputBytes && total<prefixLimit) {
+        if (!prefix) {
+          prefix=Buffer.allocUnsafe(prefixLimit);
+          tail.copy(prefix);
+        }
+        chunk.copy(prefix,total,0,Math.min(chunk.length,prefixLimit-total));
+      }
       total += chunk.length;
       tail = Buffer.concat([tail, chunk]).subarray(-maxOutputBytes);
+      observe?.(tail,total);
     }
     child.stdout.on("data", append);
     child.stderr.on("data", append);
@@ -82,13 +96,14 @@ function execute(command: string, cwd: string, abort?: AbortSignal): Promise<Com
       else if (signal) lines.push(`Shell exited on ${signal}.`);
       resolve({
         status: code === 0 && !abort?.aborted && !timedOut && !spawnError ? "completed" : "failed",
+        ...(prefix && archive && {outputArchive:archive(prefix.subarray(0,Math.min(total,prefixLimit)),total)}),
         exitCode: code, output: lines.join("\n"),
       });
     });
   });
 }
 
-export async function runCommand(request: CommandRequest, signal?: AbortSignal): Promise<CommandResult> {
+export async function runCommand(request: CommandRequest, signal?: AbortSignal, observe?: OutputObserver): Promise<CommandResult> {
   if (!request || typeof request.operationId !== "string" || !request.operationId.trim() ||
       typeof request.command !== "string" || !request.command.trim() ||
       (request.cwd !== undefined && typeof request.cwd !== "string")) {
@@ -101,6 +116,19 @@ export async function runCommand(request: CommandRequest, signal?: AbortSignal):
   const cwd = path.resolve(workspace, request.cwd ?? ".");
   const fingerprint = createHash("sha256").update(JSON.stringify([cwd, request.command])).digest("hex");
 
+  return withOperationReceipt(stateDir, request.operationId, fingerprint, async db => {
+    const [root, directory] = await Promise.all([realpath(workspace), realpath(cwd)]);
+    const offset = path.relative(root, directory);
+    if (offset === ".." || offset.startsWith(`..${path.sep}`) || path.isAbsolute(offset))
+      return failed("The starting directory must be inside CLUNGUS_WORKSPACE.");
+    const ref=/\/(step\/\d+\/\d+)$/.exec(request.operationId)?.[1];
+    return execute(request.command, directory, signal, observe,
+      ref ? (prefix,total)=>saveCommandOutput(db,request.operationId,ref,prefix,total) : undefined);
+  });
+}
+
+export async function withOperationReceipt(stateDir: string, operationId: string, fingerprint: string,
+  perform: (db: DatabaseSync) => CommandResult | Promise<CommandResult>): Promise<CommandResult> {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(stateDir, "commands.sqlite"));
   try {
@@ -111,15 +139,15 @@ export async function runCommand(request: CommandRequest, signal?: AbortSignal):
         operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT
       );
     `);
-    // Autocommit the claim before spawning. Losing a worker after this point
+    // Autocommit the claim before the first effect. Losing a worker after this point
     // can sacrifice a run, but a redelivery cannot repeat its side effects.
     const claim = db.prepare(`
       INSERT INTO command_operations(operation_id, fingerprint) VALUES (?, ?)
       ON CONFLICT(operation_id) DO NOTHING
-    `).run(request.operationId, fingerprint);
+    `).run(operationId, fingerprint);
     if (claim.changes === 0) {
       const row = db.prepare("SELECT fingerprint, result FROM command_operations WHERE operation_id = ?")
-        .get(request.operationId)!;
+        .get(operationId)!;
       if (row.fingerprint !== fingerprint) return failed("This operationId belongs to a different command or directory.");
       if (typeof row.result === "string") return JSON.parse(row.result) as CommandResult;
       return {
@@ -130,18 +158,12 @@ export async function runCommand(request: CommandRequest, signal?: AbortSignal):
 
     let result: CommandResult;
     try {
-      const [root, directory] = await Promise.all([realpath(workspace), realpath(cwd)]);
-      const offset = path.relative(root, directory);
-      if (offset === ".." || offset.startsWith(`..${path.sep}`) || path.isAbsolute(offset)) {
-        result = failed("The starting directory must be inside CLUNGUS_WORKSPACE.");
-      } else {
-        result = await execute(request.command, directory, signal);
-      }
+      result = await perform(db);
     } catch (error) {
       result = failed(error instanceof Error ? error.message : String(error));
     }
     db.prepare("UPDATE command_operations SET result = ? WHERE operation_id = ?")
-      .run(JSON.stringify(result), request.operationId);
+      .run(JSON.stringify(result), operationId);
     return result;
   } finally {
     db.close();

@@ -11,7 +11,8 @@ if (!address) throw Error('Set CLUNGUS_SMOKE_TEMPORAL_ADDRESS to a disposable se
 Runtime.install({ logger: new DefaultLogger('ERROR') })
 const native = await NativeConnection.connect({ address })
 const connection = await Connection.connect({ address })
-const client = new Client({ connection })
+const namespace = process.env.CLUNGUS_SMOKE_TEMPORAL_NAMESPACE || 'default'
+const client = new Client({ connection, namespace })
 const queue = 'discord-actions-' + Date.now()
 const route = { guildId: '123', channelId: '456', parentId: '789' }
 const origin = 'discord:456'
@@ -44,6 +45,7 @@ const cases = [
   ['answered by update'],
   ['create_thread', {seq:15,name:'Progress'}],
   ['start_job', {sourceSeq:16,objective:'Report in thread',threadName:'Work'}],
+  ['delivered completion'],
 ]
 const activities = {
   async loadRoom() {
@@ -52,7 +54,8 @@ const activities = {
       : ['mention','answered by update'].includes(scenario) ? { addressedToClungus: true } : {}
     return { cursor: turns.length, context: '', isGuild: scenario !== 'DM', events: scenario ? [{
       seq: turns.length + 1, content: 'fixture', metadata, repliesToClungus: scenario === 'direct reply',
-      kind: scenario === 'job result' ? 'job_result' : 'inbound',
+      kind: ['job result','delivered completion'].includes(scenario) ? 'job_result' : 'inbound',
+      ...(scenario === 'delivered completion' && {priorPublicUpdate:{messageId:'102',text:'Published, verified 200.'}}),
     }] : [] }
   },
   async finishTurn({ cursor, text, replyToId }) {
@@ -99,6 +102,12 @@ const activities = {
     const job = tools.some(t => t.name === 'shell')
     const [name, args] = job ? ['set_nickname', { nickname: 'clung' }] : cases[turns.length]
     const silence = tools.find(t => t.name === 'stay_silent')
+    if (name==='delivered completion') {
+      assert.ok(silence)
+      assert.ok(!tools.some(t=>['reply_to_message','add_reaction','edit_persona','steer_job','start_job','stop_job'].includes(t.name)))
+      assert.match(last.content,/Published, verified 200/)
+      return toolCalls(['stay_silent',{}])
+    }
     if (['mention', 'direct reply', 'DM', 'job result'].includes(name)) {
       assert.equal(silence, undefined)
       return { calls: [], text: name + ' answered' }
@@ -106,7 +115,7 @@ const activities = {
     if (job || name === 'acknowledge_recovery') assert.equal(silence, undefined)
     if (name === 'stay_silent') {
       assert.deepEqual(silence.parameters, { type: 'object', properties: {}, required: [], additionalProperties: false })
-      assert.match(messages[0].content, /banter and side conversations don't always need a reply/)
+      assert.match(messages[0].content, /When another member answers a question/)
       deciding.resolve()
       await laterMessage.promise
     }
@@ -148,8 +157,8 @@ const gateway = {
   },
 }
 const workers = [
-  await Worker.create({ connection: native, taskQueue: queue, activities, workflowsPath: fileURLToPath(new URL('../dist/packages/workflows/src/workflows.js', import.meta.url)) }),
-  await Worker.create({ connection: native, taskQueue: 'clungus-discord', activities: gateway }),
+  await Worker.create({ connection: native, namespace, taskQueue: queue, activities, workflowsPath: fileURLToPath(new URL('../dist/packages/workflows/src/workflows.js', import.meta.url)) }),
+  await Worker.create({ connection: native, namespace, taskQueue: 'clungus-discord', activities: gateway }),
 ]
 const runs = workers.map(w => w.run())
 let room
@@ -170,6 +179,7 @@ try {
   assert.equal(turns[11], 'Found your message.')
   assert.match(turns[12], /No matching Discord message/)
   assert.equal(turns[13], '')
+  assert.equal(turns[16], '')
   assert.deepEqual(threads,['Progress','Work'])
   assert.equal(jobState,'running')
   await client.workflow.execute('JobWorkflow', { workflowId: queue + '/job', taskQueue: queue,

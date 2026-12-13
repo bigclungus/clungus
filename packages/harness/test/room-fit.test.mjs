@@ -3,7 +3,7 @@ import test from 'node:test';
 import { inferOnBackend } from '../../../dist/packages/harness/src/index.js';
 import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
-import { assembleRoomPrompt, roomMessagesForInference } from '../../../dist/packages/workflows/src/room-memory.js';
+import { assembleRoomPrompt, fitRoomPrompt, roomMessagesForInference } from '../../../dist/packages/workflows/src/room-memory.js';
 
 const model = {
   api: 'openai-completions', provider: 'test', id: 'fixture', name: 'fixture', baseUrl: 'https://fixture.invalid/v1',
@@ -23,6 +23,23 @@ const input = assembleRoomPrompt({
   roomId: 'thread-A', state: 'Room state', firstSeq: 1, throughSeq: 100, recent: rows, summaries: [], evidence: [],
 }, [{ role: 'system', content: 'Stable identity' }, { role: 'user', content: 'Short voice document' }],
 [{ role: 'user', content: 'Current request' }], [], [tool]);
+
+test('a busy room retains whole job IDs, unconfirmed replies and source-linked observations when packed twice', () => {
+  const jobs = Array.from({length:16}, (_,i) => ({jobId:'room/task/'+i,status:'running',
+    objective:'Redesign the rabbit page. '.repeat(14),detail:'Building the site. '.repeat(10)}));
+  const state = {route:{channelId:'room'},jobs,threads:[{roomId:'thread',name:'Site progress'}],
+    observationsWithSourceSequences:[{anchorSeq:17,citations:[8],observation:'The rabbit stays.'}],
+    unconfirmedReplies:[{id:'55',text:'Starting the redesign.'}]};
+  const raw = assembleRoomPrompt({roomId:'room', firstSeq:1, throughSeq:100,recent:rows,
+    summaries:[],evidence:[],state:JSON.stringify(state)},[],[],[],[]);
+  const packed = fitRoomPrompt(raw,{contextWindow:16384,maxOutputTokens:4096,memoryLimit:3200});
+  const visible = JSON.parse(packed.messages[packed.roomLayout.stateIndex].content);
+  assert.equal(visible.jobs[0].jobId,jobs[0].jobId);
+  assert.equal(visible.jobs.length + visible.omitted.jobs,jobs.length);
+  assert.deepEqual(visible.observationsWithSourceSequences,state.observationsWithSourceSequences);
+  assert.deepEqual(visible.unconfirmedReplies,state.unconfirmedReplies);
+  assert.deepEqual(visible.threads,state.threads);
+});
 
 test('moving the tail by one row and changing state preserves the prefix through the shared history', () => {
   const render = (offset) => {

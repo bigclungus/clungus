@@ -1,10 +1,13 @@
 import type { ModelStepInput, ModelStepResult } from "../../harness/src/index.js";
 import type { JobInput, RoomInput } from "./protocol.js";
 import type { RoomMemory } from "./room-memory.js";
+import type { JobDigest, JobObservations } from "./job-context.js";
 
 export type JobStatus = "running" | "waiting" | "completed" | "failed" | "cancelled" | "needs_attention";
 
 export interface Activities {
+  compactJobContext(input:JobDigest & {objective:string}):Promise<string | null>;
+  restoreJobContext(roomId:string,jobId:string):Promise<{digest:JobDigest; observations:JobObservations}>;
   loadRoom(roomId: string): Promise<{
     cursor: number;
     events: { seq: number; authorName: string; content: string }[];

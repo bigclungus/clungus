@@ -21,6 +21,7 @@ for (const name of ["busy", "available", "quota", "daily-reset", "notification",
 const toolOps = [], observed = [], jobStates = [];
 let beforeTools = 0, afterTools = 0, jobRefusals = 0;
 let longJobRounds = 0;
+let repeatedReads = 0, sawWarning = false, summaryRequests = 0;
 const capacity = () => ApplicationFailure.nonRetryable("HTTP 429", "InferenceCapacity", {retryAfterMs: 10});
 const memory = roomId => ({ roomId, firstSeq:null, throughSeq:0, recent:[], summaries:[], evidence:[], state: roomId });
 const message = (room, content) => rooms[room].events.push({ seq: rooms[room].events.length + 1, authorName: "O", content });
@@ -28,6 +29,11 @@ function call(name, args) {
   return { text:"", calls:[{id:name, name, args}], assistant:{role:"assistant", content:[{type:"toolCall",id:name,name,arguments:args}]} };
 }
 const activities = {
+  async compactJobContext({objective,evidence}) {
+    assert.ok(evidence.length);
+    summaryRequests++;
+    return "Continuation notes for "+objective+": "+evidence[0];
+  },
   async loadRoom(id) {
     const room = rooms[id];
     return { cursor: room.cursor, events: room.events.filter(e => e.seq > room.cursor), context:"", memory:memory(id) };
@@ -36,7 +42,11 @@ const activities = {
     rooms[roomId].writes.push({cursor,text});
     rooms[roomId].cursor = cursor;
   },
-  async toolStep(op) { toolOps.push([op.roomId,op.name,op.operationId]); return "recorded"; },
+  async toolStep(op) {
+    toolOps.push([op.roomId,op.name,op.operationId]);
+    if (op.roomId==="repeating-job") return JSON.stringify({status:"completed",exitCode:0,output:"No matching schedule."});
+    return "recorded";
+  },
   async jobState(input) { jobStates.push(input); },
   async lookupJob(roomId, jobId) {
     assert.equal(roomId, "closed");
@@ -46,6 +56,14 @@ const activities = {
   async modelStep({messages,tools,roomLayout,round}) {
     const room = messages[roomLayout.stateIndex].content;
     const result = text => ({text,calls:[]});
+    if (room==="repeating-job") {
+      assert.ok(tools.some(t=>t.name==="read_job_history"));
+      if (messages.some(m=>m.role==="user" && m.content.includes("close the investigation")))
+        return result("Closed after guidance");
+      if (messages.some(m=>m.role==="user" && m.content.includes("Repeated observation:"))) sawWarning=true;
+      repeatedReads++;
+      return call("shell",{command:"temporal schedule list"});
+    }
     if (room === "truncated-job") {
       if (!messages.some(m=>m.role==="tool" && m.name==="shell")) return call("shell",{command:"fixture"});
       if (messages.some(m=>m.role==="user" && m.content.includes("finish from the existing file"))) return result("Recovered");
@@ -53,6 +71,7 @@ const activities = {
       throw ApplicationFailure.nonRetryable("Model output was truncated","ModelOutputError");
     }
     if (room === "long-job") {
+      if (longJobRounds>=24) assert.ok(messages.some(m=>m.role==="user" && m.content.includes("Continuation notes for verify 27 fixtures")));
       assert.ok(!tools.some(t => t.name === "record_progress"));
       assert.ok(!messages.some(m => typeof m.content === "string" && /record_progress|before round 24/.test(m.content)));
       if (longJobRounds === 27) return result("27 steps completed");
@@ -155,6 +174,17 @@ try {
   const initialRun = client.workflow.getHandle(longJob.workflowId,longJob.firstExecutionRunId);
   assert.ok((await initialRun.fetchHistory()).events.some(e => e.workflowExecutionContinuedAsNewEventAttributes));
   assert.equal(toolOps.filter(([id,name]) => id === "long-job" && name === "shell").length,27);
+  assert.ok(summaryRequests>0);
+  const repeated = await client.workflow.start("JobWorkflow",{workflowId:queue+"/repeating-job",taskQueue:queue,
+    args:[{roomId:"repeating-job",jobId:"repeating-job/1",objective:"inspect the missing schedule"}]});
+  handles.push(repeated);
+  await waitFor(()=>jobStates.some(s=>s.roomId==="repeating-job" && s.status==="waiting"),"repeated readbacks to park");
+  assert.equal(repeatedReads,3);
+  assert.ok(sawWarning);
+  assert.match(jobStates.filter(s=>s.roomId==="repeating-job").at(-1).detail,/same result at steps/);
+  await repeated.signal("steer",{id:"finished",text:"close the investigation",reportRejection:true});
+  await repeated.result();
+  assert.equal(jobStates.at(-1).detail,"Closed after guidance");
 
   const truncated = await client.workflow.start("JobWorkflow",{workflowId:queue+"/truncated",taskQueue:queue,
     args:[{roomId:"truncated-job",jobId:"truncated-job/1",objective:"edit a file"}]});
