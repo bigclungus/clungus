@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { NativeConnection, Worker, bundleWorkflowCode } from '@temporalio/worker'
 import { Client, Connection } from '@temporalio/client'
 import { dreamActivities } from '../../dreaming/src/activities.js'
-import { ensureDreamSchedule } from '../../dreaming/src/schedule.js'
+import { ensureDreamSchedule, ensureHaikuSchedule } from '../../dreaming/src/schedule.js'
 import { createCompactionActivities, startRoomCompaction } from './compaction.js'
 import { runEmbeddingIndex } from './embedding-index.js'
 import { createInferenceScheduler } from '../../harness/src/inference.js'
@@ -66,6 +66,7 @@ async function main() {
     background.push(
       archiveJobRuns(client,services.control,shutdown.signal),
       registerBackgroundWork('dream schedule', clientConnection, shutdown.signal, () => ensureDreamSchedule(client)),
+      registerBackgroundWork('haiku schedule', clientConnection, shutdown.signal, () => ensureHaikuSchedule(client)),
       registerBackgroundWork('conversation compaction', clientConnection, shutdown.signal, () => startRoomCompaction(client)),
       runEmbeddingIndex(services.control, shutdown.signal),
     )

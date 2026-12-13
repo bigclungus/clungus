@@ -1,5 +1,6 @@
 export { ConversationWorkflow, JobWorkflow } from '../../workflows/src/workflows.js'
 export { RunCommand } from '../../platform/src/workflows.js'
+export { dailyHaikuWorkflow } from '../../workflows/src/haiku-workflow.js'
 export { DreamWorkflow, DreamRoomWorkflow } from '../../dreaming/src/workflow.js'
 export { CompactConversations } from './compaction-workflow.js'
 export { RuntimeCanary } from './canary-workflow.js'
