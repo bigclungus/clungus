@@ -21,12 +21,16 @@ The request builds the committed tree with the operator's pinned Node and pnpm. 
 Use ordinary commands to investigate the installation:
 
 ```bash
+clungus-runtime status
+systemctl show clungus-worker.service -p MainPID -p WorkingDirectory
 temporal workflow list --limit 10
 temporal schedule list
 systemctl status clungus-worker --no-pager
 sudo -n /usr/bin/journalctl --no-pager -u clungus-worker.service | tail -100
 sudo -n /usr/bin/journalctl --no-pager -u clungus-gateway.service | tail -100
 ```
+
+For an executable-level check, resolve the running worker’s working directory with `readlink -f "/proc/$(systemctl show clungus-worker.service -p MainPID --value)/cwd"`. The worker loads its `dist/` from that directory. The operator’s pinned Node and dependencies live under `/opt/clungus/current`, which can point to an older base revision after a runtime-only promotion.
 
 ## Host recovery
 

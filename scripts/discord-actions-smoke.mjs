@@ -15,8 +15,9 @@ const connection = await Connection.connect({ address })
 const namespace = process.env.CLUNGUS_SMOKE_TEMPORAL_NAMESPACE || 'default'
 const client = new Client({ connection, namespace })
 const queue = 'discord-actions-' + Date.now()
-const route = { guildId: '123', channelId: '456', parentId: '789' }
-const origin = 'discord:456'
+const channelId = ((BigInt(Date.now()) << 16n) + BigInt(process.pid & 65535)).toString()
+const route = { guildId: '123', channelId, parentId: '789' }
+const origin = 'discord:'+channelId
 const jobId = origin + '/job'
 const writes = [], actions = [], turns = []
 const updates = []
@@ -203,11 +204,12 @@ try {
   assert.deepEqual(threadUpdates,['First result'])
   assert.deepEqual(updates, ['Checking the archive.', 'Your link is ready.'])
   assert.deepEqual(actions, [...cases.slice(0, 3).map(() => ['add_reaction', undefined]), ['set_nickname', jobId]])
-  assert.deepEqual(writes, ['/channels/456/messages/100/reactions/%F0%9F%91%80/@me',
-    '/channels/456/messages/100/reactions/dance%3A123/@me', ['/guilds/123/members/@me', { nick: 'clung' }]])
+  assert.deepEqual(writes, [`/channels/${channelId}/messages/100/reactions/%F0%9F%91%80/@me`,
+    `/channels/${channelId}/messages/100/reactions/dance%3A123/@me`, ['/guilds/123/members/@me', { nick: 'clung' }]])
   console.log('Discord reaction, nickname, image, silence, direct-address and recovery paths passed.')
 } finally {
   laterMessage.resolve()
+  await client.workflow.getHandle('job:'+origin+'/16/task/1').terminate('Discord action fixture finished').catch(()=>{})
   await room?.terminate()
   for (const w of workers) w.shutdown()
   await Promise.all(runs)
