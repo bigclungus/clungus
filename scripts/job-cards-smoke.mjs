@@ -14,7 +14,7 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
   const selected=[stopId,steerId]
   await until('card jobs running and waiting',async()=>{
     const rows=(await pool.query("select status,detail from clungus_jobs where job_id=any($1)",[selected])).rows
-    return rows.some(r=>r.status==='waiting') && rows.some(r=>r.detail.includes('calling shell'))
+    return rows.some(r=>r.status==='waiting') && rows.some(r=>r.detail.includes('calling grep'))
   })
   // Simulate deployment onto a database with pre-existing jobs and no cards.
   await pool.query('delete from clungus_job_cards')
