@@ -13,6 +13,7 @@ import { workerDeployment } from '../../operator/src/deployment.js'
 import { runCommand, type CommandRequest } from '../../platform/src/commands.js'
 import { activitiesFor } from './activities.js'
 import { archiveJobRuns } from './job-history.js'
+import { haikuActivities } from './haiku.js'
 import { address, ids, namespace, openServices } from './services.js'
 
 async function registerBackgroundWork(name: string, connection: Connection, signal: AbortSignal, register: () => Promise<unknown>) {
@@ -55,6 +56,7 @@ async function main() {
       ...common, taskQueue: 'clungus-jobs',
       activities: {
         ...bind('job'),
+        ...haikuActivities(services.control,schedule),
         ...createCompactionActivities(services.store, schedule),
         ...dreamActivities(services.control, ids('CLUNGUS_DISCORD_CHANNEL_IDS'), schedule),
         runCommand: async (request: CommandRequest) => {

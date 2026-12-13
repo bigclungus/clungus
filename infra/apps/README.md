@@ -24,6 +24,8 @@ http.createServer((req, res) => {
 
 The router strips the app prefix before forwarding HTTP requests. Use relative links or `BASE_PATH` for assets and redirects. Return a 2xx response at `/healthz` to accept traffic. Bundle dependencies in the project before publishing. App processes have a private network, read-only code and a writable per-app `DATA_DIR` shared across versions. All published apps share a browser origin. This platform serves HTTP request/response traffic.
 
+The Clungus homepage lives in `infra/apps/clungus-site`. Publish it with `clungus-app publish clungus infra/apps/clungus-site`. Its daily haiku is read from persistent app data. Temporal's `haiku-daily` schedule generates and publishes one dated file in that directory per Pacific calendar day.
+
 | Command | Effect |
 | --- | --- |
 | `clungus-app publish NAME DIR` | Snapshot the directory, start a candidate, health-check it, then switch the public route. |

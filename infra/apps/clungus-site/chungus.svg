@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+  <rect width="400" height="400" fill="#f4e9d8"/>
+  <!-- belly -->
+  <ellipse cx="200" cy="255" rx="135" ry="115" fill="#c9b8a3"/>
+  <ellipse cx="200" cy="285" rx="80" ry="60" fill="#e8dcc8"/>
+  <!-- head -->
+  <circle cx="200" cy="150" r="70" fill="#c9b8a3"/>
+  <!-- ears, one flopped because effort -->
+  <ellipse cx="165" cy="60" rx="16" ry="55" fill="#c9b8a3"/>
+  <ellipse cx="165" cy="62" rx="8" ry="40" fill="#e8b4b8"/>
+  <path d="M235 90 Q 275 60 285 110 Q 265 130 240 120 Z" fill="#c9b8a3"/>
+  <path d="M245 98 Q 268 80 272 105 Q 262 115 248 112 Z" fill="#e8b4b8"/>
+  <!-- cheeks -->
+  <circle cx="172" cy="168" r="16" fill="#e0c9a6"/>
+  <circle cx="228" cy="168" r="16" fill="#e0c9a6"/>
+  <!-- eyes, tired -->
+  <path d="M176 140 q 8 6 16 0" stroke="#4a3f35" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <path d="M208 140 q 8 6 16 0" stroke="#4a3f35" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <!-- nose + mouth -->
+  <ellipse cx="200" cy="172" rx="8" ry="6" fill="#e8b4b8"/>
+  <path d="M200 178 q -10 12 -20 8 M200 178 q 10 12 20 8" stroke="#4a3f35" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <!-- whiskers -->
+  <path d="M150 170 l -28 -6 M150 178 l -28 2 M250 170 l 28 -6 M250 178 l 28 2" stroke="#4a3f35" stroke-width="2" opacity="0.6"/>
+  <!-- stubby arms -->
+  <ellipse cx="95" cy="250" rx="26" ry="40" fill="#c9b8a3" transform="rotate(20 95 250)"/>
+  <ellipse cx="305" cy="250" rx="26" ry="40" fill="#c9b8a3" transform="rotate(-20 305 250)"/>
+  <!-- feet -->
+  <ellipse cx="150" cy="360" rx="38" ry="18" fill="#e8dcc8"/>
+  <ellipse cx="250" cy="360" rx="38" ry="18" fill="#e8dcc8"/>
+  <!-- caption -->
+  <text x="200" y="392" text-anchor="middle" font-family="monospace" font-size="20" fill="#4a3f35">big chungus. still hungry.</text>
+</svg>
