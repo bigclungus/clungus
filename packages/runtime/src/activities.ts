@@ -14,6 +14,7 @@ import { isFileTool } from '../../workflows/src/file-tools.js'
 import type { Store } from '../../storage/src/index.js'
 import type { Activities } from '../../workflows/src/activities.js'
 import { editPersona, PersonaInputError, personaMessages, readPersona } from './persona.js'
+import { readMemoryIndex } from './memory.js'
 import { summarizeJobContext } from './job-compaction.js'
 import { inspectTemporal } from './temporal-inspection.js'
 
@@ -101,10 +102,12 @@ export function activitiesFor(
       let admitted: number | undefined
       let endpoint: string | undefined
       let outcome = 'completed'
+      let memory: ReturnType<typeof readMemoryIndex> | undefined
       const requests: InferenceTiming[] = []
       const heartbeat = setInterval(() => ctx.heartbeat(), 5000)
       try {
         const { messages, images } = recentImages(input.messages)
+        memory = kind === 'chat' && input.purpose ? undefined : readMemoryIndex()
         const workspaceRoom = kind === 'job' ? input.jobRoomId : input.foregroundRoomId
         const workspaceTools = workspaceRoom !== undefined && input.tools.some(t => t.name === 'shell' || isFileTool(t.name) || t.name === 'inspect_temporal')
         const restriction = workspaceTools ? await shellRestriction(workspaceRoom) : undefined
@@ -113,7 +116,7 @@ export function activitiesFor(
           endpoint = backend.id
           const prefix = kind === 'chat' && input.purpose && input.purpose !== 'background_acknowledgement' ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
             kind === 'job' ? {workspace:restriction ? undefined : process.env.CLUNGUS_WORKSPACE, shellGuide:restriction ? undefined : shellGuide,
-              fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined)
+              fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined, memory)
           if (restriction) prefix.push({ role: 'system', content: restriction + (kind==='job'
             ? ' If the objective requires shell access, report this blocker and finish the job.'
             : ' Jobs obey the same room shell permissions. If the request requires workspace access, report the blocker.') })
@@ -149,6 +152,7 @@ export function activitiesFor(
         const ended = Date.now()
         console.info(JSON.stringify({event:'inference_step',kind,workflow:ctx.info.workflowExecution?.workflowId,
           activity:ctx.info.activityId,attempt:ctx.info.attempt,round:input.round,purpose:input.purpose,endpoint,outcome,requests,
+          memoryRevision:memory?.revision,memoryBytes:memory ? Buffer.byteLength(memory.text) : 0,
           workerWaitMs:(admitted ?? ended)-started,modelServiceMs:admitted === undefined ? 0 : ended-admitted}))
       }
     },

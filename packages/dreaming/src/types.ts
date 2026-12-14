@@ -1,4 +1,5 @@
 import type { JobInput } from '../../workflows/src/protocol.js'
+import type { MemoryPlan, MemoryReceipt } from '../../runtime/src/memory.js'
 
 export interface Window { end: string; roomId: string }
 export type Kind = 'memory' | 'persona' | 'follow_up' | 'research' | 'fix'
@@ -23,4 +24,6 @@ export interface DreamActivities {
   }>
   dreamCommit(input: Window, through: number, findings: Finding[], revision: string): Promise<DreamReceipt>
   dreamEditPersona(input: Window, edit: NonNullable<DreamReceipt['persona']>): Promise<void>
+  dreamMemoryReview(end: string): Promise<MemoryPlan>
+  dreamMemoryCommit(plan: MemoryPlan): Promise<MemoryReceipt>
 }
