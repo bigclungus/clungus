@@ -19,6 +19,7 @@ import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
+import { reportedJobWindow } from "./job-window.js";
 
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
@@ -54,7 +55,7 @@ export interface InferenceTiming {
   reasoningEffort?:ReasoningEffort;
   requestedOutput?:number;
   receivedThinking?:boolean;
-  prompt?:{window:number;reservedOutput:number;inputToolResults:number;sentToolResults:number;sentDiagnosticNotes:number};
+  prompt?:{window:number;upstreamWindow?:number;reservedOutput:number;inputToolResults:number;sentToolResults:number;sentDiagnosticNotes:number};
   usage?:{input:number; output:number; cacheRead:number; cacheWrite:number};
 }
 
@@ -156,8 +157,11 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   // Forced tool selection can exclude every upstream OpenRouter provider.
   const toolChoice = classifierTool ? "auto" : "required";
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
-  const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
-  let window = model.contextWindow;
+  const upstreamWindow = kind === "job" && input.roomLayout ? await reportedJobWindow(backend) : undefined;
+  signal.throwIfAborted();
+  const selectedWindow = upstreamWindow === undefined ? model.contextWindow : Math.floor(upstreamWindow * 0.75);
+  const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(selectedWindow / 2)) : outputLimit;
+  let window = selectedWindow;
   let requestedOutput = kind === "maintenance" || backend.explicitOutput ? maxTokens : undefined;
   let repacked = false;
   let assistant: AssistantMessage;
@@ -197,8 +201,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
             model: model.id === "auto" ? backend.relayPool : `pool:${backend.relayPool}:${model.id}` } : payload;
           if (countRendered) {
             const count = await renderedTokenCount(backend, wire, apiKey, signal);
-            if (count !== undefined && count + maxTokens + 32 > model.contextWindow) {
-              excess = count + maxTokens + 32 - model.contextWindow;
+            if (count !== undefined && count + maxTokens + 32 > window) {
+              excess = count + maxTokens + 32 - window;
               throw new Error("Rendered room prompt exceeds this backend's context window");
             }
           }
@@ -222,7 +226,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,...effort,
       ...(requestedOutput !== undefined && {requestedOutput}),
       receivedThinking:assistant.content.some(block => block.type === "thinking" && !!block.thinking),
-      ...(input.roomLayout && {prompt:{window,reservedOutput:maxTokens,inputToolResults:input.messages.filter(m=>m.role==="tool").length,
+      ...(input.roomLayout && {prompt:{window,upstreamWindow,reservedOutput:maxTokens,inputToolResults:input.messages.filter(m=>m.role==="tool").length,
         sentToolResults:rendered.filter(m=>m.role==="tool").length,sentDiagnosticNotes:rendered.filter(m=>
           m.role==="user" && m.content.startsWith("Unresolved diagnostics from this job's tool receipts.")).length}}),
       ...(totalTokens > 0 && {usage:{input:inputTokens,output,cacheRead,cacheWrite}})});
@@ -260,7 +264,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     }
     const slotOverflow = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i.exec(assistant.errorMessage ?? "");
     const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&
-      !assistant.content.some(block => block.type === "toolCall") && (slotOverflow || isContextOverflow(assistant, model.contextWindow)));
+      !assistant.content.some(block => block.type === "toolCall") && (slotOverflow || isContextOverflow(assistant, selectedWindow)));
     if (!input.roomLayout || !rejectedForSize) break;
     if (repacked) throw new ModelOutputError("Room prompt still exceeds the selected model's context window after repacking");
     repacked = true;

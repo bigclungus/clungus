@@ -6,6 +6,8 @@ For recurring work, put the executable in the persistent workspace and use the r
 
 For a broken schedule, a shell-enabled job can call `inspect_temporal` with the schedule ID. It reads the live occurrence, retry state, and last activity failure. The harness keeps a small set of unresolved diagnostics with their original step numbers across prompt repacking and Temporal continuation. After a change, verify the actual run and its output. Job inference logs record window size, response reserve, and counts of tool results and diagnostic notes sent, without prompt text.
 
+For job inference on a hosted model, context packing uses 75% of the model's reported context. For a RelayPool endpoint that serves OpenRouter models, map its endpoint ID to `openrouter` in `inference.json.context-catalogs.json`, next to the inference config. The worker looks up the selected model's provider limits and uses its configured window when that lookup is unavailable. Chat and maintenance keep their configured budgets.
+
 ## Build and deploy from a job
 
 The local `work` branch starts at the operator release. The `operator/base` ref tracks later operator deployments. Local commits and uncommitted work survive an operator update. Commit the intended changes, then run:

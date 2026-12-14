@@ -17,6 +17,7 @@ export interface Backend {
   capacityKey: string;
   apiKeyEnv?: string;
   tokenizer?: "llama.cpp";
+  contextCatalog?: "openrouter";
   relayPool?: string;
   modelSelection?: boolean;
   explicitOutput?: boolean;
@@ -111,7 +112,7 @@ function optionalSettings(path: string, fallback = "{}"): string {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback; throw error; }
 }
 
-let lastConfig: { source: string; routing: string; reasoning: string; pools: Pools } | undefined;
+let lastConfig: { source: string; routing: string; reasoning: string; catalogs: string; pools: Pools } | undefined;
 
 export function readPools(singleEndpointSlots?: number): Pools {
   const path = process.env.CLUNGUS_INFERENCE_CONFIG;
@@ -122,17 +123,22 @@ export function readPools(singleEndpointSlots?: number): Pools {
   let source: string;
   let routing = "{}";
   let reasoning: string;
+  let catalogs: string;
   let data: unknown;
   let preferences: unknown;
   let reasoningConfig: unknown;
+  let catalogsConfig: unknown;
   try {
     source = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
     routing = optionalSettings(path + ".relay-pools.json");
     reasoning = optionalSettings(path + ".reasoning.json");
-    if (lastConfig?.source === source && lastConfig.routing === routing && lastConfig.reasoning === reasoning) return lastConfig.pools;
+    catalogs = optionalSettings(path + ".context-catalogs.json");
+    if (lastConfig?.source === source && lastConfig.routing === routing && lastConfig.reasoning === reasoning && lastConfig.catalogs === catalogs)
+      return lastConfig.pools;
     data = JSON.parse(source);
     preferences = JSON.parse(routing);
     reasoningConfig = JSON.parse(reasoning);
+    catalogsConfig = JSON.parse(catalogs);
   } catch {
     throw new InferenceConfigError(`Could not read valid JSON from CLUNGUS_INFERENCE_CONFIG (${path})`);
   }
@@ -140,12 +146,18 @@ export function readPools(singleEndpointSlots?: number): Pools {
   const definitions = object(config.endpoints, "endpoints");
   const relayPools = object(preferences, "relayPools");
   const routeEfforts = object(reasoningConfig, "endpoint reasoning settings");
+  const contextCatalogs = object(catalogsConfig, "endpoint context catalogs");
   const endpoints = new Map<string, Backend>();
   const capacities = new Map<string, number>();
   const apiRoots = new Map<string, string>();
   for (const [id, value] of Object.entries(definitions)) {
     if (!id.trim() || id.trim() !== id) throw new InferenceConfigError("Invalid endpoint ID");
     const entry = backend(id, value);
+    if (Object.hasOwn(contextCatalogs, id)) {
+      if (contextCatalogs[id] !== "openrouter" || entry.provider !== "openai-compatible")
+        throw new InferenceConfigError(`Expected an OpenRouter catalog for compatible endpoint ${id}`);
+      entry.contextCatalog = "openrouter";
+    }
     if (Object.hasOwn(routeEfforts, id)) {
       const overrides = object(routeEfforts[id], "reasoning for " + id, ["model","chat","job"]);
       const selectedModel = string(overrides.model, "reasoning model for " + id);
@@ -188,7 +200,7 @@ export function readPools(singleEndpointSlots?: number): Pools {
     });
   }
   const resolved = { chat: members("chat"), job: members("job"), vision: members("vision") };
-  lastConfig = { source, routing, reasoning, pools: resolved };
+  lastConfig = { source, routing, reasoning, catalogs, pools: resolved };
   return resolved;
 }
 

@@ -43,6 +43,50 @@ test('workflow evidence reaches a native 64K route beyond the old 32K ceiling', 
   assert.equal(traces[0].prompt.window,65536);
 });
 
+test('jobs use 75% of the selected upstream context and retain more tool results', async t => {
+  const native = {...model, id:'fixture/long-context',contextWindow:32768,maxTokens:4096};
+  const backend = {id:'relay',model:native,client,provider:'openai-compatible',slots:1,
+    capacityKey:native.baseUrl,relayPool:'auto',contextCatalog:'openrouter'};
+  const memory = {roomId:'job',firstSeq:1,throughSeq:1,recent:[],summaries:[],evidence:[],state:''};
+  const evidence = Array.from({length:64},(_,i)=>[
+    {role:'model',assistant:{role:'assistant',api:native.api,provider:native.provider,model:native.id,timestamp:i,
+      content:[{type:'toolCall',id:'call_'+i,name:tool.name,arguments:{}}],stopReason:'toolUse'}},
+    {role:'tool',id:'call_'+i,name:tool.name,content:('Evidence '+i+' from the job workspace. ').repeat(230)},
+  ]);
+  const request = prepareRoomPrompt(memory,[],[{role:'user',content:'Repair the job.'}],evidence,[tool]);
+  let catalogRequests=0;
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    const target=new URL(url);
+    if (target.hostname==='openrouter.ai') {
+      catalogRequests++;
+      assert.equal(target.pathname,'/api/v1/models/fixture/long-context/endpoints');
+      assert.equal(init.headers,undefined);
+      return Response.json({data:{endpoints:[{context_length:1048576},{context_length:1048576}]}});
+    }
+    const wire=JSON.parse(init.body);
+    assert.equal(wire.model,'pool:auto:'+native.id);
+    assert.ok(wire.messages.some(message=>message.content==='Repair the job.'));
+    return new Response('data: '+JSON.stringify({choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]})+'\n\n',
+      {headers:{'Content-Type':'text/event-stream'}});
+  });
+  const probe=async (kind,route=backend)=>{
+    const timing=[];
+    await inferOnBackend(route,{...request,kind},AbortSignal.timeout(10000),undefined,entry=>timing.push(entry));
+    return timing[0].prompt;
+  };
+  const chat=await probe('chat');
+  assert.equal(chat.window,32768);
+  assert.equal(catalogRequests,0);
+  const job=await probe('job');
+  assert.equal(job.upstreamWindow,1048576);
+  assert.equal(job.window,786432);
+  assert.equal(job.sentToolResults,evidence.length);
+  assert.ok(chat.sentToolResults<job.sentToolResults);
+  assert.equal((await probe('job')).window,786432);
+  assert.equal(catalogRequests,1);
+  assert.equal((await probe('job',{...backend,contextCatalog:undefined})).window,32768);
+});
+
 test('chat and jobs send supported reasoning effort on the native RelayPool request', async t => {
   const dir=mkdtempSync(join(tmpdir(),'clungus-effort-'));
   const path=join(dir,'inference.json'), prior=process.env.CLUNGUS_INFERENCE_CONFIG;
@@ -76,6 +120,8 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
   writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'another',chat:'medium'}}));
   assert.equal(await step('chat'),undefined);
   writeFileSync(path+'.job-model','another\n');
+  writeFileSync(path+'.context-catalogs.json',JSON.stringify({relay:'openrouter'}));
+  assert.equal(readLivePools().job[0].contextCatalog,'openrouter');
   writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'fixture',chat:'low',job:'high'}}));
   assert.equal(await step('job','another','auto'),undefined);
   writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'another',job:'high'}}));
