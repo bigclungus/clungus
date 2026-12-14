@@ -26,6 +26,7 @@ export interface CardView {
   objective: string
   status: string
   phase: string
+  updatedAt?: number
   steps: CardStep[]
 }
 

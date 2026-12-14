@@ -5,7 +5,7 @@ const app=byId('app')
 const params=new URLSearchParams(location.search)
 const sample=params.get('preview')==='1'
 const embedded=params.has('frame_id')
-let sdk, token, room, preferredCard, selectedId, trace, selectedStep, control, updateTimer, noticeTimer
+let sdk, token, room, selectedId, trace, selectedStep, control, updateTimer, noticeTimer
 let jobs=[], filter='all', search='', older=false, reading=false, changingJob=false, limit=0
 const jobStates={running:'Running',waiting:'Waiting',completed:'Completed',failed:'Failed',cancelled:'Cancelled',needs_attention:'Needs attention'}
 const filters=[['all','All steps'],['tool','Tools'],['inference','Inference'],['failed','Errors']]
@@ -61,7 +61,7 @@ async function api(path, payload) {
     headers:{...(payload && {'content-type':'application/json'}),...(token && {authorization:'Bearer '+token})},
   })
   const data=await response.json()
-  if (!response.ok) throw Object.assign(new Error(data.error||'Unable to load Job Studio.'),{status:response.status})
+  if (!response.ok) throw Object.assign(new Error(data.error||'Unable to load job status.'),{status:response.status})
   return data
 }
 
@@ -108,7 +108,7 @@ function renderJob() {
   const job=jobs.find(j=>j.id===selectedId)
   const workspace=byId('workspace')
   if (!job) {
-    workspace.innerHTML='<div class="state"><h1>No jobs here yet</h1><p>Open Job Studio from a progress thread to follow a job, or start a job in this channel.</p></div>'
+    workspace.innerHTML='<div class="state"><h1>No jobs here yet</h1><p>Open the Activity in a progress thread to follow its job, or start a job in this channel.</p></div>'
     return
   }
   if (!byId('hero')) workspace.innerHTML=`<section class="hero" id="hero" aria-label="Job status"></section>
@@ -244,7 +244,7 @@ async function refresh() {
       clearInterval(updateTimer)
       token=undefined
       status('offline','Disconnected')
-      landing('Job Studio disconnected',error.message,false)
+      landing('Disconnected',error.message,false)
     } else status('offline','Reconnecting')
   } finally {reading=false}
 }
@@ -299,31 +299,31 @@ async function main() {
   } else {
     if (!embedded) {
       status('offline','Discord Activity')
-      landing('Job Studio','Open BigClungus from the Discord App Launcher or from a job’s progress card to see live work.')
+      landing('Job status','Open BigClungus from the Discord App Launcher to see live jobs.')
       return
     }
     const config=await api('config')
     if (!config.enabled) {
       status('offline','Setup needed')
-      landing('Connect Job Studio','Discord authorization for this Activity is still being configured.')
+      landing('Connect to Discord','Discord authorization for this Activity is still being configured.')
       return
     }
     const {DiscordSDK}=await import('@discord/embedded-app-sdk')
     sdk=new DiscordSDK(config.applicationId,{disableConsoleLogOverride:true})
     await sdk.ready()
     const {code}=await sdk.commands.authorize({client_id:config.applicationId,response_type:'code',state:crypto.randomUUID(),prompt:'none',scope:['identify']})
-    const data=await api('session',{code,channelId:sdk.channelId,guildId:sdk.guildId,instanceId:sdk.instanceId})
+    const data=await api('session',{code,channelId:sdk.channelId,guildId:sdk.guildId})
     await sdk.commands.authenticate({access_token:data.accessToken})
-    token=data.session;room=data.room;preferredCard=data.preferredCard
+    token=data.session;room=data.room
     const response=await api('jobs')
     jobs=response.jobs;room=response.room
     status('live','Live')
   }
   shell()
-  const pick=jobs.find(j=>j.cardId&&j.cardId===preferredCard)??jobs[0]
+  const pick=jobs[0]
   if (pick) await selectJob(pick.id)
   else {renderList();renderJob()}
   if (!sample) updateTimer=setInterval(()=>void refresh(),4000)
 }
 
-main().catch(error=>{status('offline','Disconnected');landing('Couldn’t connect to Job Studio',error.message)})
+main().catch(error=>{status('offline','Disconnected');landing('Couldn’t load job status',error.message)})

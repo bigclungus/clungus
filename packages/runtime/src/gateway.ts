@@ -29,20 +29,16 @@ async function main() {
     connection = await Connection.connect({ address, channelArgs:{'grpc.max_receive_message_length':32*1024*1024} })
     const client = new Client({ connection, namespace })
     const studioSecret=process.env.DISCORD_ACTIVITY_CLIENT_SECRET
-    const launches=new Map<string,{card:string;until:number}>()
     const activityEnabled=!!studioSecret && process.env.CLUNGUS_DISCORD_ACTIVITY_ENABLED==='true'
-    const cards = jobCardsService(services.control, services.store, client, channelIds,activityEnabled)
+    const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
       onCard: cards.interact,
-      ...(activityEnabled && {onStudioLaunch:(instance:string,card:string)=>{
-        launches.set(instance,{card,until:Date.now()+60*60_000})
-      }}),
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
     if (discord.applicationId) studio=await startJobStudio({db:services.control,temporal:client,
       applicationId:discord.applicationId,secret:activityEnabled ? studioSecret : undefined,
-      access:discord.studioAccess,interact:cards.interact,launches})
+      access:discord.studioAccess,interact:cards.interact})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
       async createDiscordThread({roomId, seq, name, jobId}) {

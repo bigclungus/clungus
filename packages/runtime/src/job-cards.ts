@@ -17,15 +17,15 @@ interface DiscordCards {
 interface CardRow {
   id:string; room:string; job:string; objective:string; status:string; detail:string; version:string
   route:Route; destination:Route; message:string|null; attempted:Date|null; fingerprint:string|null
-  stopping:boolean; rendered:string|null
+  stopping:boolean; rendered:string|null; settled:boolean
 }
 
 const cardRows="SELECT c.id::text,c.room_id AS room,c.job_id AS job,c.message_id AS message,c.attempted_at AS attempted,"+
-  "c.fingerprint,c.stopping,c.rendered_version AS rendered,j.objective,j.status,j.detail,j.updated_at::text AS version,"+
+  "c.fingerprint,c.stopping,c.settled,c.rendered_version AS rendered,j.objective,j.status,j.detail,j.updated_at::text AS version,"+
   "r.route,d.route AS destination FROM clungus_job_cards c JOIN clungus_jobs j USING(room_id,job_id) "+
   "JOIN clungus_rooms r USING(room_id) JOIN clungus_rooms d ON d.room_id=coalesce(j.thread_room_id,j.room_id) "
 
-export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string[],studio=false) {
+export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string[]) {
   const admitted=(r:Route)=>allowed.includes(r.channelId) || !!r.parentId && allowed.includes(r.parentId)
 
   async function progressThread(row:CardRow,discord:DiscordCards) {
@@ -54,10 +54,10 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
   }
 
   async function render(row:CardRow,discord:DiscordCards) {
-    const editOnly=isForegroundHandoff(row.room,row.job)
+    const editOnly=row.settled||isForegroundHandoff(row.room,row.job)
     // Only cards already delivered before the policy change may be edited.
     if (editOnly && (!row.message || !row.destination.parentId)) {
-      await db.query('UPDATE clungus_job_cards SET settled=true WHERE id=$1',[row.id])
+      await db.query('UPDATE clungus_job_cards SET settled=true,rendered_version=NULL WHERE id=$1',[row.id])
       return
     }
     if (!admitted(row.route) || !admitted(row.destination)) throw new Error('Room no longer admitted.')
@@ -67,22 +67,22 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     await assertAllowed(db,'discord:'+route.channelId)
     const active=activeJob(row.status)
     const status=active && row.stopping ? 'stopping' : row.status
-    const version=(studio?'studio/':'2/')+row.version+'/'+status
+    const version='3/'+row.version+'/'+status
     if (row.message && row.rendered===version) return
     // Store the attempted creation before the network write; an uncertain send
     // can then be found by its stable button identity after any length of outage.
     const history=await jobCardHistory(client,db,row.job,undefined,undefined,5).catch(()=>undefined)
     if (!history && row.message && active && !row.stopping) return
     let steps=history?.steps.filter(s=>s.outcome!=='started')??[]
-    if (steps.length<4 && history?.previousRun) {
-      const previous=await jobCardHistory(client,db,row.job,history.previousRun,undefined,4-steps.length).catch(()=>undefined)
+    if (steps.length<3 && history?.previousRun) {
+      const previous=await jobCardHistory(client,db,row.job,history.previousRun,undefined,3-steps.length).catch(()=>undefined)
       if (previous) steps=[...previous.steps,...steps]
     }
     const phase=row.detail.split('. Recent tools, oldest first:')[0]!
-    const view:CardView={id:row.id,objective:row.objective,status,steps,
+    const view:CardView={id:row.id,objective:row.objective,status,steps,updatedAt:Math.floor(Date.parse(row.version)/1000),
       phase:status==='running' ? (history?.current ? (phase.match(/^Step \d+: /)?.[0]??'')+history.current : phase)
-        : status==='waiting' ? phase.slice(0,230) : ''}
-    const fingerprint=createHash('sha256').update(JSON.stringify(view)+(studio?'studio':'')).digest('hex')
+        : status==='waiting' || status==='failed' || status==='needs_attention' ? phase.split('\n',1)[0]! : ''}
+    const fingerprint=createHash('sha256').update('3/'+JSON.stringify(view)).digest('hex')
     let message=row.message
     if (!message || row.fingerprint!==fingerprint) {
       if (!message && !row.attempted) await db.query('UPDATE clungus_job_cards SET attempted_at=now() WHERE id=$1',[row.id])
@@ -90,9 +90,9 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     }
     // A state update can become visible just before the corresponding Temporal
     // tool is scheduled. Read it again next cycle until the actual call appears.
-    const cached=!history || (active && /: calling /.test(phase) && !history.current) ? null : version
+    const cached=!row.settled && (!history || (active && /: calling /.test(phase) && !history.current)) ? null : version
     await db.query('UPDATE clungus_job_cards SET message_id=$2,fingerprint=$3,rendered_version=$4,settled=$5 WHERE id=$1',
-      [row.id,message,fingerprint,cached,!message || (!active && !!history)])
+      [row.id,message,fingerprint,cached,row.settled || !message || (!active && !!history)])
   }
 
   async function tick(discord:DiscordCards) {
@@ -102,7 +102,7 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
       // SQL transaction open over a Discord request. Crashes release the lock.
       if (!(await lock.query("SELECT pg_try_advisory_lock(hashtext('clungus:discord-cards')) AS ok")).rows[0].ok) return false
       try {
-        const row=(await lock.query<CardRow>(cardRows+"WHERE NOT c.settled AND c.next_check<=now() ORDER BY c.next_check,c.id LIMIT 1")).rows[0]
+        const row=(await lock.query<CardRow>(cardRows+"WHERE (NOT c.settled OR (c.message_id IS NOT NULL AND c.rendered_version LIKE 'studio/%')) AND c.next_check<=now() ORDER BY c.next_check,c.id LIMIT 1")).rows[0]
         if (!row) return false
         await lock.query("UPDATE clungus_job_cards SET next_check=now()+interval '4 seconds' WHERE id=$1",[row.id])
         try { await render(row,discord) }
@@ -121,7 +121,6 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
         row.destination.guildId!==req.guildId || row.destination.channelId!==req.channelId ||
         !row.message || (req.action!=='page' && row.message!==req.messageId)) return 'This card is no longer attached to this job here.'
     if (req.action==='view' || req.action==='page') return jobCardHistory(client,db,row.job,req.runId,req.before,10)
-    if (req.action==='open') return 'launch'
     if (!activeJob(row.status)) return 'This job is already '+row.status.replaceAll('_',' ')+'.'
     await assertAllowed(db,row.room)
     await assertAllowed(db,'discord:'+req.channelId)

@@ -51,11 +51,10 @@ interface StudioOptions {
   secret?:string
   access:(route:Route,user:string)=>Promise<Access|undefined>
   interact:CardHandler
-  launches:Map<string,{card:string; until:number}>
 }
 
 export async function startJobStudio(options:StudioOptions,port=18781) {
-  const {db,temporal,applicationId,secret,launches}=options
+  const {db,temporal,applicationId,secret}=options
   const sessions=new Map<string,Session>()
   const liveTrace=new Map<string,{until:number; result:ReturnType<typeof jobCardHistory>}>()
   const allowedOrigin='https://'+applicationId+'.discordsays.com'
@@ -76,10 +75,10 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
 
   async function signIn(req:IncomingMessage,res:ServerResponse) {
     if (!secret) throw new StudioError(503,'Discord sign-in has not been configured yet.')
-    const {code,channelId,guildId,instanceId}=await body(req)
+    const {code,channelId,guildId}=await body(req)
     if (typeof code!=='string' || !/^[\w.-]{1,512}$/.test(code) ||
         typeof channelId!=='string' || !id.test(channelId) || typeof guildId!=='string' || !id.test(guildId))
-      throw new StudioError(400,'Launch Job Studio from a Clungus server channel or a job thread.')
+      throw new StudioError(400,'Launch Job Status from a Clungus server channel or a job thread.')
     const route=(await db.query<{route:Route}>('SELECT route FROM clungus_rooms WHERE room_id=$1',['discord:'+channelId])).rows[0]?.route
     if (!route || route.guildId!==guildId) throw new StudioError(403,permissionError)
     const token=await fetch('https://discord.com/api/v10/oauth2/token',{
@@ -98,13 +97,10 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
     const roomAccess=await access(route,user.id)
     const now=Date.now()
     for (const [key,value] of sessions) if (value.until<=now) sessions.delete(key)
-    for (const [key,value] of launches) if (value.until<=now) launches.delete(key)
     const session=randomBytes(32).toString('base64url')
     const lifespan=Math.min(60*60_000,Number(credentials.expires_in ?? 3600)*1000)
     sessions.set(session,{userId:user.id,route,access:roomAccess,checked:now,until:now+lifespan})
-    const launch=typeof instanceId==='string' ? launches.get(instanceId) : undefined
-    respond(res,200,{accessToken:credentials.access_token,session,user:user.global_name??user.username,
-      room:roomAccess,preferredCard:launch?.card})
+    respond(res,200,{accessToken:credentials.access_token,session,user:user.global_name??user.username,room:roomAccess})
   }
 
   async function request(req:IncomingMessage,res:ServerResponse) {
@@ -128,7 +124,7 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
     const now=Date.now()
     if (!session || now>=session.until) {
       if (key) sessions.delete(key)
-      throw new StudioError(401,'Your Discord session expired. Reopen Job Studio to connect.')
+      throw new StudioError(401,'Your Discord session expired. Reopen Job Status to connect.')
     }
     if (now-session.checked>=15_000 || req.method==='POST') {
       session.access=await access(session.route,session.userId)
@@ -184,7 +180,7 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
       if (res.headersSent) {res.destroy();return}
       if (error instanceof StudioError) {respond(res,error.status,{error:error.message});return}
       console.warn('Job Studio request unavailable',error instanceof Error?error.name:'unknown')
-      respond(res,503,{error:'Job Studio could not fetch this right now. Try again shortly.'})
+      respond(res,503,{error:'Job Status could not fetch this right now. Try again shortly.'})
     })
   })
   server.requestTimeout=20_000

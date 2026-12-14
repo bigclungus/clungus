@@ -74,8 +74,9 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
   assert.equal(live.flags,MessageFlags.IsComponentsV2)
   assert.match(JSON.stringify(live.components),/Running/)
   assert.ok(live.components[0].components[0].content.includes('grep -n … /dev/null'))
+  assert.match(live.components[0].components[0].content,/Updated <t:\d+:R>/)
   assert.ok(!live.components[0].components[0].content.includes('fixture-private-pattern'))
-  const controls=live.components[0].components[1].components
+  const controls=live.components[0].components.at(-1).components
   assert.deepEqual(controls.map(b=>b.label),['View steps','Steer','Stop'])
 
   let sequence=0
@@ -109,7 +110,13 @@ export async function exerciseJobCards({client,pool,store,parent,thread,until,he
     assert.ok(cards.every(c=>c.settled))
     assert.equal(messages.length,2)
     assert.ok(edits.includes(target.message_id) && edits.includes(blue.message_id))
-    for(const m of messages) assert.deepEqual(m.components[0].components[1].components.map(b=>b.disabled),[false,true,true])
+    for(const m of messages) assert.deepEqual(m.components[0].components.at(-1).components.map(b=>b.disabled),[false,true,true])
+    const oldCard=messages.find(m=>m.id===target.message_id)
+    oldCard.components[0].components.at(-1).components.push({label:'Open studio'})
+    await pool.query("UPDATE clungus_job_cards SET rendered_version='studio/old',fingerprint='old',next_check=now() WHERE job_id=$1",[stopId])
+    assert.equal(await service.tick(discord),true)
+    assert.equal(messages.length,2)
+    assert.deepEqual(oldCard.components[0].components.at(-1).components.map(b=>b.label),['View steps','Steer','Stop'])
     assert.match((await press(target,'stop')).content,/already cancelled/)
     const firstPage=await press(blue,'view')
     assert.ok(firstPage.content.includes('read\\_history'))
