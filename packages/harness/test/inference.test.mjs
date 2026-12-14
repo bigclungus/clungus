@@ -21,6 +21,8 @@ function configure(t) {
     else process.env.CLUNGUS_INFERENCE_CONFIG = old;
     unlinkSync(path);
     rmSync(path + ".relay-pools.json", {force:true});
+    rmSync(path + ".chat-model", {force:true});
+    rmSync(path + ".job-model", {force:true});
     rmdirSync(directory);
   });
   return (endpoints, chat, job = chat, vision, relayPools) => {
@@ -116,6 +118,33 @@ test("named RelayPool selection follows voice model updates and leaves independe
   writeFileSync(process.env.CLUNGUS_INFERENCE_CONFIG + ".relay-pools.json","{}");
   await decide(false);
   assert.deepEqual(routed.at(-1),["a.invalid","auto"]);
+});
+
+test("an explicit live model switch keeps the local maintenance and image routes", async t => {
+  const write = configure(t), run = createInferenceScheduler(), signal = AbortSignal.timeout(5000);
+  const path = process.env.CLUNGUS_INFERENCE_CONFIG;
+  write({ relay: fixtures.a, image: { ...fixtures.b, images: true } }, ["relay"], ["relay"], ["image"], { relay: "local" });
+  const selection = "deepseek/deepseek-v4-flash-0731";
+  const routed = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    routed.push(JSON.parse(init.body).model);
+    return completion({ content: "ok" }, "stop");
+  });
+  const decide = (kind, images = false) => run(kind, signal, (backend, admitted) =>
+    inferOnBackend(backend, { messages: [{ role: "user", content: "hello" }], tools: [] }, admitted), images);
+  await decide("job");
+  await assert.rejects(run("chat", signal, () => { throw new InferenceCapacityError(500, "rate_limit"); }), InferenceCapacityError);
+  writeFileSync(path + ".job-model", selection + "\n");
+  assert.equal((await decide("job")).route.model, selection);
+  await decide("chat", true);
+  await sleep(550);
+  await decide("maintenance");
+  writeFileSync(path + ".chat-model", selection);
+  await decide("chat");
+  rmSync(path + ".chat-model");
+  rmSync(path + ".job-model");
+  await decide("chat");
+  assert.deepEqual(routed, ["pool:local:a", `pool:auto:${selection}`, "b", "pool:local:a", `pool:auto:${selection}`, "pool:local:a"]);
 });
 
 test("queued chat gets each shared slot before a job, including across relay aliases", async t => {

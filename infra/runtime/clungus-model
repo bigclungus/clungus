@@ -1,0 +1,69 @@
+#!/opt/clungus/current/bin/node
+import { execFileSync } from 'node:child_process'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+
+const configPath = '/var/lib/clungus/config/inference.json'
+const relayHome = '/var/lib/clungus/relaypool'
+const roles = ['chat', 'job']
+const usage = 'Usage: clungus-model show | list | use {chat|job} {MODEL_ID|configured}'
+
+function read(path, fallback) {
+  try { return readFileSync(path, 'utf8').trim() }
+  catch (error) { if (error.code === 'ENOENT' && fallback !== undefined) return fallback; throw error }
+}
+
+function catalog() {
+  const status = JSON.parse(execFileSync(`${relayHome}/bin/relaypool`, ['status'], {
+    encoding: 'utf8', env: { ...process.env, RELAYPOOL_HOME: `${relayHome}/state` }, timeout: 8000,
+  }))
+  return status.resources.filter(resource => resource.online && (!status.private_only || resource.private_eligible))
+    .flatMap(resource => (resource.models ?? []).map(id => ({ id, resource: resource.name })))
+}
+
+function main([command, role, model, ...extra]) {
+  if (!command || ['-h', '--help'].includes(command)) return console.log(usage)
+  if (command === 'list' && !role) {
+    for (const entry of catalog()) console.log(`${entry.id}\t${entry.resource}`)
+    return
+  }
+  const config = JSON.parse(read(configPath))
+  if (command === 'show' && !role) {
+    const routing = JSON.parse(read(`${configPath}.relay-pools.json`, '{}'))
+    const describe = ids => ids.map(id => {
+      const model = config.endpoints[id].model
+      return routing[id] ? `${model} via ${routing[id]}` : model
+    }).join(', ')
+    for (const kind of [...roles, 'vision']) {
+      const configured = describe(config.pools[kind] ?? [])
+      const selected = roles.includes(kind) ? read(`${configPath}.${kind}-model`, '') : ''
+      console.log(`${kind}\t${selected || configured}${selected ? ` (configured: ${configured})` : ''}`)
+    }
+    console.log(`maintenance\t${describe(config.pools.job)}`)
+    return
+  }
+  if (command !== 'use' || !roles.includes(role) || !model || extra.length) throw Error(usage)
+  const path = `${configPath}.${role}-model`
+  if (model === 'configured') {
+    rmSync(path, { force: true })
+    console.log(`${role} follows its configured model on the next request`)
+    return
+  }
+  const members = config.pools[role]
+  const relayPools = JSON.parse(read(`${configPath}.relay-pools.json`, '{}'))
+  if (members.length !== 1 || !relayPools[members[0]]) throw Error(`${role} needs one configured RelayPool endpoint`)
+  if (!/^[\w./:+-]{1,160}$/.test(model) || model === 'auto' || model.startsWith('pool:') || !catalog().some(entry => entry.id === model)) {
+    throw Error(`Model is not available in RelayPool: ${model}. Run clungus-model list.`)
+  }
+  const stage = `${path}.${randomUUID()}`
+  try {
+    writeFileSync(stage, `${model}\n`, { flag: 'wx', mode: 0o644 })
+    renameSync(stage, path)
+  } finally {
+    rmSync(stage, { force: true })
+  }
+  console.log(`${role} will request ${model} on the next inference step`)
+}
+
+try { main(process.argv.slice(2)) }
+catch (error) { console.error(error.message); process.exitCode = 1 }

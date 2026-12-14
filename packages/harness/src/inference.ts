@@ -1,4 +1,4 @@
-import { InferenceConfigError, readPools, type Backend, type Kind, type Pools } from "./backends.js";
+import { InferenceConfigError, readLivePools, type Backend, type Kind, type LivePools } from "./backends.js";
 import { InferenceCapacityError } from "./provider-limits.js";
 import type { ModelStepResult } from "./index.js";
 
@@ -23,8 +23,12 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
   let sequence = 0;
   let reload: ReturnType<typeof setTimeout> | undefined;
 
+  function cooldownKey(backend: Backend, group = backend.capacityKey) {
+    return backend.modelSelection ? JSON.stringify([group, backend.model.id]) : group;
+  }
+
   function busyUntil(b: Backend, kind: Priority) {
-    const p = pressure.get(b.capacityKey);
+    const p = pressure.get(cooldownKey(b));
     return p ? (kind === "maintenance" ? Math.max(p.retryAt, p.maintenanceAfter) : p.retryAt) : 0;
   }
 
@@ -47,7 +51,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     if (reclaim) {
       // The external pool can have fewer free slots than our local limit.
       for (const {controller, backend} of running) {
-        if (controller && (backend.capacityKey === host || currentGroup(backend) === host) && !controller.signal.aborted) {
+        if (controller && (cooldownKey(backend) === host || cooldownKey(backend, currentGroup(backend)) === host) && !controller.signal.aborted) {
           controller.abort(new MaintenanceDeferred("Foreground inference needs capacity on this endpoint"));
           break;
         }
@@ -55,7 +59,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     }
   }
 
-  function candidate(kind: Priority, pools: Pools, active: Map<string, {total:number; jobs:number}>) {
+  function candidate(kind: Priority, pools: LivePools, active: Map<string, {total:number; jobs:number}>) {
     if (!queues[kind].size) return;
     const chatHosts = new Map(pools.chat.map(b => [b.capacityKey, b.slots]));
     let chatCapacity = 0;
@@ -80,8 +84,8 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     }
   }
 
-  function members(kind: Priority, request: Request, pools: Pools) {
-    return request.images ? pools.vision : pools[kind === "maintenance" ? "job" : kind];
+  function members(kind: Priority, request: Request, pools: LivePools) {
+    return request.images ? pools.vision : pools[kind];
   }
 
   function rejectRequest(kind: Priority, request: Request, error: unknown) {
@@ -104,9 +108,9 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       if (Math.max(p.retryAt, p.maintenanceAfter) <= Date.now()) pressure.delete(host);
     }
     while (queues.chat.size || queues.job.size || queues.maintenance.size) {
-      let pools: Pools;
+      let pools: LivePools;
       try {
-        pools = readPools(singleEndpointSlots);
+        pools = readLivePools(singleEndpointSlots);
       } catch (error) {
         rejectQueue(queues.chat, error);
         rejectQueue(queues.job, error);
@@ -125,10 +129,10 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
           const wait = busyUntil(earliest, priority) - Date.now();
           if (wait > 0) rejectRequest(priority, request, priority === "maintenance"
             ? new MaintenanceDeferred("Waiting for foreground inference to regain capacity")
-            : new InferenceCapacityError(wait, pressure.get(earliest.capacityKey)!.reason));
+            : new InferenceCapacityError(wait, pressure.get(cooldownKey(earliest))!.reason));
         }
       }
-      groups = new Map([...pools.chat, ...pools.job, ...pools.vision].map(b => [b.client.baseUrl!, b.capacityKey]));
+      groups = new Map([...pools.chat, ...pools.job, ...pools.vision, ...pools.maintenance].map(b => [b.client.baseUrl!, b.capacityKey]));
       const active = new Map<string, {total:number; jobs:number}>();
       for (const slot of running) {
         // Regrouping or renaming live routes must not create a spare slot.
@@ -175,13 +179,14 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         signal.throwIfAborted();
         const result = await request.work(backend, signal);
         signal.throwIfAborted();
-        const p = pressure.get(backend.capacityKey);
+        const key = cooldownKey(backend);
+        const p = pressure.get(key);
         if (p && admission > p.generation && kind !== "maintenance" && (!p.foreground || kind === "chat" || p.foreground === kind)) {
-          pressure.delete(backend.capacityKey);
+          pressure.delete(key);
         }
         return result;
       }).then(request.resolve, error => {
-        if (!signal.aborted && error instanceof InferenceCapacityError) noteCapacity(currentGroup(backend), kind, error);
+        if (!signal.aborted && error instanceof InferenceCapacityError) noteCapacity(cooldownKey(backend, currentGroup(backend)), kind, error);
         request.reject(signal.aborted ? signal.reason : error);
       }).finally(() => {
         running.delete(slot);

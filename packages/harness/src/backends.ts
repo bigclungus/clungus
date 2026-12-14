@@ -18,9 +18,11 @@ export interface Backend {
   apiKeyEnv?: string;
   tokenizer?: "llama.cpp";
   relayPool?: string;
+  modelSelection?: boolean;
   effort?: Partial<Record<Kind, ReasoningEffort | "default">>;
 }
 export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
+export interface LivePools extends Pools { maintenance: Backend[] }
 
 const hosted: Record<"openai" | "openrouter", Provider> = {
   openai: openaiProvider(), openrouter: openrouterProvider(),
@@ -103,9 +105,9 @@ function localBackend(slots?: number): Backend {
   });
 }
 
-function optionalSettings(path: string): string {
+function optionalSettings(path: string, fallback = "{}"): string {
   try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return "{}"; throw error; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback; throw error; }
 }
 
 let lastConfig: { source: string; routing: string; reasoning: string; pools: Pools } | undefined;
@@ -187,4 +189,28 @@ export function readPools(singleEndpointSlots?: number): Pools {
   const resolved = { chat: members("chat"), job: members("job"), vision: members("vision") };
   lastConfig = { source, routing, reasoning, pools: resolved };
   return resolved;
+}
+
+function selectedModel(path: string, kind: Kind, backends: Backend[]): Backend[] {
+  const model = optionalSettings(`${path}.${kind}-model`, "").trim();
+  if (!model) return backends;
+  const [base] = backends;
+  if (backends.length !== 1 || !base?.relayPool || !/^[\w./:+-]{1,160}$/.test(model) || model === "auto" || model.startsWith("pool:")) {
+    throw new InferenceConfigError(`The ${kind} model selection requires an exact model ID and one named RelayPool endpoint`);
+  }
+  if (base.model.id === model) return backends;
+  // The exact selector can use any resource serving this model. Keep the
+  // configured path for the same model so the usual device preference holds.
+  return [{ ...base, model: { ...base.model, id: model, name: model }, relayPool: "auto", modelSelection: true, effort: undefined }];
+}
+
+export function readLivePools(singleEndpointSlots?: number): LivePools {
+  const pools = readPools(singleEndpointSlots);
+  const path = process.env.CLUNGUS_INFERENCE_CONFIG;
+  return {
+    chat: path ? selectedModel(path, "chat", pools.chat) : pools.chat,
+    job: path ? selectedModel(path, "job", pools.job) : pools.job,
+    vision: pools.vision,
+    maintenance: pools.job,
+  };
 }

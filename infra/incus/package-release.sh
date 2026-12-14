@@ -49,6 +49,7 @@ if [[ -f infra/runtime/install-checkout.sh ]]; then
   ln -s ../lib/pnpm/bin/pnpm.mjs bin/pnpm
   checkout=(lib/pnpm source.bundle infra/runtime/clungus-runtime infra/runtime/install-checkout.sh
     infra/runtime/clungus-promote infra/runtime/clungus-promote.mjs infra/runtime/canary.mjs)
+  if [[ -f infra/runtime/clungus-model ]]; then checkout+=(infra/runtime/clungus-model); fi
 fi
 # pnpm links must resolve inside the release when it moves to another host.
 while IFS= read -r -d '' link; do

@@ -9,6 +9,11 @@ test -r "$base/source.bundle"
 test -x "$base/bin/pnpm"
 install -d -m 0755 /opt/clungus/tools
 install -m 0755 "$base/infra/runtime/clungus-runtime" /opt/clungus/tools/clungus-runtime
+if [[ -r $base/infra/runtime/clungus-model ]]; then
+  install -m 0755 "$base/infra/runtime/clungus-model" /opt/clungus/tools/clungus-model
+  install -d -m 0755 /opt/bin
+  ln -sfn /opt/clungus/tools/clungus-model /opt/bin/clungus-model
+fi
 install -d -o clungus -g clungus -m 0755 "$data/runtime-inbox"
 # The checkout is agent-controlled. Run every Git command and all operations on
 # its contents, including initial creation, as that account.

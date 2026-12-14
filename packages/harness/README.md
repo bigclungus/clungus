@@ -19,6 +19,10 @@ Cloud API keys default to `OPENAI_API_KEY` and `OPENROUTER_API_KEY`. Set `apiKey
 
 An optional sibling file, `<CLUNGUS_INFERENCE_CONFIG>.relay-pools.json`, maps compatible endpoint IDs to named pools on their RelayPool servers. For example, `{"discord-voice":"clungus-chat"}` sends the selected voice model as `pool:clungus-chat:<model>`. This file reloads at admission independently of adapter and model updates. When the endpoint requests `auto`, the server selects a member's default model. Configure eligible devices and their preference order in RelayPool. An empty object restores ordinary routing.
 
+On the RelayPool VM, use `clungus-model show` to see which models Clungus requests and `sudo /opt/bin/clungus-model list` to list models on online RelayPool resources. Run `sudo /opt/bin/clungus-model use job MODEL_ID` or `sudo /opt/bin/clungus-model use chat MODEL_ID` to select an exact model for a role. Add models in RelayPool first. The change takes effect on the next model step. Run `sudo /opt/bin/clungus-model use job configured` to return to the configured job model. Chat uses the same command with `chat`.
+
+These selections require a single RelayPool endpoint per role, mapped by the sibling `.relay-pools.json` file. They keep that endpoint's context and concurrency settings. The chosen model uses its provider's reasoning defaults. Vision and background compaction continue using their configured routes. A hosted selection can receive conversation context and tool results for its role and incur provider charges.
+
 ## Discord images
 
 `open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. For WebP, it requests a PNG rendition from Discord's media proxy. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
