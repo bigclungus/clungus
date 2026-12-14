@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageType, Partials, Routes, type Message } from 'discord.js';
+import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
 import { discoverHistoryRooms } from './discover.js';
@@ -64,7 +64,23 @@ function messageRoute(message: Message, allowed: Set<string>): Route {
   };
 }
 
-function incoming(message: Message, allowed: Set<string>, botId: string | undefined): InboundMessage | undefined {
+// A forward carries no top-level content: Discord puts the original message in
+// messageSnapshots instead. Render those snapshots so a forward is not ingested
+// as an empty body whose text nobody can read.
+function forwardedContent(message: Message): string {
+  if (message.reference?.type !== MessageReferenceType.Forward) return '';
+  const forwarded: string[] = [];
+  for (const snapshot of message.messageSnapshots.values()) {
+    const text = snapshot.content?.trim();
+    const files = (snapshot.attachments?.map(file => file.name) ?? []).filter(Boolean);
+    const body = [text, files.length > 0 ? `[attachments: ${files.join(', ')}]` : ''].filter(Boolean).join(' ');
+    const author = snapshot.author?.displayName;
+    if (body) forwarded.push(`[forwarded${author ? ` from ${author}` : ''}] ${body}`);
+  }
+  return forwarded.join('\n');
+}
+
+export function incoming(message: Message, allowed: Set<string>, botId: string | undefined): InboundMessage | undefined {
   if (message.author.bot || message.webhookId || message.system) return;
   const route = messageRoute(message, allowed);
   if (!isAllowed(route, allowed)) return;
@@ -79,7 +95,7 @@ function incoming(message: Message, allowed: Set<string>, botId: string | undefi
     route,
     authorId: message.author.id,
     authorName: message.member?.displayName ?? message.author.displayName,
-    content: message.content,
+    content: [message.content, forwardedContent(message)].filter(Boolean).join('\n\n'),
     createdAt: message.createdAt.toISOString(),
     ...(replyToId && { replyToId }),
     ...(addressedToClungus && { addressedToClungus: true }),
