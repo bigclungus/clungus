@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process'
-import { lstat, readFile, unlink } from 'node:fs/promises'
+import { lstat, open, readFile, unlink } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { promisify } from 'node:util'
 import { WorkflowNotFoundError, type Client } from '@temporalio/client'
 import type { Pool } from 'pg'
 import type { Route } from '../../core/src/types.js'
@@ -26,9 +24,6 @@ const jobsSql = `SELECT j.job_id AS id,j.room_id AS room,r.route,j.objective,j.s
   JOIN clungus_rooms r ON r.room_id=coalesce(j.thread_room_id,j.room_id)
   LEFT JOIN clungus_job_cards c ON c.room_id=j.room_id AND c.job_id=j.job_id`
 const active = (job: Pick<Job, 'status'>) => job.status === 'running' || job.status === 'waiting'
-const systemUnits = ['clungus-gateway', 'clungus-worker', 'clungus-temporal', 'clungus-postgres',
-  'clungus-tailscale', 'clungus-relaypool', 'clungus-app-router', 'clungus-app-tunnel'].map(name => name + '.service')
-const exec = promisify(execFile)
 
 class DashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -56,14 +51,18 @@ async function body(req: IncomingMessage) {
 }
 
 async function services() {
-  const args = ['show', '--property=Id,LoadState,ActiveState,SubState', ...systemUnits]
-  let stdout: string
-  try { ({stdout} = await exec('/usr/bin/systemctl', args, {timeout: 2000})) }
-  catch (error) { stdout = (error as {stdout?: string}).stdout ?? '' }
-  return stdout.trim().split(/\r?\n\r?\n/).flatMap(block => {
+  const snapshot = await open('/run/clungus-dashboard-health/services', 'r').catch(() => undefined)
+  if (!snapshot) return []
+  let content: string
+  try {
+    const stat = await snapshot.stat()
+    if (Date.now() - stat.mtimeMs > 45_000) return []
+    content = await snapshot.readFile('utf8')
+  } finally { await snapshot.close() }
+  return content.trim().split(/\r?\n\r?\n/).flatMap(block => {
     const info = new Map(block.split(/\r?\n/).map(line => line.split('=', 2) as [string, string]))
     const unit = info.get('Id')
-    return unit && systemUnits.includes(unit) && info.get('LoadState') !== 'not-found'
+    return unit?.startsWith('clungus-') && info.get('LoadState') !== 'not-found'
       ? [{unit, state: info.get('ActiveState'), detail: info.get('SubState')}] : []
   })
 }

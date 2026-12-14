@@ -19,6 +19,6 @@ The gateway service creates `/run/clungus-dashboard` with mode `0700`. After the
 sudo /opt/clungus/tools/tailscale serve --bg --set-path=/dashboard unix:/run/clungus-dashboard/http.sock
 ```
 
-Tailscale Serve supplies the authenticated login on the private Unix socket. The dashboard checks it on each request and requires its configured HTTPS origin for mutations. Keep the socket in its restricted runtime directory and expose it only through Serve.
+Tailscale Serve supplies the authenticated login on the private Unix socket. The dashboard checks it on each request and requires its configured HTTPS origin for mutations. Keep the socket in its restricted runtime directory and expose it only through Serve. The Flatcar `clungus-dashboard-health.timer` writes a read-only snapshot of the dashboard's service statuses.
 
 To retire the old Discord launcher, turn off **Enable Activities** in the BigClungus Developer Portal. The dashboard and Discord job cards do not use the Activity mapping or Discord OAuth secret.

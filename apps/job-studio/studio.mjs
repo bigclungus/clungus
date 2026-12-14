@@ -291,6 +291,7 @@ const unitLabels={
   'clungus-postgres.service':'Postgres','clungus-temporal.service':'Temporal',
   'clungus-tailscale.service':'Tailscale','clungus-relaypool.service':'RelayPool',
   'clungus-app-router.service':'App router','clungus-app-tunnel.service':'App tunnel',
+  'clungus-ranker.service':'Feedback ranker','clungus-voice.timer':'Voice training schedule',
 }
 
 function panel(title,content) {

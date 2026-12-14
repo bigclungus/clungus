@@ -513,7 +513,30 @@ After=$apps
 [Install]
 WantedBy=multi-user.target
 EOF
+if [[ $roles == *gateway* ]]; then
+  cat >"$units/clungus-dashboard-health.service" <<'EOF'
+[Unit]
+Description=Snapshot Clungus system service health
+[Service]
+Type=oneshot
+RuntimeDirectory=clungus-dashboard-health
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/bash -ec '/usr/bin/systemctl show -p Id,LoadState,ActiveState,SubState clungus-gateway.service clungus-worker.service clungus-temporal.service clungus-postgres.service clungus-tailscale.service clungus-relaypool.service clungus-app-router.service clungus-app-tunnel.service clungus-ranker.service clungus-voice.timer > /run/clungus-dashboard-health/services.tmp || test -s /run/clungus-dashboard-health/services.tmp; /usr/bin/mv -f /run/clungus-dashboard-health/services.tmp /run/clungus-dashboard-health/services'
+EOF
+  cat >"$units/clungus-dashboard-health.timer" <<'EOF'
+[Unit]
+Description=Refresh the Clungus service health snapshot
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=10s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
+EOF
+fi
 systemctl daemon-reload
+if [[ $roles == *gateway* ]]; then systemctl enable --now clungus-dashboard-health.timer; fi
 systemctl start clungus-tailscale.service
 ts_running() { "$ts" status --json | grep -E '"BackendState":[[:space:]]*"Running"' >/dev/null; }
 if ! ts_running; then
