@@ -1,15 +1,24 @@
-# Job Status
+# Clungus Dashboard
 
-The Discord progress card shows the current job status and recent steps. BigClungus also has an optional Activity in the Discord App Launcher for reviewing the full tool and inference trace of jobs in the current channel or thread. On a job with a progress card, the Activity uses the same steer and stop controls as the card.
+The dashboard shows system services, the Discord queue, inference routes, operator holds, jobs across Discord rooms, and the dream schedule and observations. Job traces retain the existing step filters, timing breakdown, token counts, exit codes, and older receipts. The operator can steer or stop a job and pause or resume future dream runs. Discord job cards continue to show status and offer the same in-channel controls.
 
-The UI and API are part of `clungus-gateway`. The app router reserves `/job-studio/` and forwards it to the gateway on loopback port 18781. Publish gateway changes through the normal runtime supervisor. When adding this route to an existing VM, install the matching app router from `infra/apps`. The public preview at `/job-studio/?preview=1` uses sample data.
+The public app router still reserves `/job-studio/`. It serves a landing page and a sample dashboard at `/job-studio/?preview=1`. Live data and controls are available through Tailscale Serve at `/dashboard/`.
 
-## Enable in Discord
+## Private access
 
-1. In the [BigClungus Developer Portal](https://discord.com/developers/applications/1485328075716689930/information), open **Activities → URL Mappings**. Map `/` to `apps.clung.us/job-studio/`.
-2. Under **OAuth2 → Redirects**, add `https://127.0.0.1` if no redirect is configured. The Embedded App SDK handles returning to the Activity.
-3. Enable **Activities**. Discord creates an Activity entry point in the App Launcher. An unpublished Activity can be tested by members of the app’s development team.
-4. On the VM, use `sudoedit /etc/clungus/gateway.env` to set `DISCORD_ACTIVITY_CLIENT_SECRET` to the application’s OAuth2 client secret and `CLUNGUS_DISCORD_ACTIVITY_ENABLED=true`. Restart `clungus-gateway`. Keep the client secret on the VM and out of Discord messages and Git.
-5. Launch BigClungus from the App Launcher in a Clungus channel or progress thread.
+Set both variables in `/etc/clungus/dashboard.env`, readable by root only. Use the VM's Tailscale HTTPS origin without a path or trailing slash and the operator's exact Tailscale login name.
 
-The backend verifies Discord identity and channel access for traces. The browser receives an in-memory studio session and uses Discord’s Embedded App SDK to authenticate the Activity. Shell commands in the trace show the same summarized actions as Discord job cards. Receipts add timing, output size, exit codes, and model token counts where available.
+```dotenv
+CLUNGUS_DASHBOARD_ORIGIN=https://clungus.example.ts.net
+CLUNGUS_DASHBOARD_OWNER=operator@example.com
+```
+
+The gateway service creates `/run/clungus-dashboard` with mode `0700`. After the gateway starts with those settings, mount its Unix socket on Tailscale Serve. This adds the dashboard path alongside any existing mounts.
+
+```bash
+sudo /opt/clungus/tools/tailscale serve --bg --set-path=/dashboard unix:/run/clungus-dashboard/http.sock
+```
+
+Tailscale Serve supplies the authenticated login on the private Unix socket. The dashboard checks it on each request and requires its configured HTTPS origin for mutations. Keep the socket in its restricted runtime directory and expose it only through Serve.
+
+To retire the old Discord launcher, turn off **Enable Activities** in the BigClungus Developer Portal. The dashboard and Discord job cards do not use the Activity mapping or Discord OAuth secret.

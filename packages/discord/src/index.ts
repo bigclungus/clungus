@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, PermissionFlagsBits, Routes, type Message } from 'discord.js';
+import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
 import { discoverHistoryRooms } from './discover.js';
@@ -270,19 +270,6 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     return channel;
   }
   return {
-    applicationId: client.application?.id ?? client.user?.id,
-    async studioAccess(route:Route,userId:string) {
-      const channel=await verifyRoute(route);
-      if (!('guild' in channel) || !channel.isTextBased() || !route.guildId) return;
-      const member=await channel.guild.members.fetch({user:userId,force:true,cache:false});
-      const permissions=channel.permissionsFor(member);
-      if (!permissions?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) return;
-      if (channel.type===ChannelType.PrivateThread && !permissions.has(PermissionFlagsBits.ManageThreads))
-        await channel.members.fetch({member:userId,force:true,cache:false});
-      const writable=channel.isThread() ? !channel.archived && !channel.locked &&
-        permissions.has(PermissionFlagsBits.SendMessagesInThreads) : permissions.has(PermissionFlagsBits.SendMessages);
-      return {writable,guildName:channel.guild.name,channelName:channel.name};
-    },
     publishCard:cards.publish,
     async createThread(route: Route, anchor: string, name: string, check: () => Promise<void>, signal: AbortSignal): Promise<Route> {
       const parent = await verifyRoute(route);

@@ -4,11 +4,8 @@ const byId=id=>document.getElementById(id)
 const app=byId('app')
 const params=new URLSearchParams(location.search)
 const sample=params.get('preview')==='1'
-const embedded=params.has('frame_id')
-const smallWindow=matchMedia('(max-width: 270px) and (max-height: 220px)')
-let sdk, token, room, selectedId, trace, selectedStep, control, updateTimer, noticeTimer
-let discordCompact=false, connectionKind='', connectionLabel='Connecting'
-let jobs=[], filter='all', search='', older=false, reading=false, changingJob=false, limit=0
+let selectedId, trace, selectedStep, control, noticeTimer, section
+let jobs=[], filter='all', search='', older=false, reading=false, changingJob=false, refreshing=false
 const jobStates={running:'Running',waiting:'Waiting',completed:'Completed',failed:'Failed',cancelled:'Cancelled',needs_attention:'Needs attention'}
 const filters=[['all','All steps'],['tool','Tools'],['inference','Inference'],['failed','Errors']]
 const number=new Intl.NumberFormat()
@@ -39,31 +36,9 @@ function shortTitle(job) {
 }
 
 function status(kind,label) {
-  connectionKind=kind
-  connectionLabel=label
   byId('connection').className='connection '+kind
   byId('connection-label').textContent=label
-  renderCompact()
 }
-
-function renderCompact() {
-  const job=jobs.find(job=>job.id===selectedId)
-  byId('compact-state').className='compact-state'+(job ? ' status-'+job.status : '')
-  byId('compact-label').textContent=job ? (jobStates[job.status]??job.status) : connectionLabel
-  byId('compact-title').textContent=job ? shortTitle(job) : 'Job status'
-  byId('compact-phase').textContent=job
-    ? (connectionKind==='offline' ? connectionLabel : job.detail.split('\n',1)[0])
-    : (connectionKind==='live' ? 'No jobs here' : '')
-}
-
-function applyLayout() {
-  const compact=discordCompact||smallWindow.matches
-  document.body.classList.toggle('compact-view',compact)
-  if (compact&&byId('control').open) byId('control').close()
-}
-
-smallWindow.addEventListener('change',applyLayout)
-applyLayout()
 
 function showNotice(message) {
   const notice=byId('notice')
@@ -73,28 +48,31 @@ function showNotice(message) {
   noticeTimer=setTimeout(()=>{notice.hidden=true},4600)
 }
 
-function landing(title,message,previewLink=true) {
+function landing(title,message,dashboard) {
   app.removeAttribute('aria-busy')
   app.innerHTML=`<div class="state"><h1>${esc(title)}</h1><p>${esc(message)}</p>
-    ${previewLink?'<a class="button primary" href="?preview=1">Open sample jobs</a>':''}</div>`
+    <div class="buttons">${dashboard?`<a class="button primary" href="${esc(dashboard)}">Open on Tailscale ↗</a>`:''}
+    <a class="button" href="?preview=1">View sample dashboard</a></div></div>`
 }
 
 async function api(path, payload) {
   const response=await fetch(new URL('api/'+path,document.baseURI),{
     ...(payload && {method:'POST',body:JSON.stringify(payload)}),
-    headers:{...(payload && {'content-type':'application/json'}),...(token && {authorization:'Bearer '+token})},
+    headers:payload ? {'content-type':'application/json'} : undefined,
+    cache:'no-store',
   })
   const data=await response.json()
-  if (!response.ok) throw Object.assign(new Error(data.error||'Unable to load job status.'),{status:response.status})
+  if (!response.ok) throw Object.assign(new Error(data.error||'Unable to load the dashboard.'),{status:response.status})
   return data
 }
 
 function shell(){
   app.removeAttribute('aria-busy')
   app.innerHTML=`<div class="layout"><aside class="sidebar" aria-label="Jobs"><div class="sidebar-top">
-    <h2>Jobs</h2><p class="room-label" id="room-label"></p><input type="search" id="search" class="job-search" placeholder="Search jobs" aria-label="Search jobs"></div>
+    <h2>Jobs</h2><input type="search" id="search" class="job-search" placeholder="Search jobs" aria-label="Search jobs"></div>
     <nav class="job-nav" id="job-list" aria-label="Recent jobs"></nav></aside>
     <div class="main" id="workspace"></div></div>`
+  byId('search').value=search
   byId('search').addEventListener('input',event=>{search=event.target.value;renderList()})
   byId('job-list').addEventListener('click',event=>{
     const button=event.target.closest('[data-job]')
@@ -112,28 +90,25 @@ function shell(){
     }
     if (action==='older'||action==='latest') void page(action)
     if (action==='steer'||action==='stop') openControl(action)
-    if (action==='discord') void openDiscord()
   })
 }
 
 function renderList() {
-  byId('room-label').textContent='#'+(room.channelName??'jobs')
-  const visible=jobs.filter(job=>job.objective.toLowerCase().includes(search.trim().toLowerCase()))
+  const visible=jobs.filter(job=>(job.objective+' '+(job.channel??'')+' '+(jobStates[job.status]??job.status)).toLowerCase().includes(search.trim().toLowerCase()))
   const nav=byId('job-list')
   const currentFocus=nav.contains(document.activeElement)?document.activeElement.dataset.job:undefined
   nav.innerHTML=visible.map(job=>`<button class="job-link" data-job="${esc(job.id)}" aria-current="${job.id===selectedId}">
     <span class="dot status-${esc(job.status)}"></span><span><span class="job-title">${esc(shortTitle(job))}</span>
-    <span class="job-meta">${esc(jobStates[job.status]??job.status)}</span></span></button>`).join('')||
-    `<div class="empty">${search?'No matching jobs.':'No jobs in this channel yet.'}</div>`
+    <span class="job-meta">${esc(job.stopping?'Stopping':jobStates[job.status]??job.status)}${job.channel?' · '+esc(job.channel):''}</span></span></button>`).join('')||
+    `<div class="empty">${search?'No matching jobs.':'No jobs recorded yet.'}</div>`
   if (currentFocus) [...nav.children].find(button=>button.dataset.job===currentFocus)?.focus({preventScroll:true})
 }
 
 function renderJob() {
-  renderCompact()
   const job=jobs.find(j=>j.id===selectedId)
   const workspace=byId('workspace')
   if (!job) {
-    workspace.innerHTML='<div class="state"><h1>No jobs here yet</h1><p>Open the Activity in a progress thread to follow its job, or start a job in this channel.</p></div>'
+    workspace.innerHTML='<div class="state"><h1>No jobs here yet</h1><p>Jobs started in Discord appear here.</p></div>'
     return
   }
   if (!byId('hero')) workspace.innerHTML=`<section class="hero" id="hero" aria-label="Job status"></section>
@@ -146,12 +121,12 @@ function renderJob() {
   const hero=byId('hero')
   const actionFocus=hero.contains(document.activeElement)?document.activeElement.dataset.action:undefined
   const updated=new Date(job.updatedAt)
-  hero.innerHTML=`<div class="hero-meta"><span class="status status-${esc(job.status)}"><span class="dot"></span>${esc(jobStates[job.status]??job.status)}</span>
+  hero.innerHTML=`<div class="hero-meta"><span class="status status-${esc(job.status)}"><span class="dot"></span>${esc(job.stopping?'Stopping':jobStates[job.status]??job.status)}${job.channel?' · '+esc(job.channel):''}</span>
     <span class="hero-time" title="${esc(updated.toLocaleString())}">${esc(updated.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))} local</span></div>
     <h1>${esc(shortTitle(job))}</h1><p class="hero-phase">${esc(job.detail||'Preparing the job.')}</p>
     <div class="hero-footer"><div class="buttons">
       ${active(job)&&job.canControl?'<button class="button primary" data-action="steer">Steer job</button><button class="button danger" data-action="stop">Stop</button>':''}
-      ${sample?'':'<button class="button" data-action="discord">View in Discord <span aria-hidden="true">↗</span></button>'}
+      ${job.discord?`<a class="button" href="${esc(job.discord)}" target="_blank" rel="noopener noreferrer">View in Discord ↗</a>`:''}
     </div></div>`
   if (actionFocus) hero.querySelector('[data-action="'+actionFocus+'"]')?.focus({preventScroll:true})
   byId('full-objective').textContent=job.objective
@@ -225,7 +200,7 @@ async function selectJob(job) {
   renderList();renderJob()
   try {
     const data=await traceFor(job)
-    if (selectedId===job) {trace=data;renderTrace()}
+    if (selectedId===job) {trace=data;if (section==='jobs') renderTrace()}
   } catch (error) { showNotice(error.message) }
   finally {if (selectedId===job) changingJob=false}
 }
@@ -238,49 +213,36 @@ async function page(action) {
     const previous=action==='older' && trace.older===undefined
     const data=await traceFor(job,action==='older'?(previous?trace.previousRun:trace.runId):undefined,
       action==='older'&&!previous?trace.older:undefined)
-    if (selectedId===job) {trace=data;older=action==='older';selectedStep=undefined;renderTrace()}
+    if (selectedId===job) {trace=data;older=action==='older';selectedStep=undefined;if (section==='jobs') renderTrace()}
   } catch (error) {showNotice(error.message)}
   finally {reading=false}
 }
 
-async function refresh() {
-  if (reading || changingJob || (document.visibilityState==='hidden'&&!discordCompact)) return
+async function refreshJobs() {
+  if (reading || changingJob) return
   reading=true
   const job=selectedId
   try {
-    const data=await api('jobs')
+    const data=sample ? preview : await api('jobs')
+    if (section!=='jobs') return
     const changed=JSON.stringify(data.jobs)!==JSON.stringify(jobs)
-    jobs=data.jobs;room=data.room
-    if (changed) {
-      renderList()
-      renderJob()
+    jobs=data.jobs
+    if (!jobs.some(j=>j.id===selectedId)) {
+      if (jobs[0]) {await selectJob(jobs[0].id);return}
+      selectedId=undefined
     }
-    if (!jobs.some(j=>j.id===selectedId) && jobs[0]) {await selectJob(jobs[0].id);return}
-    if (job && selectedId===job && !older && !changingJob && (changed||active(jobs.find(j=>j.id===job))||!trace)) {
+    if (changed || !byId('hero')) {renderList();renderJob()}
+    if (!sample && job && selectedId===job && !older && (changed||active(jobs.find(j=>j.id===job))||!trace)) {
       const data=await traceFor(job)
       if (selectedId===job && !changingJob) {
         if (trace?.runId!==data.runId) selectedStep=undefined
-        if (JSON.stringify(data)!==JSON.stringify(trace)) {trace=data;renderTrace()}
+        if (JSON.stringify(data)!==JSON.stringify(trace)) {
+          trace=data
+          if (section==='jobs') renderTrace()
+        }
       }
     }
-    status('live','Live')
-  } catch (error) {
-    if (error.status===401||error.status===403) {
-      clearInterval(updateTimer)
-      token=undefined
-      jobs=[]
-      selectedId=undefined
-      status('offline','Disconnected')
-      landing('Disconnected',error.message,false)
-    } else status('offline','Reconnecting')
   } finally {reading=false}
-}
-
-async function openDiscord() {
-  const job=jobs.find(j=>j.id===selectedId)
-  if (!sdk || !job) return
-  const url='https://discord.com/channels/'+sdk.guildId+'/'+sdk.channelId
-  try {await sdk.commands.openExternalLink({url})} catch {showNotice('Could not open the Discord thread.')}
 }
 
 function openControl(action) {
@@ -319,45 +281,154 @@ byId('control-form').addEventListener('submit',async event=>{
   } finally {button.disabled=false}
 })
 
-async function main() {
-  if (sample) {
-    room=preview.room;jobs=preview.jobs
-    status('preview','Sample data')
-  } else {
-    if (!embedded) {
-      status('offline','Discord Activity')
-      landing('Job status','Open BigClungus from the Discord App Launcher to see live jobs.')
-      return
-    }
-    const config=await api('config')
-    if (!config.enabled) {
-      status('offline','Setup needed')
-      landing('Connect to Discord','Discord authorization for this Activity is still being configured.')
-      return
-    }
-    const {Common,DiscordSDK,Events}=await import('@discord/embedded-app-sdk')
-    sdk=new DiscordSDK(config.applicationId,{disableConsoleLogOverride:true})
-    await sdk.ready()
-    const {PIP,GRID}=Common.LayoutModeTypeObject
-    // Discord can crop the Activity instead of resizing its underlying viewport.
-    // The layout event drives the view in that case, with a tiny-viewport fallback.
-    void sdk.subscribe(Events.ACTIVITY_LAYOUT_MODE_UPDATE,({layout_mode})=>{
-      discordCompact=layout_mode===PIP||layout_mode===GRID
-      applyLayout()
-    }).catch(()=>{})
-    const {code}=await sdk.commands.authorize({client_id:config.applicationId,response_type:'code',state:crypto.randomUUID(),prompt:'none',scope:['identify']})
-    const data=await api('session',{code,channelId:sdk.channelId,guildId:sdk.guildId})
-    await sdk.commands.authenticate({access_token:data.accessToken})
-    token=data.session;room=data.room
-    const response=await api('jobs')
-    jobs=response.jobs;room=response.room
-    status('live','Live')
-  }
-  shell()
-  const pick=jobs[0]
-  if (pick) await selectJob(pick.id)
-  else {renderList();renderJob()}
-  if (!sample) updateTimer=setInterval(()=>void refresh(),4000)
+
+const dateFormat=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'})
+const when=value=>value?dateFormat.format(new Date(value)):'—'
+const labels={chat:'Chat',job:'Jobs',vision:'Vision',maintenance:'Maintenance',
+  memory:'Memory',persona:'Persona',follow_up:'Follow-up',research:'Research',fix:'Fix'}
+const unitLabels={
+  'clungus-gateway.service':'Discord gateway','clungus-worker.service':'Worker',
+  'clungus-postgres.service':'Postgres','clungus-temporal.service':'Temporal',
+  'clungus-tailscale.service':'Tailscale','clungus-relaypool.service':'RelayPool',
+  'clungus-app-router.service':'App router','clungus-app-tunnel.service':'App tunnel',
 }
 
-main().catch(error=>{status('offline','Disconnected');landing('Couldn’t load job status',error.message)})
+function panel(title,content) {
+  return `<section class="panel"><div class="panel-heading"><h2>${esc(title)}</h2></div>${content}</section>`
+}
+
+function stats(items) {
+  return `<dl class="stat-grid">${items.map(([label,value])=>
+    `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`
+}
+
+function table(headers,rows) {
+  if (!rows.length) return '<p class="empty">Nothing to show.</p>'
+  return `<div class="table-scroll"><table><thead><tr>${headers.map(label=>
+    '<th scope="col">'+esc(label)+'</th>').join('')}</tr></thead><tbody>${rows.map(row=>
+    '<tr>'+row.map(value=>'<td>'+esc(value)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`
+}
+
+function overview(data) {
+  const count=(list,key,value)=>list.find(row=>row[key]===value)?.count??0
+  const routes=data.inference?.flatMap(({role,routes})=>routes.map(route=>[
+    labels[role],route.model,route.id,route.slots,route.effort??'Default',
+    route.contextWindow?number.format(route.contextWindow):'Upstream',
+  ]))
+  return `<div class="dashboard"><div class="page-heading"><h1>Overview</h1><a class="button" href="#jobs">View jobs</a></div>
+    ${stats([['Running jobs',count(data.jobs,'status','running')],['Waiting jobs',count(data.jobs,'status','waiting')],
+      ['Queued Discord events',count(data.outbox,'state','pending')+count(data.outbox,'state','leased')],
+      ['Parked Discord events',count(data.outbox,'state','parked')]])}
+    <div class="dash-grid">
+      ${panel('Services',data.services.length?`<ul class="service-list">${data.services.map(({unit,state,detail})=>
+        `<li><span>${esc(unitLabels[unit]??unit)}</span><span class="service-state ${state==='active'?'healthy':'unhealthy'}">
+          <span class="dot"></span>${esc(state)}${detail&&detail!==state?' · '+esc(detail):''}</span></li>`).join('')}</ul>`
+        :'<p class="empty">Service status is unavailable.</p>')}
+      ${panel('Job outcomes',table(['Status','Jobs'],data.jobs.map(row=>[jobStates[row.status]??row.status,row.count])))}
+      ${panel('Inference routes',routes?table(['Role','Model','Route','Slots','Reasoning','Context'],routes):
+        '<p class="empty">Inference configuration is unavailable.</p>')}
+      ${panel('Operator holds',data.holds.length?table(['Scope','State','Since'],data.holds.map(row=>[
+        row.scope,row.state,when(row.updatedAt)])):'<p class="empty">No holds in effect.</p>')}
+    </div></div>`
+}
+
+function dreams(data) {
+  const schedule=data.schedule
+  return `<div class="dashboard"><div class="page-heading"><h1>Dreams</h1>
+    ${schedule?`<button class="button" data-dream="${schedule.paused?'resume':'pause'}">${schedule.paused?'Resume':'Pause'} schedule</button>`:''}
+    </div>
+    ${schedule?stats([['Schedule',schedule.paused?'Paused':'Enabled'],['Next scheduled',schedule.paused?'—':when(schedule.next)],
+      ['Last started',when(schedule.last)],['Active runs',schedule.running]]):'<p class="empty">Dream schedule is unavailable.</p>'}
+    <div class="dash-grid dreams-grid">
+      ${panel('Recent room reviews',table(['Room','Window end','Through event'],data.reviews.map(row=>[
+        row.channel??row.room,when(row.windowEnd),row.throughSeq])))}
+      ${panel('Observations',data.notes.length?`<ul class="dream-notes">${data.notes.map(row=>`<li>
+        <div><strong>${esc(labels[row.kind]??row.kind)}${row.retiredAt?' · Retired':''}</strong>
+        <span>${esc(row.channel??row.room)} · Event #${esc(row.anchorSeq)} · ${esc(when(row.windowEnd))}</span></div>
+        <p>${esc(row.body)}</p></li>`).join('')}</ul>`:'<p class="empty">No observations recorded yet.</p>')}
+    </div></div>`
+}
+
+let lastSectionData
+let sectionRequest
+async function refresh() {
+  if (refreshing || document.visibilityState==='hidden' || !section) return
+  refreshing=true
+  const request=sectionRequest
+  const view=section
+  try {
+    if (view==='jobs') await refreshJobs()
+    else {
+      const data=sample?preview[view]:await api(view)
+      if (request!==sectionRequest) return
+      const serialized=JSON.stringify(data)
+      if (lastSectionData!==serialized) {
+        const focused=app.contains(document.activeElement)?document.activeElement.dataset.dream:undefined
+        app.innerHTML=view==='overview'?overview(data):dreams(data)
+        lastSectionData=serialized
+        if (focused) app.querySelector('[data-dream]')?.focus({preventScroll:true})
+      }
+    }
+    if (request===sectionRequest) status(sample?'preview':'live',sample?'Sample data':'Connected')
+  } catch (error) {
+    if (request!==sectionRequest) return
+    status('offline','Reconnecting')
+    if (!lastSectionData && view!=='jobs') app.innerHTML=`<div class="state"><p role="status">${esc(error.message)}</p></div>`
+    else if (view==='jobs' && !jobs.length) byId('workspace').innerHTML=`<div class="state"><p role="status">${esc(error.message)}</p></div>`
+  } finally {
+    refreshing=false
+    if (request!==sectionRequest) void refresh()
+  }
+}
+
+app.addEventListener('click',async event=>{
+  const button=event.target.closest('[data-dream]')
+  if (!button) return
+  const action=button.dataset.dream
+  if (sample) {showNotice('Sample schedule only.');return}
+  button.disabled=true
+  try {
+    const result=await api('dreams',{action})
+    showNotice(result.result)
+    void refresh()
+  } catch (error) {showNotice(error.message)}
+  finally {button.disabled=false}
+})
+
+function navigate() {
+  const hash=location.hash.slice(1)
+  const view=['overview','jobs','dreams'].includes(hash)?hash:'overview'
+  if (section===view) return
+  section=view
+  sectionRequest={}
+  lastSectionData=undefined
+  for (const link of byId('sections').children) {
+    if (link.dataset.view===view) link.setAttribute('aria-current','page')
+    else link.removeAttribute('aria-current')
+  }
+  app.removeAttribute('aria-busy')
+  if (section==='jobs') {
+    shell()
+    renderList()
+    renderJob()
+  } else app.innerHTML='<div class="state"><p>Loading…</p></div>'
+  void refresh()
+}
+
+async function main() {
+  if (!sample) {
+    const config=await api('config')
+    if (!config.live) {
+      status('offline','Private dashboard')
+      landing('Clungus Dashboard','Connect to Tailscale to view live jobs, system health, inference routes, and dreams.',config.dashboard)
+      return
+    }
+  }
+  byId('sections').hidden=false
+  addEventListener('hashchange',navigate)
+  document.addEventListener('visibilitychange',()=>void refresh())
+  navigate()
+  if (!sample) setInterval(()=>void refresh(),4000)
+}
+
+main().catch(error=>{status('offline','Disconnected');landing('Couldn’t load dashboard',error.message)})

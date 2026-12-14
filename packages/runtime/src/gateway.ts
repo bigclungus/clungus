@@ -8,7 +8,7 @@ import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
 import { jobCardsService } from './job-cards.js'
-import { startJobStudio } from './job-studio.js'
+import { startDashboard } from './job-studio.js'
 import { feedbackStore } from '../../storage/src/feedback.js'
 import { address, ids, namespace, openServices } from './services.js'
 
@@ -20,7 +20,7 @@ async function main() {
   let connection: Connection | undefined
   let actionConnection: NativeConnection | undefined
   let discord: Awaited<ReturnType<typeof startDiscord>> | undefined
-  let studio: Awaited<ReturnType<typeof startJobStudio>> | undefined
+  let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined
   let stopping = false
   const stop = () => { stopping = true }
   process.once('SIGTERM', stop)
@@ -28,17 +28,17 @@ async function main() {
   try {
     connection = await Connection.connect({ address, channelArgs:{'grpc.max_receive_message_length':32*1024*1024} })
     const client = new Client({ connection, namespace })
-    const studioSecret=process.env.DISCORD_ACTIVITY_CLIENT_SECRET
-    const activityEnabled=!!studioSecret && process.env.CLUNGUS_DISCORD_ACTIVITY_ENABLED==='true'
+    const origin = process.env.CLUNGUS_DASHBOARD_ORIGIN
+    const owner = process.env.CLUNGUS_DASHBOARD_OWNER
+    if (!!origin !== !!owner) throw new Error('Configure both Clungus dashboard access settings.')
     const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
       onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
-    if (discord.applicationId) studio=await startJobStudio({db:services.control,temporal:client,
-      applicationId:discord.applicationId,secret:activityEnabled ? studioSecret : undefined,
-      access:discord.studioAccess,interact:cards.interact})
+    dashboard = await startDashboard({db: services.control, temporal: client,
+      privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
       async createDiscordThread({roomId, seq, name, jobId}) {
@@ -141,7 +141,7 @@ async function main() {
     console.log('Discord gateway ready')
     await Promise.all([actionWorker.run().finally(stop), drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity(),cards.run(discord,()=>stopping)])
   } finally {
-    if (studio) await new Promise<void>(resolve=>studio!.close(()=>resolve()))
+    await dashboard?.close()
     await actionConnection?.close()
     try { await discord?.close() } finally {
       try { await connection?.close() } finally { await services.close() }

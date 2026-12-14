@@ -4,7 +4,15 @@ const inference=(eventId,step,offset,elapsedMs,inputTokens,outputTokens)=>({even
 const tool=(eventId,step,offset,command,elapsedMs,exitCode=0,outputBytes)=>({eventId,step,kind:'tool',command,outcome:'exit '+exitCode,startedAt:at(offset),elapsedMs,exitCode,outputBytes})
 
 export const preview={
-  room:{channelName:'clungus-lab',guildName:'Clungus',writable:true},
+  overview:{jobs:[{status:'running',count:1},{status:'waiting',count:1},{status:'completed',count:1},{status:'failed',count:1}],
+    outbox:[],holds:[],services:['gateway','worker','temporal','postgres','relaypool'].map(name=>
+      ({unit:'clungus-'+name+'.service',state:'active',detail:'running'})),
+    inference:['chat','job','vision'].map(role=>({role,routes:[{id:'deepseek',model:'deepseek-v4.1-flash',slots:4,
+      effort:role==='job'?'high':undefined}]}))},
+  dreams:{schedule:{paused:false,next:at(4200),last:at(-12000),running:0},
+    reviews:[{channel:'clungus-lab',windowEnd:at(-12000),throughSeq:81}],
+    notes:[{channel:'clungus-lab',windowEnd:at(-12000),kind:'memory',anchorSeq:77,
+      body:'The daily haiku belongs on the site. Keep the channel quiet unless publication needs attention.'}]},
   jobs:[
     {id:'memory',status:'running',objective:'Update the dream memory pipeline\n\nLoad a short memory index into the prompt, then let each dream maintain the linked notes. Verify the dream worker and the first scheduled run before reporting completion.',detail:'Running inference · Step 24',updatedAt:at(172),canControl:true},
     {id:'haiku',status:'completed',objective:'Publish the daily haiku',detail:'The haiku passed verification and was published to the site.',updatedAt:at(-240)},

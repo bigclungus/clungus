@@ -478,7 +478,10 @@ Environment=HOME=$data/home
 Environment=XDG_RUNTIME_DIR=/run/user/$uid_clungus"
   else
     service_user="User=clungus-gateway
-DynamicUser=yes"
+DynamicUser=yes
+RuntimeDirectory=clungus-dashboard
+RuntimeDirectoryMode=0700
+EnvironmentFile=-$cfg/dashboard.env"
   fi
   cat >"$units/clungus-$role.service" <<EOF
 [Unit]

@@ -1,192 +1,254 @@
-import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import type { Client } from '@temporalio/client'
+import { execFile } from 'node:child_process'
+import { lstat, readFile, unlink } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { promisify } from 'node:util'
+import { WorkflowNotFoundError, type Client } from '@temporalio/client'
 import type { Pool } from 'pg'
 import type { Route } from '../../core/src/types.js'
-import type { CardHandler } from '../../discord/src/job-cards.js'
+import { readLivePools } from '../../harness/src/backends.js'
+import { assertAllowed, ControlHold } from '../../operator/src/control.js'
+import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import { jobCardHistory } from './job-history.js'
 
-type Access = { writable:boolean; guildName:string; channelName:string }
-type Session = {userId:string; route:Route; access:Access; checked:number; until:number}
-type Job = {id:string; cardId:string|null; messageId:string|null; objective:string; status:string; detail:string; updatedAt:Date}
-const id=/^[1-9]\d{16,19}$/
-const runId=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
-const directory=new URL('./job-studio-web/',import.meta.url)
-const staticTypes=new Map([
-  ['/', ['index.html','text/html; charset=utf-8']],
-  ['/studio.css',['studio.css','text/css; charset=utf-8']],
-  ['/studio.js',['studio.js','text/javascript; charset=utf-8']],
+type Job = { id: string; room: string; route: Route; objective: string; status: string; detail: string; updatedAt: Date; stopping: boolean }
+type DashboardOptions = { db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string } }
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const snowflake = /^[1-9]\d{16,19}$/
+const directory = new URL('./job-studio-web/', import.meta.url)
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/studio.css', ['studio.css', 'text/css; charset=utf-8']],
+  ['/studio.js', ['studio.js', 'text/javascript; charset=utf-8']],
 ])
-const permissionError='You need access to this Clungus channel in Discord.'
+const jobsSql = `SELECT j.job_id AS id,j.room_id AS room,r.route,j.objective,j.status,j.detail,
+  j.updated_at AS "updatedAt",coalesce(c.stopping,false) AS stopping FROM clungus_jobs j
+  JOIN clungus_rooms r ON r.room_id=coalesce(j.thread_room_id,j.room_id)
+  LEFT JOIN clungus_job_cards c ON c.room_id=j.room_id AND c.job_id=j.job_id`
+const active = (job: Pick<Job, 'status'>) => job.status === 'running' || job.status === 'waiting'
+const systemUnits = ['clungus-gateway', 'clungus-worker', 'clungus-temporal', 'clungus-postgres',
+  'clungus-tailscale', 'clungus-relaypool', 'clungus-app-router', 'clungus-app-tunnel'].map(name => name + '.service')
+const exec = promisify(execFile)
 
-class StudioError extends Error {
-  constructor(readonly status:number,message:string){super(message)}
+class DashboardError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
 }
 
-function respond(res:ServerResponse,status:number,body:unknown) {
-  res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
-    .end(JSON.stringify(body))
+function json(res: ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store'})
+    .end(JSON.stringify(value))
 }
 
-async function body(req:IncomingMessage) {
-  if (!req.headers['content-type']?.startsWith('application/json')) throw new StudioError(415,'Expected a JSON request.')
-  const chunks:Buffer[]=[]
-  let length=0
+async function body(req: IncomingMessage) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new DashboardError(415, 'Expected a JSON request.')
+  const chunks: Buffer[] = []
+  let length = 0
   for await (const chunk of req) {
-    length+=chunk.length
-    if (length>8192) throw new StudioError(413,'Request is too large.')
+    length += chunk.length
+    if (length > 8192) throw new DashboardError(413, 'Request is too large.')
     chunks.push(chunk)
   }
-  let value:unknown
-  try {value=JSON.parse(Buffer.concat(chunks).toString('utf8'))} catch {throw new StudioError(400,'Invalid request.')}
-  if (!value || typeof value!=='object' || Array.isArray(value)) throw new StudioError(400,'Invalid request.')
-  return value as Record<string,unknown>
+  let value: unknown
+  try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+  catch { throw new DashboardError(400, 'Invalid request.') }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DashboardError(400, 'Invalid request.')
+  return value as Record<string, unknown>
 }
 
-interface StudioOptions {
-  db:Pool
-  temporal:Client
-  applicationId:string
-  secret?:string
-  access:(route:Route,user:string)=>Promise<Access|undefined>
-  interact:CardHandler
+async function services() {
+  const args = ['show', '--property=Id,LoadState,ActiveState,SubState', ...systemUnits]
+  let stdout: string
+  try { ({stdout} = await exec('/usr/bin/systemctl', args, {timeout: 2000})) }
+  catch (error) { stdout = (error as {stdout?: string}).stdout ?? '' }
+  return stdout.trim().split(/\r?\n\r?\n/).flatMap(block => {
+    const info = new Map(block.split(/\r?\n/).map(line => line.split('=', 2) as [string, string]))
+    const unit = info.get('Id')
+    return unit && systemUnits.includes(unit) && info.get('LoadState') !== 'not-found'
+      ? [{unit, state: info.get('ActiveState'), detail: info.get('SubState')}] : []
+  })
 }
 
-export async function startJobStudio(options:StudioOptions,port=18781) {
-  const {db,temporal,applicationId,secret}=options
-  const sessions=new Map<string,Session>()
-  const liveTrace=new Map<string,{until:number; result:ReturnType<typeof jobCardHistory>}>()
-  const allowedOrigin='https://'+applicationId+'.discordsays.com'
-  const jobsSql='SELECT j.job_id AS id,j.objective,j.status,j.detail,j.updated_at AS "updatedAt",'+
-    'c.id::text AS "cardId",c.message_id AS "messageId" FROM clungus_jobs j '+
-    'LEFT JOIN clungus_job_cards c USING(room_id,job_id) WHERE coalesce(j.thread_room_id,j.room_id)=$1'
+function inference() {
+  try {
+    const pools = readLivePools()
+    return (['chat', 'job', 'vision', 'maintenance'] as const).map(role => ({
+      role, routes: pools[role].map(({id, model, slots, effort, contextCatalog}) => ({
+        id, model: model.id, slots, contextWindow: contextCatalog ? undefined : model.contextWindow,
+        effort: role === 'chat' || role === 'job' ? effort?.[role] : undefined,
+      })),
+    }))
+  } catch { return null }
+}
 
-  async function access(route:Route,userId:string) {
-    try {
-      const result=await options.access(route,userId)
-      if (result) return result
-    } catch (error) {
-      const status=(error as {status?:number}).status
-      if (status!==403 && status!==404) throw new StudioError(503,'Discord permissions could not be checked. Try again shortly.')
-    }
-    throw new StudioError(403,permissionError)
+function listen(server: Server, address: string | number) {
+  return new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    const ready = () => { server.off('error', reject); resolve() }
+    if (typeof address === 'number') server.listen(address, '127.0.0.1', ready)
+    else server.listen(address, ready)
+  })
+}
+
+export async function startDashboard({db, temporal, privateAccess}: DashboardOptions, port = 18781) {
+  if (privateAccess && (URL.parse(privateAccess.origin)?.origin !== privateAccess.origin ||
+      !privateAccess.origin.startsWith('https://') || !privateAccess.owner.trim())) {
+    throw new Error('Set the Clungus dashboard HTTPS origin and Tailscale owner login.')
   }
+  const schedule = temporal.schedule.getHandle('clungus-dreams')
+  const liveTrace = new Map<string, {until: number; result: ReturnType<typeof jobCardHistory>}>()
+  let serviceSnapshot: {until: number; result: ReturnType<typeof services>} | undefined
 
-  async function signIn(req:IncomingMessage,res:ServerResponse) {
-    if (!secret) throw new StudioError(503,'Discord sign-in has not been configured yet.')
-    const {code,channelId,guildId}=await body(req)
-    if (typeof code!=='string' || !/^[\w.-]{1,512}$/.test(code) ||
-        typeof channelId!=='string' || !id.test(channelId) || typeof guildId!=='string' || !id.test(guildId))
-      throw new StudioError(400,'Launch Job Status from a Clungus server channel or a job thread.')
-    const route=(await db.query<{route:Route}>('SELECT route FROM clungus_rooms WHERE room_id=$1',['discord:'+channelId])).rows[0]?.route
-    if (!route || route.guildId!==guildId) throw new StudioError(403,permissionError)
-    const token=await fetch('https://discord.com/api/v10/oauth2/token',{
-      method:'POST',body:new URLSearchParams({client_id:applicationId,client_secret:secret,grant_type:'authorization_code',code}),
-      redirect:'error',signal:AbortSignal.timeout(6000),
-    })
-    if (!token.ok) throw new StudioError(token.status===429 || token.status>=500 ? 503 : 401,'Discord could not authorize this Activity. Reopen it to retry.')
-    const credentials=await token.json() as {access_token?:string;expires_in?:number}
-    if (!credentials.access_token) throw new StudioError(401,'Discord did not return an access token.')
-    const me=await fetch('https://discord.com/api/v10/users/@me',{
-      headers:{authorization:'Bearer '+credentials.access_token},redirect:'error',signal:AbortSignal.timeout(6000),
-    })
-    if (!me.ok) throw new StudioError(401,'Discord could not verify your account.')
-    const user=await me.json() as {id:string;global_name?:string;username:string}
-    if (!id.test(user.id)) throw new StudioError(401,'Discord could not verify your account.')
-    const roomAccess=await access(route,user.id)
-    const now=Date.now()
-    for (const [key,value] of sessions) if (value.until<=now) sessions.delete(key)
-    const session=randomBytes(32).toString('base64url')
-    const lifespan=Math.min(60*60_000,Number(credentials.expires_in ?? 3600)*1000)
-    sessions.set(session,{userId:user.id,route,access:roomAccess,checked:now,until:now+lifespan})
-    respond(res,200,{accessToken:credentials.access_token,session,user:user.global_name??user.username,room:roomAccess})
-  }
-
-  async function request(req:IncomingMessage,res:ServerResponse) {
-    const url=new URL(req.url??'/','http://localhost')
-    res.setHeader('x-content-type-options','nosniff')
-    res.setHeader('referrer-policy','no-referrer')
-    if (req.method==='GET' && url.pathname==='/healthz') {res.writeHead(204).end();return}
-    const file=staticTypes.get(url.pathname)
-    if (req.method==='GET' && file) {
-      const content=await readFile(new URL(file[0]!,directory))
-      res.writeHead(200,{'content-type':file[1]!, 'cache-control':'no-cache',
-        'content-security-policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'self' https://discord.com https://*.discord.com https://discordapp.com https://*.discordapp.com https://*.discordsays.com"}).end(content)
+  async function request(req: IncomingMessage, res: ServerResponse, isPrivate: boolean) {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const path = isPrivate ? url.pathname.replace(/^\/dashboard(?=\/|$)/, '') : url.pathname
+    res.setHeader('x-content-type-options', 'nosniff')
+    res.setHeader('referrer-policy', 'no-referrer')
+    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    res.setHeader('x-frame-options', 'DENY')
+    if (isPrivate && req.headers['tailscale-user-login'] !== privateAccess?.owner)
+      throw new DashboardError(403, 'Connect to Tailscale with the dashboard owner account.')
+    if (req.method === 'GET' && path === '/healthz') { res.writeHead(204).end(); return }
+    if (req.method === 'GET' && isPrivate && path === '') { res.writeHead(308, {location: '/dashboard/'}).end(); return }
+    const asset = assets.get(path)
+    if (req.method === 'GET' && asset) {
+      const data = await readFile(new URL(asset[0]!, directory))
+      res.writeHead(200, {'content-type': asset[1]!, 'cache-control': 'no-cache'}).end(data)
       return
     }
-    if (req.method==='GET' && url.pathname==='/api/config') {respond(res,200,{applicationId,enabled:!!secret});return}
-    if (req.method==='POST' && req.headers.origin && req.headers.origin!==allowedOrigin) throw new StudioError(403,'Open this Activity in Discord.')
-    if (req.method==='POST' && url.pathname==='/api/session') {await signIn(req,res);return}
-    if (!url.pathname.startsWith('/api/')) throw new StudioError(404,'Page not found.')
-    const key=req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]
-    const session=key ? sessions.get(key) : undefined
-    const now=Date.now()
-    if (!session || now>=session.until) {
-      if (key) sessions.delete(key)
-      throw new StudioError(401,'Your Discord session expired. Reopen Job Status to connect.')
-    }
-    if (now-session.checked>=15_000 || req.method==='POST') {
-      session.access=await access(session.route,session.userId)
-      session.checked=now
-    }
-    const room='discord:'+session.route.channelId
-    if (req.method==='GET' && url.pathname==='/api/jobs') {
-      const jobs=await db.query<Job>(jobsSql+" ORDER BY (j.status IN ('running','waiting')) DESC,j.updated_at DESC LIMIT 40",[room])
-      respond(res,200,{jobs:jobs.rows.map(({messageId,...job})=>({...job,detail:job.detail.split('. Recent tools, oldest first:')[0],
-        canControl:!!messageId&&session.access.writable})),room:session.access})
+    if (req.method === 'GET' && path === '/api/config') {
+      json(res, 200, {live: isPrivate, dashboard: privateAccess && privateAccess.origin + '/dashboard/'})
       return
     }
-    if (!['/api/trace','/api/control'].includes(url.pathname)) throw new StudioError(404,'Page not found.')
-    const jobId=url.searchParams.get('job')
-    if (!jobId || jobId.length>350) throw new StudioError(400,'Choose a job in this channel.')
-    const job=(await db.query<Job>(jobsSql+' AND j.job_id=$2',[room,jobId])).rows[0]
-    if (!job) throw new StudioError(404,'This job is unavailable in this channel.')
+    if (!isPrivate) throw new DashboardError(404, 'Live data is available on the private dashboard.')
+    if (req.method === 'POST' && req.headers.origin !== privateAccess?.origin)
+      throw new DashboardError(403, 'Send the request from the Clungus dashboard.')
+    if (req.method === 'GET' && path === '/api/overview') {
+      const now = Date.now()
+      if (!serviceSnapshot || serviceSnapshot.until <= now) serviceSnapshot = {until: now + 10_000, result: services()}
+      const [jobs, outbox, holds, units] = await Promise.all([
+        db.query('SELECT status,count(*)::int AS count FROM clungus_jobs GROUP BY status'),
+        db.query("SELECT state,count(*)::int AS count FROM clungus_outbox WHERE state IN ('pending','leased','parked') GROUP BY state"),
+        db.query('SELECT scope,state,updated_at AS "updatedAt" FROM clungus_control ORDER BY updated_at DESC'),
+        serviceSnapshot.result,
+      ])
+      json(res, 200, {jobs: jobs.rows, outbox: outbox.rows, holds: holds.rows, services: units, inference: inference()})
+      return
+    }
+    if (req.method === 'GET' && path === '/api/jobs') {
+      const {rows} = await db.query<Job>(jobsSql + " ORDER BY (j.status IN ('running','waiting')) DESC,j.updated_at DESC,j.job_id LIMIT 150")
+      json(res, 200, {jobs: rows.map(({room, route, ...job}) => ({
+        ...job, detail: job.detail.split('. Recent tools, oldest first:')[0], channel: route.displayName ?? route.channelId,
+        discord: snowflake.test(route.channelId) ? 'https://discord.com/channels/' +
+          (route.guildId && snowflake.test(route.guildId) ? route.guildId : '@me') + '/' + route.channelId : undefined,
+        canControl: active(job) && !job.stopping,
+      }))})
+      return
+    }
+    if (req.method === 'GET' && path === '/api/dreams') {
+      const [description, reviews, notes] = await Promise.all([
+        temporal.withDeadline(Date.now() + 3000, () => schedule.describe()).catch(() => undefined),
+        db.query(`SELECT d.room_id AS room,r.route->>'displayName' AS channel,d.window_end AS "windowEnd",d.through_seq AS "throughSeq"
+          FROM clungus_dream_reviews d JOIN clungus_rooms r USING(room_id) ORDER BY d.window_end DESC LIMIT 25`),
+        db.query(`SELECT d.room_id AS room,r.route->>'displayName' AS channel,d.window_end AS "windowEnd",d.kind,
+          d.body,d.anchor_seq AS "anchorSeq",d.retired_at AS "retiredAt" FROM clungus_dreams d
+          JOIN clungus_rooms r USING(room_id) ORDER BY d.window_end DESC LIMIT 40`),
+      ])
+      json(res, 200, {reviews: reviews.rows, notes: notes.rows, schedule: description && {
+        paused: description.state.paused, next: description.info.nextActionTimes[0],
+        last: description.info.recentActions.at(-1)?.takenAt, runs: description.info.numActionsTaken,
+        running: description.info.runningActions.length,
+      }})
+      return
+    }
+    if (req.method === 'POST' && path === '/api/dreams') {
+      const {action} = await body(req)
+      if (action !== 'pause' && action !== 'resume') throw new DashboardError(400, 'Choose pause or resume.')
+      await temporal.withDeadline(Date.now() + 5000, () => action === 'pause'
+        ? schedule.pause('Paused from Clungus Dashboard') : schedule.unpause('Resumed from Clungus Dashboard'))
+      json(res, 200, {result: action === 'pause' ? 'Dream schedule paused.' : 'Dream schedule resumed.'})
+      return
+    }
+    if (!((req.method === 'GET' && path === '/api/trace') || (req.method === 'POST' && path === '/api/control')))
+      throw new DashboardError(404, 'Page not found.')
+    const jobId = url.searchParams.get('job')
+    if (!jobId || jobId.length > 350) throw new DashboardError(400, 'Choose a job.')
+    const job = (await db.query<Job>(jobsSql + ' WHERE j.job_id=$1', [jobId])).rows[0]
+    if (!job) throw new DashboardError(404, 'This job is unavailable.')
 
-    if (req.method==='GET' && url.pathname==='/api/trace') {
-      const run=url.searchParams.get('run')??undefined
-      const beforeValue=url.searchParams.get('before')
-      const before=beforeValue===null ? undefined : Number(beforeValue)
-      if ((run && !runId.test(run)) || (before!==undefined && (!Number.isSafeInteger(before) || before<1)))
-        throw new StudioError(400,'Invalid trace page.')
-      const load=()=>jobCardHistory(temporal,db,job.id,run,before,35,true)
-      if (run || before) {respond(res,200,await load());return}
-      let current=liveTrace.get(job.id)
-      if (!current || current.until<now) {
-        if (liveTrace.size>=64) liveTrace.delete(liveTrace.keys().next().value!)
-        current={until:now+4000,result:load()}
-        liveTrace.set(job.id,current)
+    if (path === '/api/trace') {
+      const run = url.searchParams.get('run') ?? undefined
+      const beforeValue = url.searchParams.get('before')
+      const before = beforeValue === null ? undefined : Number(beforeValue)
+      if ((run !== undefined && !uuid.test(run)) || (before !== undefined && (!Number.isSafeInteger(before) || before < 1)))
+        throw new DashboardError(400, 'Invalid trace page.')
+      const load = () => jobCardHistory(temporal, db, job.id, run, before, 35, true)
+      if (run || before) { json(res, 200, await load()); return }
+      const now = Date.now()
+      let current = liveTrace.get(job.id)
+      if (!current || current.until < now) {
+        if (liveTrace.size >= 64) liveTrace.delete(liveTrace.keys().next().value!)
+        current = {until: now + 4000, result: load()}
+        liveTrace.set(job.id, current)
       }
-      respond(res,200,await current.result)
+      json(res, 200, await current.result)
       return
     }
-    if (req.method==='POST' && url.pathname==='/api/control') {
-      if (!session.access.writable || !job.cardId || !job.messageId) throw new StudioError(403,'You need permission to send messages in the progress thread.')
-      const {action,text,requestId}=await body(req)
-      if ((action!=='steer'&&action!=='stop') || typeof requestId!=='string' || !runId.test(requestId) ||
-          (action==='steer' && (typeof text!=='string' || !text.trim() || Buffer.byteLength(text)>4000)))
-        throw new StudioError(400,'Enter a direction of at most 4,000 UTF-8 bytes or request a stop.')
-      const result=await options.interact({id:job.cardId,action:action==='steer'?'submit':'stop',
-        guildId:session.route.guildId!,channelId:session.route.channelId,messageId:job.messageId,
-        interactionId:requestId,text:typeof text==='string'?text:undefined})
-      respond(res,200,{result})
-      return
+
+    const {action, text, requestId} = await body(req)
+    if (typeof requestId !== 'string' || !uuid.test(requestId) || (action !== 'steer' && action !== 'stop'))
+      throw new DashboardError(400, 'Choose a job action.')
+    if (!active(job)) throw new DashboardError(409, 'This job has already closed.')
+    const handle = temporal.workflow.getHandle(jobWorkflowId(job.id))
+    try {
+      if (action === 'stop') {
+        await handle.cancel()
+        await db.query('UPDATE clungus_job_cards SET stopping=true,next_check=now() WHERE room_id=$1 AND job_id=$2', [job.room, job.id])
+        json(res, 200, {result: 'Stop requested. The job will confirm when it has stopped.'})
+        return
+      }
+      if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 4000)
+        throw new DashboardError(400, 'Enter a direction of at most 4,000 UTF-8 bytes.')
+      if (job.stopping) throw new DashboardError(409, 'This job is stopping.')
+      await assertAllowed(db, job.room, job.id)
+      if (job.room !== 'discord:' + job.route.channelId) await assertAllowed(db, 'discord:' + job.route.channelId)
+      await handle.signal('steer', {id: 'dashboard/' + requestId, text: text.trim(), reportRejection: true})
+      json(res, 200, {result: 'Guidance sent to this job.'})
+    } catch (error) {
+      if (error instanceof WorkflowNotFoundError) throw new DashboardError(409, 'This job has already closed.')
+      if (error instanceof ControlHold) throw new DashboardError(409, error.message)
+      throw error
     }
-    throw new StudioError(405,'Unsupported request method.')
   }
 
-  const server=createServer((req,res)=>{
-    void request(req,res).catch(error=>{
-      if (res.headersSent) {res.destroy();return}
-      if (error instanceof StudioError) {respond(res,error.status,{error:error.message});return}
-      console.warn('Job Studio request unavailable',error instanceof Error?error.name:'unknown')
-      respond(res,503,{error:'Job Status could not fetch this right now. Try again shortly.'})
+  function server(isPrivate: boolean) {
+    return createServer({requestTimeout: 20_000}, (req, res) => {
+      void request(req, res, isPrivate).catch(error => {
+        if (res.headersSent) { res.destroy(); return }
+        if (error instanceof DashboardError) { json(res, error.status, {error: error.message}); return }
+        console.warn('Clungus dashboard request unavailable', error instanceof Error ? error.name : 'unknown')
+        json(res, 503, {error: 'The dashboard could not complete this request. Try again shortly.'})
+      })
     })
-  })
-  server.requestTimeout=20_000
-  await new Promise<void>((resolve,reject)=>{
-    server.once('error',reject)
-    server.listen(port,'127.0.0.1',()=>{server.off('error',reject);resolve()})
-  })
-  return server
+  }
+  const servers: Server[] = []
+  const close = () => Promise.all(servers.map(http => new Promise<void>(resolve => http.close(() => resolve()))))
+  try {
+    const publicServer = server(false)
+    await listen(publicServer, port)
+    servers.push(publicServer)
+    if (privateAccess) {
+      const existing = await lstat(privateAccess.socket).catch(error => { if (error.code !== 'ENOENT') throw error })
+      if (existing) {
+        if (!existing.isSocket()) throw new Error('Unexpected file at the dashboard socket path.')
+        await unlink(privateAccess.socket)
+      }
+      const privateServer = server(true)
+      await listen(privateServer, privateAccess.socket)
+      servers.push(privateServer)
+    }
+    return {close}
+  } catch (error) {
+    await close()
+    throw error
+  }
 }
