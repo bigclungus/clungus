@@ -8,6 +8,7 @@ import { readCommandOutput } from '../../platform/src/command-output.js'
 import { emptyObservations, headTail, observeWork, type JobDigest } from '../../workflows/src/job-context.js'
 import { actionLabel, toolReceipt } from '../../workflows/src/job-progress.js'
 import type { CardHistory, CardStep } from '../../core/src/job-card.js'
+import { retentionPolicy } from './retention.js'
 
 type Entry = {id:number; at:string; event:string; activityId?:string; data?:unknown}
 
@@ -305,10 +306,12 @@ export async function archiveJobRuns(client:Client,db:Pool,signal:AbortSignal) {
       const began=Date.now()
       let incomplete=false
       const since=lastScan ? " AND CloseTime >= '"+new Date(lastScan-300000).toISOString()+"'" : ""
+      const cutoff=Date.now()-retentionPolicy.jobRunDays*86_400_000
       await client.connection.withAbortSignal(signal,async()=>{
         for await (const run of client.workflow.list({query:"WorkflowType = 'JobWorkflow' AND ExecutionStatus != 'Running'"+since})) {
           if (signal.aborted) break
           if (!run.workflowId.startsWith('job:')) continue
+          if (run.startTime.getTime() < cutoff) continue
           const jobId=run.workflowId.slice(4)
           const missing=await db.query(`SELECT 1 FROM clungus_jobs WHERE job_id=$1 AND NOT EXISTS
             (SELECT 1 FROM clungus_job_runs WHERE job_id=$1 AND run_id=$2) LIMIT 1`,[jobId,run.runId])

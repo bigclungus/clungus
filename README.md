@@ -45,4 +45,4 @@ A shell command records its operation ID before launching. If the worker disappe
 
 The [original repository inventory](docs/source-inventory.md) traces the old system. The [harness research](docs/harness-research.md) and package notes identify the sources used in the rebuild.
 
-`pnpm check` type-checks the tree. After building, `pnpm smoke` exercises thread routing, worker replay, job steering and outbox delivery against disposable PostgreSQL and Temporal instances. Set `CLUNGUS_SMOKE_DATABASE_URL` and `CLUNGUS_SMOKE_TEMPORAL_ADDRESS` to those instances. The smoke uses scripted model decisions and an in-memory Discord destination.
+`pnpm test` type-checks the tree and runs the package unit tests. `pnpm check` type-checks only. After building, `pnpm smoke` exercises thread routing, worker replay, job steering and outbox delivery against disposable PostgreSQL and Temporal instances. Set `CLUNGUS_SMOKE_DATABASE_URL` and `CLUNGUS_SMOKE_TEMPORAL_ADDRESS` to those instances. The smoke uses scripted model decisions and an in-memory Discord destination.

@@ -1,5 +1,7 @@
 import { foregroundHandoffSuffix } from "../../core/src/job-card.js";
 
+export const schemaVersion = 1;
+
 export const schema = `
 CREATE TABLE IF NOT EXISTS clungus_rooms (
     room_id text PRIMARY KEY,
@@ -151,4 +153,9 @@ CREATE INDEX IF NOT EXISTS clungus_outbox_attempted_sends ON clungus_outbox (roo
     WHERE kind='send' AND attempts>0 AND state<>'done';
 CREATE INDEX IF NOT EXISTS clungus_outbox_sends ON clungus_outbox (room_id, id)
     WHERE kind = 'send' AND state IN ('pending', 'leased');
+CREATE TABLE IF NOT EXISTS clungus_schema (
+    id integer PRIMARY KEY CHECK (id = 1),
+    version integer NOT NULL
+);
+INSERT INTO clungus_schema(id, version) VALUES (1, 1) ON CONFLICT (id) DO NOTHING;
 `

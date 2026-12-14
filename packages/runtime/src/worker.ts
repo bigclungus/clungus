@@ -13,6 +13,7 @@ import { workerDeployment } from '../../operator/src/deployment.js'
 import { runCommand, type CommandRequest } from '../../platform/src/commands.js'
 import { activitiesFor } from './activities.js'
 import { archiveJobRuns } from './job-history.js'
+import { runRetention } from './retention.js'
 import { haikuActivities } from './haiku.js'
 import { address, ids, namespace, openServices } from './services.js'
 
@@ -33,7 +34,7 @@ async function registerBackgroundWork(name: string, connection: Connection, sign
 
 async function main() {
   const workflowBundle = await bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL('./workflows.js', import.meta.url)) })
-  const services = await openServices()
+  const services = await openServices({ preflight: true })
   let connection: NativeConnection | undefined
   let clientConnection: Connection | undefined
   const shutdown = new AbortController()
@@ -67,6 +68,7 @@ async function main() {
     })
     background.push(
       archiveJobRuns(client,services.control,shutdown.signal),
+      runRetention(services.control,shutdown.signal),
       registerBackgroundWork('dream schedule', clientConnection, shutdown.signal, () => ensureDreamSchedule(client)),
       registerBackgroundWork('haiku schedule', clientConnection, shutdown.signal, () => ensureHaikuSchedule(client)),
       registerBackgroundWork('conversation compaction', clientConnection, shutdown.signal, () => startRoomCompaction(client)),

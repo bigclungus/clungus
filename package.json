@@ -8,6 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-job-studio.mjs",
     "check": "tsc --noEmit",
+    "test": "tsc -p tsconfig.json && node --test packages/*/test/*.mjs",
     "smoke": "node scripts/smoke.mjs",
     "worker": "node --env-file-if-exists=.env dist/packages/runtime/src/worker.js",
     "gateway": "node --env-file-if-exists=.env dist/packages/runtime/src/gateway.js",
