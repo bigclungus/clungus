@@ -51,6 +51,7 @@ export interface InferenceTiming {
   firstDeltaMs?:number;
   stopReason:string;
   reasoningEffort?:ReasoningEffort;
+  requestedOutput?:number;
   receivedThinking?:boolean;
   prompt?:{window:number;reservedOutput:number;inputToolResults:number;sentToolResults:number;sentDiagnosticNotes:number};
   usage?:{input:number; output:number; cacheRead:number; cacheWrite:number};
@@ -156,9 +157,11 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
   let window = model.contextWindow;
+  let requestedOutput = kind === "maintenance" ? maxTokens : undefined;
+  let repacked = false;
   let assistant: AssistantMessage;
   const provenance: {servedModel?:string} = {};
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
     delete provenance.servedModel;
     let packed: ModelStepInput;
     try {
@@ -178,7 +181,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
         const id = (event as {model?:unknown} | null)?.model;
         if (typeof id === "string" && /^[\w./:+-]{1,160}$/.test(id) && id !== "auto" && !id.startsWith("pool:")) provenance.servedModel = id;
       },
-      apiKey, maxRetries: 0, transport: "sse", signal, ...effort, ...(input.kind === "maintenance" && {maxTokens}),
+      apiKey, maxRetries: 0, transport: "sse", signal, ...effort, ...(requestedOutput !== undefined && {maxTokens:requestedOutput}),
       ...(classifies && {toolChoice}),
       fetch: async (request, init) => {
         const http = await globalThis.fetch(request, { ...init, redirect: "error" });
@@ -216,12 +219,19 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     assistant = await stream.result();
     const {input:inputTokens,output,cacheRead,cacheWrite,totalTokens} = assistant.usage;
     observe?.({elapsedMs:Math.round(performance.now()-began),firstDeltaMs,stopReason:assistant.stopReason,...effort,
+      ...(requestedOutput !== undefined && {requestedOutput}),
       receivedThinking:assistant.content.some(block => block.type === "thinking" && !!block.thinking),
       ...(input.roomLayout && {prompt:{window,reservedOutput:maxTokens,inputToolResults:input.messages.filter(m=>m.role==="tool").length,
         sentToolResults:rendered.filter(m=>m.role==="tool").length,sentDiagnosticNotes:rendered.filter(m=>
           m.role==="user" && m.content.startsWith("Unresolved diagnostics from this job's tool receipts.")).length}}),
       ...(totalTokens > 0 && {usage:{input:inputTokens,output,cacheRead,cacheWrite}})});
     signal.throwIfAborted();
+    // RelayPool's metered routes may default to less output than the prompt
+    // reserved. Retry the unchanged decision once before any tools can run.
+    if (assistant.stopReason === "length" && backend.relayPool && requestedOutput === undefined && output > 0 && output < maxTokens) {
+      requestedOutput = maxTokens;
+      continue;
+    }
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
       const limit = providerLimit(response, assistant.errorMessage ?? "");
       if (limit) throw limit;
@@ -247,7 +257,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     const rejectedForSize = excess > 0 || (assistant.stopReason === "error" &&
       !assistant.content.some(block => block.type === "toolCall") && (slotOverflow || isContextOverflow(assistant, model.contextWindow)));
     if (!input.roomLayout || !rejectedForSize) break;
-    if (attempt > 0) throw new ModelOutputError("Room prompt still exceeds the selected model's context window after repacking");
+    if (repacked) throw new ModelOutputError("Room prompt still exceeds the selected model's context window after repacking");
+    repacked = true;
     // Preserve pinned state and reconstruct a smaller evidence window on the
     // same endpoint. A returned tool call or successful turn is never repeated.
     const estimatedInput = packed.messages.reduce((total, m) =>

@@ -298,6 +298,16 @@ function terminalNotice(rows: PendingEvent[]) {
   return matched ? {text:notices.join("\n\n"),coversBatch:matched===rows.length} : undefined;
 }
 
+function waitingNotice(row: PendingEvent): string | undefined {
+  if (row.kind !== "job_result" || !row.sourceId) return;
+  let record;
+  try { record = JSON.parse(row.content); } catch { return; }
+  if (record?.status !== "waiting" || typeof record.jobId !== "string" ||
+    !row.sourceId.startsWith(record.jobId + "/wait/") || typeof record.detail !== "string" || !record.detail.trim()) return;
+  const title = typeof record.objective === "string" ? excerpt(record.objective,120) : "Background job";
+  return `“${title}” is waiting. ${record.detail.trim()}`;
+}
+
 function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   const rows: PendingEvent[] = room.events;
   // Older loadRoom results replay with the original event formatting.
@@ -339,13 +349,15 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   }
   const handled = rows.filter(row=>row.seq<=cursor);
   const fallbackNotice = patched("discord-retain-job-notice-v1") ? terminalNotice(handled) : undefined;
+  const waits = handled.map(waitingNotice);
+  const recordedWait = !stopNotice && waits.length && waits.every(Boolean) ? waits.join("\n\n") : undefined;
   const requests = handled.filter(row=>row.kind==="inbound").map(row=>({
     seq:row.seq,authorName:row.authorName,content:excerpt(row.content,1400)
   }));
   const participation = canStaySilent && room.memory && !handled.some(row=>row.metadata?.attachments?.length)
     ? participationTranscript(handled,room.memory.recent,room.memory.references) : undefined;
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
-    recovered: false, canStaySilent, stopNotice, fallbackNotice, participation, requests,
+    recovered: false, canStaySilent, stopNotice, fallbackNotice, participation, requests, recordedWait,
     singlePlainMessage:handled.length===1 && handled[0]?.kind==="inbound" && !handled[0].metadata?.attachments?.length,
     humanOnly:handled.length>0 && handled.every(row=>row.kind==="inbound"),sources:requests.map(row=>row.seq) };
 }
@@ -485,6 +497,8 @@ async function stopRoomJob(roomId: string, jobId: string): Promise<string> {
 async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward: Forward) {
   const {batch,exchanges} = turn;
   if (batch.stopNotice) return batch.stopNotice;
+  if (input.roomId.startsWith("discord:") && batch.recordedWait &&
+    patched("discord-recorded-job-wait-notice-v1")) return batch.recordedWait;
   if (batch.singlePlainMessage && batch.memory && !turn.consideredTerminalStatus && !exchanges.length &&
     input.roomId.startsWith("discord:") && patched("discord-terminal-status-report-v1")) {
     const query=terminalStatusQuery(batch.requests![0]!.content,batch.memory.state,batch.memory.recent);

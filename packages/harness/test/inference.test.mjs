@@ -353,6 +353,28 @@ function completion(delta, finish) {
   return sse([{ choices: [{ index: 0, delta, finish_reason: finish }] }]);
 }
 
+test("RelayPool truncation below the reserved output retries the decision once", async t => {
+  configure(t)(fixtures, ["a"], ["a"], undefined, {a:"auto"});
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    if (sent.length === 1) return sse([{
+      choices: [{ index: 0, delta: {content:"partial output"}, finish_reason:"length" }],
+      usage: {prompt_tokens:10,completion_tokens:1024,total_tokens:1034},
+    }]);
+    return completion({tool_calls:[{index:0,id:"call_fixture",type:"function",function:{name:tools[0].name,arguments:"{}"}}]},"tool_calls");
+  });
+  const signal = AbortSignal.timeout(5000);
+  const timings = [];
+  const result = await createInferenceScheduler()("job", signal, (backend, admitted) => inferOnBackend(backend,
+    {kind:"job",messages:[{role:"user",content:"Read the fixture label"}],tools}, admitted, undefined, timing => timings.push(timing)));
+  assert.deepEqual(sent.map(body => body.max_tokens), [undefined, 4096]);
+  assert.deepEqual(sent[0].messages, sent[1].messages);
+  assert.equal(result.text, "");
+  assert.deepEqual(result.calls.map(call=>call.name), [tools[0].name]);
+  assert.deepEqual(timings.map(timing=>timing.stopReason), ["length","toolUse"]);
+});
+
 test("written tool calls get one fresh decision with the same available actions", async t => {
   configure(t)(fixtures, ["a"]);
   const signal = AbortSignal.timeout(5000);
