@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readPools } from '../../../dist/packages/harness/src/backends.js';
+import { readLivePools } from '../../../dist/packages/harness/src/backends.js';
 import { inferOnBackend } from '../../../dist/packages/harness/src/index.js';
 import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -61,10 +61,10 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
     const data={model:'served-voice-v3',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]};
     return new Response('data: '+JSON.stringify(data)+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
   });
-  async function step(kind) {
-    const b=readPools()[kind][0];
+  async function step(kind,model='fixture',pool='voice') {
+    const b=readLivePools()[kind][0];
     const result=await inferOnBackend(b,{kind,tools:[],messages:[{role:'user',content:'hi'}]},AbortSignal.timeout(5000));
-    assert.equal(sent.at(-1).model,'pool:voice:fixture');
+    assert.equal(sent.at(-1).model,`pool:${pool}:${model}`);
     assert.equal(result.servedModel,'served-voice-v3');
     assert.equal(sent.at(-1).reasoning_effort,result.route.reasoningEffort);
     return sent.at(-1).reasoning_effort;
@@ -75,6 +75,13 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
   assert.equal(await step('job'),'high');
   writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'another',chat:'medium'}}));
   assert.equal(await step('chat'),undefined);
+  writeFileSync(path+'.job-model','another\n');
+  writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'fixture',chat:'low',job:'high'}}));
+  assert.equal(await step('job','another','auto'),undefined);
+  writeFileSync(path+'.reasoning.json',JSON.stringify({relay:{model:'another',job:'high'}}));
+  assert.equal(await step('job','another','auto'),'high');
+  assert.equal(await step('chat'),undefined);
+  assert.equal(await step('maintenance'),undefined);
 });
 const rows = Array.from({length: 100}, (_, i) => ({
   seq: i + 1, roomId: 'thread-A', authorName: 'someone', content: 'hello there '.repeat(30) + i,

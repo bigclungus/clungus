@@ -139,8 +139,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   signal.throwIfAborted();
   const model = backend.model;
   const kind = input.kind ?? "chat";
-  const level = model.reasoning && kind !== "maintenance"
-    ? backend.effort?.[kind] ?? "default" : "default";
+  const level = model.reasoning && kind !== "maintenance" && backend.effort?.model === model.id
+    ? backend.effort[kind] ?? "default" : "default";
   const effort = level === "default" ? {} : { reasoningEffort: level };
   const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
   if (!apiKey) throw new InferenceConfigError(`Missing ${backend.apiKeyEnv} for endpoint ${backend.id}`);

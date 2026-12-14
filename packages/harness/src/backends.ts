@@ -20,7 +20,7 @@ export interface Backend {
   relayPool?: string;
   modelSelection?: boolean;
   explicitOutput?: boolean;
-  effort?: Partial<Record<Kind, ReasoningEffort | "default">>;
+  effort?: { model: string } & Partial<Record<Kind, ReasoningEffort | "default">>;
 }
 export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
 export interface LivePools extends Pools { maintenance: Backend[] }
@@ -149,13 +149,13 @@ export function readPools(singleEndpointSlots?: number): Pools {
     if (Object.hasOwn(routeEfforts, id)) {
       const overrides = object(routeEfforts[id], "reasoning for " + id, ["model","chat","job"]);
       const selectedModel = string(overrides.model, "reasoning model for " + id);
-      entry.effort = {};
+      entry.effort = { model: selectedModel };
       for (const kind of ["chat","job"] as const) {
         const level = overrides[kind];
         if (level === undefined) continue;
         if (level !== "low" && level !== "medium" && level !== "high" && level !== "xhigh" && level !== "default")
           throw new InferenceConfigError("Unknown " + kind + " reasoning effort for " + entry.model.id);
-        if (selectedModel === entry.model.id) entry.effort[kind] = level;
+        entry.effort[kind] = level;
       }
     }
     if (Object.hasOwn(relayPools, id)) {
@@ -206,7 +206,7 @@ function selectedModel(path: string, kind: keyof Pools, backends: Backend[], fal
   return [{
     ...base,
     model: { ...base.model, id: model, name: model, input: kind === "vision" ? ["text", "image"] : base.model.input },
-    ...(!sameModel && { relayPool: "auto", modelSelection: true, effort: undefined }),
+    ...(!sameModel && { relayPool: "auto", modelSelection: true }),
   }];
 }
 
