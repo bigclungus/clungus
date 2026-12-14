@@ -32,6 +32,7 @@ export interface ModelStepInput {
   purpose?: "participation" | "background_requests" | "terminal_status" | "foreground_handoff" | "background_acknowledgement";
   round?: number;
   kind?: "chat" | "job" | "maintenance";
+  reasoningEffort?: ReasoningEffort;
   messages: HarnessMessage[];
   tools: Tool<Record<string, unknown>>[];
   roomLayout?: { stateIndex: number; pinnedEnd: number; unpacked?:boolean };
@@ -142,8 +143,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   signal.throwIfAborted();
   const model = backend.model;
   const kind = input.kind ?? "chat";
-  const level = model.reasoning && kind !== "maintenance" && backend.effort?.model === model.id
-    ? backend.effort[kind] ?? "default" : "default";
+  const configuredEffort = kind !== "maintenance" && backend.effort?.model === model.id ? backend.effort[kind] : undefined;
+  const level = model.reasoning ? input.reasoningEffort ?? configuredEffort ?? "default" : "default";
   const effort = level === "default" ? {} : { reasoningEffort: level };
   const apiKey = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : "local";
   if (!apiKey) throw new InferenceConfigError(`Missing ${backend.apiKeyEnv} for endpoint ${backend.id}`);

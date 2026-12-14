@@ -90,7 +90,10 @@ export function createCompactionActivities(store: Store, schedule: ReturnType<ty
           const input = compactionInput(batch, backend.model.contextWindow, output)
           records = input.records
           const limited = { ...backend, model: { ...backend.model, maxTokens: output } }
-          return inferOnBackend(limited, { kind:'maintenance', messages: input.messages, tools: [] }, signal)
+          // Keep the output available for the cited notes on hosted reasoning models.
+          const openRouter = backend.provider === 'openrouter' || backend.contextCatalog === 'openrouter'
+          return inferOnBackend(limited, { kind:'maintenance', messages: input.messages, tools: [],
+            reasoningEffort: openRouter ? 'low' : undefined }, signal)
         })
         return { roomId: batch.roomId, fromSeq: batch.fromSeq, throughSeq: records.at(-1)!.seq, route: result.route,
           text: groundedSummary(result.text, records) }

@@ -107,9 +107,9 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
     const data={model:'served-voice-v3',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]};
     return new Response('data: '+JSON.stringify(data)+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
   });
-  async function step(kind,model='fixture',pool='voice') {
+  async function step(kind,model='fixture',pool='voice',reasoningEffort) {
     const b=readLivePools()[kind][0];
-    const result=await inferOnBackend(b,{kind,tools:[],messages:[{role:'user',content:'hi'}]},AbortSignal.timeout(5000));
+    const result=await inferOnBackend(b,{kind,reasoningEffort,tools:[],messages:[{role:'user',content:'hi'}]},AbortSignal.timeout(5000));
     assert.equal(sent.at(-1).model,`pool:${pool}:${model}`);
     assert.equal(result.servedModel,'served-voice-v3');
     assert.equal(sent.at(-1).reasoning_effort,result.route.reasoningEffort);
@@ -130,6 +130,7 @@ test('chat and jobs send supported reasoning effort on the native RelayPool requ
   assert.equal(await step('job','another','auto'),'high');
   assert.equal(await step('chat'),undefined);
   assert.equal(await step('maintenance'),undefined);
+  assert.equal(await step('maintenance','fixture','voice','low'),'low');
 });
 const rows = Array.from({length: 100}, (_, i) => ({
   seq: i + 1, roomId: 'thread-A', authorName: 'someone', content: 'hello there '.repeat(30) + i,
