@@ -19,7 +19,7 @@ import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
 import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
-import { reportedJobWindow } from "./job-window.js";
+import { reportedContextWindow } from "./context-window.js";
 
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
@@ -157,7 +157,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   // Forced tool selection can exclude every upstream OpenRouter provider.
   const toolChoice = classifierTool ? "auto" : "required";
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
-  const upstreamWindow = kind === "job" && input.roomLayout ? await reportedJobWindow(backend) : undefined;
+  const upstreamWindow = kind !== "maintenance" && input.roomLayout ? await reportedContextWindow(backend) : undefined;
   signal.throwIfAborted();
   const selectedWindow = upstreamWindow === undefined ? model.contextWindow : Math.floor(upstreamWindow * 0.75);
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(selectedWindow / 2)) : outputLimit;

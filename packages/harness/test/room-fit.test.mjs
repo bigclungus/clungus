@@ -43,7 +43,7 @@ test('workflow evidence reaches a native 64K route beyond the old 32K ceiling', 
   assert.equal(traces[0].prompt.window,65536);
 });
 
-test('jobs use 75% of the selected upstream context and retain more tool results', async t => {
+test('chat and jobs use 75% of the selected upstream context and retain more tool results', async t => {
   const native = {...model, id:'fixture/long-context',contextWindow:32768,maxTokens:4096};
   const backend = {id:'relay',model:native,client,provider:'openai-compatible',slots:1,
     capacityKey:native.baseUrl,relayPool:'auto',contextCatalog:'openrouter'};
@@ -74,17 +74,19 @@ test('jobs use 75% of the selected upstream context and retain more tool results
     await inferOnBackend(route,{...request,kind},AbortSignal.timeout(10000),undefined,entry=>timing.push(entry));
     return timing[0].prompt;
   };
-  const chat=await probe('chat');
-  assert.equal(chat.window,32768);
+  const maintenance=await probe('maintenance');
+  assert.equal(maintenance.window,32768);
   assert.equal(catalogRequests,0);
   const job=await probe('job');
   assert.equal(job.upstreamWindow,1048576);
   assert.equal(job.window,786432);
   assert.equal(job.sentToolResults,evidence.length);
-  assert.ok(chat.sentToolResults<job.sentToolResults);
-  assert.equal((await probe('job')).window,786432);
+  assert.ok(maintenance.sentToolResults<job.sentToolResults);
+  const chat=await probe('chat');
+  assert.equal(chat.window,786432);
+  assert.equal(chat.sentToolResults,evidence.length);
   assert.equal(catalogRequests,1);
-  assert.equal((await probe('job',{...backend,contextCatalog:undefined})).window,32768);
+  assert.equal((await probe('chat',{...backend,contextCatalog:undefined})).window,32768);
 });
 
 test('chat and jobs send supported reasoning effort on the native RelayPool request', async t => {

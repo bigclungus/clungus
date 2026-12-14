@@ -29,7 +29,7 @@ async function openRouterLimit(model: string): Promise<number | undefined> {
   return limit;
 }
 
-export async function reportedJobWindow(backend: Backend): Promise<number | undefined> {
+export async function reportedContextWindow(backend: Backend): Promise<number | undefined> {
   if (backend.contextCatalog === "openrouter" || backend.provider === "openrouter") {
     const reported = await openRouterLimit(backend.model.id);
     if (reported !== undefined) return reported;
