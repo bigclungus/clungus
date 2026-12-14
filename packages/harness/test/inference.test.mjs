@@ -9,7 +9,7 @@ import { InferenceCapacityError, InferenceQuotaError } from "../../../dist/packa
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { inferOnBackend, ModelOutputError } from "../../../dist/packages/harness/src/index.js";
+import { inferOnBackend, modelStep, ModelOutputError } from "../../../dist/packages/harness/src/index.js";
 
 function configure(t) {
   const directory = mkdtempSync(join(tmpdir(), "clungus-inference-"));
@@ -170,6 +170,25 @@ test("an explicit live model switch keeps the local maintenance and image routes
   rmSync(path + ".job-model");
   await decide("chat");
   assert.deepEqual(routed, ["pool:local:a", `pool:auto:${selection}`, "b", "pool:local:a", `pool:auto:${selection}`, "pool:local:a"]);
+});
+
+test("a configured-route chat turn keeps the Clungus RelayPool voice instead of the selected model", async t => {
+  configure(t)({voice:{...fixtures.a,model:"clungus-a3b-v5"}}, ["voice"], ["voice"], undefined, {voice:"clungus-chat"});
+  const path = process.env.CLUNGUS_INFERENCE_CONFIG;
+  writeFileSync(path + ".chat-model", "deepseek/deepseek-v4.1-flash-1214\n");
+  const routed = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    routed.push(JSON.parse(init.body).model);
+    return completion({content:"ok"}, "stop");
+  });
+  const turn = configuredRoute => modelStep({messages:[{role:"user",content:"hello"}], tools:[],
+    ...(configuredRoute && {configuredRoute:true})});
+  const configured = await turn(true);
+  assert.equal(configured.route.model, "clungus-a3b-v5");
+  assert.equal(configured.route.relayPool, "clungus-chat");
+  const selected = await turn(false);
+  assert.equal(selected.route.model, "deepseek/deepseek-v4.1-flash-1214");
+  assert.deepEqual(routed, ["pool:clungus-chat:clungus-a3b-v5", "pool:auto:deepseek/deepseek-v4.1-flash-1214"]);
 });
 
 test("the selected hosted model uses its published limits on the first request", async t => {

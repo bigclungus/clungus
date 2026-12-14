@@ -137,7 +137,7 @@ export function activitiesFor(
           if (kind==='chat' && ctx.info.workflowExecution)
             result.modelSource={runId:ctx.info.workflowExecution.runId,activityId:ctx.info.activityId}
           return result
-        }, images)
+        }, images, {configuredRoute: input.configuredRoute === true})
       } catch (error) {
         outcome = error instanceof Error ? error.constructor.name : 'error'
         if (error instanceof InferenceCapacityError)

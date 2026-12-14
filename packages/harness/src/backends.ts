@@ -24,7 +24,7 @@ export interface Backend {
   effort?: { model: string } & Partial<Record<Kind, ReasoningEffort | "default">>;
 }
 export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
-export interface LivePools extends Pools { maintenance: Backend[] }
+export interface LivePools extends Pools { configuredChat: Backend[]; maintenance: Backend[] }
 
 const hosted: Record<"openai" | "openrouter", Provider> = {
   openai: openaiProvider(), openrouter: openrouterProvider(),
@@ -239,8 +239,10 @@ export function readLivePools(singleEndpointSlots?: number): LivePools {
     if (maxTokens >= contextWindow) throw new InferenceConfigError(`${id}.maxTokens must leave room for model input`);
     return { ...backend, model: { ...backend.model, contextWindow, maxTokens }, explicitOutput: true };
   };
+  const chat = path ? selectedModel(path, "chat", pools.chat) : pools.chat;
   return {
-    chat: (path ? selectedModel(path, "chat", pools.chat) : pools.chat).map(applyLimits),
+    chat: chat.map(applyLimits),
+    configuredChat: pools.chat.map(applyLimits),
     job: (path ? selectedModel(path, "job", pools.job) : pools.job).map(applyLimits),
     vision: (path ? selectedModel(path, "vision", pools.vision, pools.chat.length === 1 ? pools.chat[0] : undefined) : pools.vision).map(applyLimits),
     maintenance: pools.job.map(applyLimits),

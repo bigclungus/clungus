@@ -29,6 +29,7 @@ import type { DiscordAction, DiscordActionActivities } from "../../discord/src/a
 import { bytes, excerpt, pack, repeatedNoticeDraft } from "./context.js";
 import { backgroundRequests, participationChoice, participationDecision, participationTranscript } from "./discord-participation.js";
 import { assembleRoomPrompt, prepareRoomPrompt } from "./room-memory.js";
+import { hasGodPrefix, stripGodPrefix } from "./god-route.js";
 import { terminalStatusQuery, terminalStatusReport } from "./terminal-status.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
 import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, shellTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
@@ -310,7 +311,15 @@ function waitingNotice(row: PendingEvent): string | undefined {
 }
 
 function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
-  const rows: PendingEvent[] = room.events;
+  const rawRows: PendingEvent[] = room.events;
+  // A [god] prefix selects the configured Clungus model and is not part of the request.
+  const entries = patched("discord-god-route-v1") ? rawRows.map(row => {
+    if (row.kind !== "inbound" || typeof row.content !== "string" || !hasGodPrefix(row.content))
+      return { row, god: false };
+    return { row: { ...row, content: stripGodPrefix(row.content) }, god: true };
+  }) : rawRows.map(row => ({ row, god: false }));
+  const rows = entries.map(entry => entry.row);
+  const godSeqs = new Set(entries.filter(entry => entry.god).map(entry => entry.row.seq));
   // Older loadRoom results replay with the original event formatting.
   const turnHeader = room.priorReplies === undefined ? "" :
     `Already processed through room seq ${room.cursor}. Your recent final reply excerpts (done means delivered):\n` +
@@ -322,7 +331,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     row.metadata?.recoveredFromDiscord === true && row.metadata.recoveryBatch === recoveryId
   ) && patched("coherent-discord-recovery-v1")) {
     return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
-      events: turnHeader + recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false,
+      events: turnHeader + recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false, godRoute: godSeqs.size > 0,
       humanOnly:rows.every(row=>row.kind==="inbound"),sources: rows.filter(row=>row.kind === "inbound").map(row=>row.seq) };
   }
   const events: string[] = [];
@@ -365,6 +374,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     ? participationTranscript(handled,room.memory.recent,room.memory.references) : undefined;
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
     recovered: false, canStaySilent, stopNotice, fallbackNotice, participation, requests, recordedWait,
+    godRoute: handled.some(row => godSeqs.has(row.seq)),
     currentAttachments,
     singlePlainMessage:handled.length===1 && handled[0]?.kind==="inbound" && !handled[0].metadata?.attachments?.length,
     humanOnly:handled.length>0 && handled.every(row=>row.kind==="inbound"),sources:requests.map(row=>row.seq) };
@@ -418,7 +428,7 @@ async function acknowledgeBackgroundWork(turn: WaitingTurn, jobs: JobInput[], re
   const prompt=batch.memory ? prepareRoomPrompt(batch.memory,[instructions],pinned,transcript,[])
     : {messages:pack([instructions,{role:"user",content:batch.context},...pinned],transcript),tools:[]};
   try {
-    const step=await model.modelStep({...prompt,purpose:"background_acknowledgement"});
+    const step=await model.modelStep({...prompt,purpose:"background_acknowledgement",...(batch.godRoute && {configuredRoute:true})});
     if (!step.calls.length && step.text.trim())
       return {text:step.text,servedModel:step.servedModel,modelSource:batch.humanOnly ? step.modelSource : undefined};
   } catch (error) {
@@ -452,7 +462,8 @@ async function handoffForeground(input:RoomInput,turn:WaitingTurn,reason:string,
   // Give the model the durable handoff receipt. Limit the status-only pass
   // independently so saturated inference cannot delay the acknowledgement.
   try {
-    const step=await CancellationScope.withTimeout(4_000,()=>model.modelStep({purpose:"foreground_handoff",tools:[],messages:[
+    const step=await CancellationScope.withTimeout(4_000,()=>model.modelStep({purpose:"foreground_handoff",
+      ...(turn.batch.godRoute && {configuredRoute:true}),tools:[],messages:[
       {role:"system",content:"Report this confirmed handoff to Discord in one short message. Include the exact job ID. Do not claim the work is complete."},
       {role:"user",content:receipt},
     ]}));
@@ -545,6 +556,7 @@ async function stopRoomJob(roomId: string, jobId: string): Promise<string> {
 
 async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward: Forward) {
   const {batch,exchanges} = turn;
+  const godRoute = batch.godRoute ? {configuredRoute:true} : {};
   if (turn.backgroundAcknowledgement) {
     await gate();
     const {jobs,reason}=turn.backgroundAcknowledgement;
@@ -571,7 +583,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       await gate();
       let selected:unknown;
       try {
-        const step=await model.modelStep(query.input);
+        const step=await model.modelStep({...query.input,...godRoute});
         const choice=step.calls.length===1 && step.calls[0];
         if (choice && choice.name==="select_status_subject") selected=choice.args.number;
       } catch (error) {
@@ -596,7 +608,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
   if (batch.participation && !turn.joined && !exchanges.length && patched("discord-group-participation-v1")) {
     await gate();
     try {
-      const choice = await model.modelStep(participationChoice(batch.participation));
+      const choice = await model.modelStep({...participationChoice(batch.participation),...godRoute});
       const call = choice.calls.length === 1 && choice.calls[0];
       if (call && call.name==="mark_addressee") {
         const decision = participationDecision(batch.participation,call.args);
@@ -679,7 +691,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
           [messages[2]!], exchanges, tools)
       : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
     if (turn.backgroundSources?.length===0 && !turn.foreground) prompt.tools = prompt.tools.filter(t=>t.name!=="start_job");
-    const infer=()=>model.modelStep({...prompt,...(managed && {round}),...(allowForeground && {foregroundRoomId:input.roomId})});
+    const infer=()=>model.modelStep({...prompt,...godRoute,...(managed && {round}),...(allowForeground && {foregroundRoomId:input.roomId})});
     let step:ModelStepResult;
     try {
       step=turn.reviewingStep ?? (turn.foreground
@@ -724,7 +736,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       }));
       const review = backgroundRequests(batch.requests,batch.memory.recent,batch.memory.references ?? [],proposals);
       try {
-        const classified = await model.modelStep(review);
+        const classified = await model.modelStep({...review,...godRoute});
         const call = classified.calls.length===1 && classified.calls[0];
         const assignments = call && call.name==="assign_work" && call.args.assignments;
         turn.backgroundSources = Array.isArray(assignments) ? batch.sources.filter(seq=>

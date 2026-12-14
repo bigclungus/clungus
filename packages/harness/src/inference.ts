@@ -5,6 +5,7 @@ import type { ModelStepResult } from "./index.js";
 interface Request {
   signal: AbortSignal;
   images: boolean;
+  configuredRoute?: boolean;
   work: (backend: Backend, signal: AbortSignal) => Promise<ModelStepResult>;
   resolve: (result: ModelStepResult) => void;
   reject: (reason: unknown) => void;
@@ -61,7 +62,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
 
   function candidate(kind: Priority, pools: LivePools, active: Map<string, {total:number; jobs:number}>) {
     if (!queues[kind].size) return;
-    const chatHosts = new Map(pools.chat.map(b => [b.capacityKey, b.slots]));
+    const chatHosts = new Map([...pools.chat, ...pools.configuredChat].map(b => [b.capacityKey, b.slots]));
     let chatCapacity = 0;
     let chatSlotsWithoutJobs = 0;
     for (const [host, slots] of chatHosts) {
@@ -85,7 +86,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
   }
 
   function members(kind: Priority, request: Request, pools: LivePools) {
-    return request.images ? pools.vision : pools[kind];
+    return request.images ? pools.vision : kind === "chat" && request.configuredRoute ? pools.configuredChat : pools[kind];
   }
 
   function rejectRequest(kind: Priority, request: Request, error: unknown) {
@@ -132,7 +133,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
             : new InferenceCapacityError(wait, pressure.get(cooldownKey(earliest))!.reason));
         }
       }
-      groups = new Map([...pools.chat, ...pools.job, ...pools.vision, ...pools.maintenance].map(b => [b.client.baseUrl!, b.capacityKey]));
+      groups = new Map([...pools.chat, ...pools.configuredChat, ...pools.job, ...pools.vision, ...pools.maintenance].map(b => [b.client.baseUrl!, b.capacityKey]));
       const active = new Map<string, {total:number; jobs:number}>();
       for (const slot of running) {
         // Regrouping or renaming live routes must not create a spare slot.
@@ -195,7 +196,8 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     }
   }
 
-  return function run(kind: Priority, signal: AbortSignal, work: Request["work"], images = false): Promise<ModelStepResult> {
+  return function run(kind: Priority, signal: AbortSignal, work: Request["work"], images = false,
+    options?: { configuredRoute?: boolean }): Promise<ModelStepResult> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const queue = queues[kind];
@@ -204,7 +206,8 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         if (!queues.chat.size && !queues.job.size && !queues.maintenance.size) clearTimeout(reload);
         reject(signal.reason);
       }
-      const request: Request = { signal, images, work, resolve, reject, stopListening: () => signal.removeEventListener("abort", cancel) };
+      const request: Request = { signal, images, ...(options?.configuredRoute && { configuredRoute: true }), work, resolve, reject,
+        stopListening: () => signal.removeEventListener("abort", cancel) };
       queue.add(request);
       signal.addEventListener("abort", cancel, { once: true });
       drain();

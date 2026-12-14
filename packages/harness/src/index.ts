@@ -28,6 +28,7 @@ export type HarnessMessage =
 
 export interface ModelStepInput {
   latestSteeringAtEnd?: boolean;
+  configuredRoute?: boolean;
   purpose?: "participation" | "background_requests" | "terminal_status" | "foreground_handoff" | "background_acknowledgement";
   round?: number;
   kind?: "chat" | "job" | "maintenance";
@@ -99,7 +100,8 @@ async function toPiMessage(message: HarnessMessage, model: Model<Api>,
 const directScheduler = createInferenceScheduler();
 
 export function modelStep(input: ModelStepInput, signal = new AbortController().signal): Promise<ModelStepResult> {
-  return directScheduler(input.kind ?? "chat", signal, backend => inferOnBackend(backend, input, signal));
+  return directScheduler(input.kind ?? "chat", signal, backend => inferOnBackend(backend, input, signal), false,
+    { configuredRoute: input.configuredRoute });
 }
 
 export async function inferOnBackend(backend: Backend, input: ModelStepInput, signal: AbortSignal,

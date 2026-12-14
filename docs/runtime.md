@@ -12,6 +12,8 @@ For recurring work, put the executable in the persistent workspace and use the r
 
 For a broken schedule, a shell-enabled job can call `inspect_temporal` with the schedule ID. It reads the live occurrence, retry state, and last activity failure. The harness keeps a small set of unresolved diagnostics with their original step numbers across prompt repacking and Temporal continuation. After a change, verify the actual run and its output. Job inference logs record window size, response reserve, and counts of tool results and diagnostic notes sent, without prompt text.
 
+A Discord message prefixed with `[god]` runs its chat turn on the configured chat RelayPool model instead of the live chat model selection. The prefix is stripped from the request.
+
 Chat and job inference on hosted models use 75% of the selected model's reported context for prompt packing. For a RelayPool endpoint that serves OpenRouter models, map its endpoint ID to `openrouter` in `inference.json.context-catalogs.json`, next to the inference config. The worker looks up the selected model's provider limits and uses its configured window when that lookup is unavailable. Maintenance uses its configured budget.
 
 ## Build and deploy from a job
