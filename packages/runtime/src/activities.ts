@@ -111,7 +111,7 @@ export function activitiesFor(
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           admitted = Date.now()
           endpoint = backend.id
-          const prefix = kind === 'chat' && input.purpose ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
+          const prefix = kind === 'chat' && input.purpose && input.purpose !== 'background_acknowledgement' ? [] : personaMessages(await readPersona(), {endpoint:backend.id,requestedModel:backend.model.id},
             kind === 'job' ? {workspace:restriction ? undefined : process.env.CLUNGUS_WORKSPACE, shellGuide:restriction ? undefined : shellGuide,
               fileTools:!restriction && input.tools.some(t=>isFileTool(t.name))} : undefined)
           if (restriction) prefix.push({ role: 'system', content: restriction + (kind==='job'

@@ -46,6 +46,9 @@ const foregroundRequest="foreground timeout fixture";
 const foregroundCommand="printf 'partial foreground work\\n' > foreground.txt; sleep 180 & echo $! > foreground.pid; wait";
 const verifyForegroundCommand="cat foreground.txt";
 const foregroundReceipt=Promise.withResolvers();
+const overnightRequest="clung did u dream anything useful";
+const overnightObjective="Check overnight dream runs";
+const overnightFinish=Promise.withResolvers();
 const working = new Set();
 const gate = Promise.withResolvers();
 const closing = Promise.withResolvers();
@@ -75,14 +78,36 @@ function modelResult(text, calls = []) {
 
 // The script selects known model actions. Model quality and Discord's live API are outside this smoke.
 async function modelStep({ messages, tools, roomLayout, purpose,jobRoomId,foregroundRoomId }) {
-  if (purpose==="foreground_handoff") {
-    const receipt=messages.at(-1).content;
-    assert.match(receipt,/one-minute foreground work limit/);
-    assert.match(receipt,/job .*\/foreground/);
-    foregroundReceipt.resolve(receipt);
-    return modelResult(receipt);
+  if (purpose==="background_acknowledgement") {
+    assert.deepEqual(tools,[]);
+    const receipt=JSON.parse(messages.find(m=>m.role==="user" && m.content.startsWith('{"backgroundJobs":')).content);
+    if (receipt.backgroundJobs[0].objective===foregroundRequest) {
+      assert.match(receipt.handoffReason,/one-minute foreground work limit/);
+      assert.match(receipt.backgroundJobs[0].jobId,/\/foreground$/);
+      const shell=messages.filter(m=>m.role==="tool" && m.name==="shell");
+      assert.deepEqual(shell.map(m=>m.id),["short","long","skipped"]);
+      assert.match(shell[0].content,/quick-foreground-proof/);
+      foregroundReceipt.resolve(receipt.backgroundJobs[0].jobId);
+      return modelResult("I’ve done the first check and will follow up when the rest finishes.");
+    }
+    if (receipt.backgroundJobs[0].objective===overnightObjective) {
+      assert.match(receipt.backgroundJobs[0].jobId,/\/foreground$/);
+      assert.ok(messages.some(m=>m.role==="user" && m.content.includes(overnightRequest)));
+      assert.ok(messages.some(m=>m.role==="tool" && m.name==="start_job" && m.content.includes(receipt.backgroundJobs[0].jobId)));
+      return modelResult("checking what happened overnight. i’ll report back.");
+    }
+    assert.deepEqual(receipt.backgroundJobs.map(j=>j.objective),["red report","blue report"]);
+    return modelResult("both jobs started");
   }
   const current=messages.filter(m=>m.role==="user").at(-1)?.content??"";
+  if (!jobRoomId && current.includes(overnightRequest) && foregroundRoomId && !messages.some(m=>m.role==="tool")) {
+    const sourceSeq=JSON.parse(current.split("\n").find(line=>line.startsWith("{") && line.includes(overnightRequest))).seq;
+    return modelResult("",[{name:"start_job",id:"overnight",args:{objective:overnightObjective,sourceSeq,followUpHere:true}}]);
+  }
+  if (jobRoomId && messages.some(m=>m.role==="user" && m.content===overnightObjective)) {
+    await overnightFinish.promise;
+    return modelResult("One overnight dream left a verified follow-up.");
+  }
   if (!jobRoomId && current.includes(foregroundRequest) && foregroundRoomId && !messages.some(m=>m.role==="tool")) {
     assert.ok(tools.some(t=>t.name==="write_file"));
     return modelResult("",[
@@ -391,23 +416,34 @@ try {
     }));
     await message(parent,"other thread during foreground");
     await until("unrelated room stays responsive",()=>heard(parent,"other thread during foreground"),15_000);
-    await until("one-minute handoff acknowledgement",()=>heard(thread,"one-minute foreground work limit"),78_000);
+    await until("model-written handoff acknowledgement",()=>heard(thread,"I’ve done the first check"),78_000);
     assert.ok(Date.now()-began>=59_000);
     const handoff=(await pool.query("SELECT job_id FROM clungus_jobs WHERE objective=$1",[foregroundRequest])).rows;
     assert.equal(handoff.length,1);
-    assert.match(await foregroundReceipt.promise,new RegExp(handoff[0].job_id));
+    assert.equal(await foregroundReceipt.promise,handoff[0].job_id);
     await until("job outcome",()=>heard(thread,"Verified and continued the foreground work."));
     assert.equal((await store.lookupJob(roomId,handoff[0].job_id)).status,"completed");
     assert.equal((await store.lookupJob(roomId,handoff[0].job_id)).threadRoomId,null);
     assert.equal((await pool.query("SELECT 1 FROM clungus_job_cards WHERE job_id=$1",[handoff[0].job_id])).rowCount,0);
     assert.equal(await running("foreground.pid"),false);
     await assert.rejects(readFile(join(shellDir,"ran-after-deadline")),{code:"ENOENT"});
+    await message(thread,overnightRequest);
+    await until("acknowledgement before background result",()=>heard(thread,"checking what happened overnight"));
+    assert.equal(heard(thread,"One overnight dream left a verified follow-up."),false);
+    const overnight=(await pool.query("SELECT job_id,thread_room_id FROM clungus_jobs WHERE objective=$1",[overnightObjective])).rows;
+    assert.equal(overnight.length,1);
+    assert.match(overnight[0].job_id,/\/foreground$/);
+    assert.equal(overnight[0].thread_room_id,null);
+    assert.equal((await pool.query("SELECT 1 FROM clungus_job_cards WHERE job_id=$1",[overnight[0].job_id])).rowCount,0);
+    overnightFinish.resolve();
+    await until("overnight findings in the original conversation",()=>heard(thread,"One overnight dream left a verified follow-up."));
     console.log("Passed the real foreground deadline, process teardown, partial-work handoff, model receipt, and normal job completion.");
   }
   console.log("Passed duplicate delivery, chat during a blocked shell, durable input waits, offline job steering, worker restart and thread-bound completion.");
 } finally {
   gate.resolve();
   finish.resolve();
+  overnightFinish.resolve();
   if (client) {
     for (const route of [thread, parent]) {
       await client.workflow.getHandle(`room:discord:${route.channelId}`).terminate("Smoke finished").catch(() => {});

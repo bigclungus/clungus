@@ -45,8 +45,8 @@ export const roomMemoryTools = [
 export const jobMemoryTools = [...recall, ...jobTools.slice(history.length)];
 
 export const startRequestedJob = tool("start_job",
-  "Start a background action or investigation requested by a current human message. Pass their desired result, explicit constraints, source references, and how to verify success. Leave implementation choices to the job unless a human specified them. Answer ordinary questions, jokes and status requests yourself. Use its sourceSeq. Deliverable is its 1-based position (normally 1); keep it stable. For an explicit retry, set retryOf to the failed job ID. Steer running work instead.",
-  { sourceSeq:{type:"integer"}, deliverable:{type:"integer"}, retryOf:text, objective:text }, ["objective","sourceSeq"]);
+  "Start a background action or investigation requested by a current human message. Pass their desired result, explicit constraints, source references, and how to verify success. Leave implementation choices to the job unless a human specified them. Answer ordinary questions, jokes and status requests yourself. For a single chat investigation that needs a later answer here, set followUpHere to true. Use its sourceSeq. Deliverable is its 1-based position (normally 1); keep it stable. For an explicit retry, set retryOf to the failed job ID. Steer running work instead.",
+  { sourceSeq:{type:"integer"}, deliverable:{type:"integer"}, followUpHere:{type:"boolean"}, retryOf:text, objective:text }, ["objective","sourceSeq"]);
 
 export const startThreadedJob = {
   ...startRequestedJob,
