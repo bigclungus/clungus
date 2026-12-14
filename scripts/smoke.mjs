@@ -47,7 +47,7 @@ const foregroundCommand="printf 'partial foreground work\\n' > foreground.txt; s
 const verifyForegroundCommand="cat foreground.txt";
 const foregroundReceipt=Promise.withResolvers();
 const overnightRequest="clung did u dream anything useful";
-const overnightObjective="Check overnight dream runs";
+const overnightObjective="Check recorded Clungus dream runs";
 const overnightFinish=Promise.withResolvers();
 const working = new Set();
 const gate = Promise.withResolvers();
@@ -90,21 +90,17 @@ async function modelStep({ messages, tools, roomLayout, purpose,jobRoomId,foregr
       foregroundReceipt.resolve(receipt.backgroundJobs[0].jobId);
       return modelResult("I’ve done the first check and will follow up when the rest finishes.");
     }
-    if (receipt.backgroundJobs[0].objective===overnightObjective) {
+    if (receipt.backgroundJobs[0].objective.startsWith(overnightObjective)) {
       assert.match(receipt.backgroundJobs[0].jobId,/\/foreground$/);
       assert.ok(messages.some(m=>m.role==="user" && m.content.includes(overnightRequest)));
-      assert.ok(messages.some(m=>m.role==="tool" && m.name==="start_job" && m.content.includes(receipt.backgroundJobs[0].jobId)));
+      assert.ok(!messages.some(m=>m.role==="tool"));
       return modelResult("checking what happened overnight. i’ll report back.");
     }
     assert.deepEqual(receipt.backgroundJobs.map(j=>j.objective),["red report","blue report"]);
     return modelResult("both jobs started");
   }
   const current=messages.filter(m=>m.role==="user").at(-1)?.content??"";
-  if (!jobRoomId && current.includes(overnightRequest) && foregroundRoomId && !messages.some(m=>m.role==="tool")) {
-    const sourceSeq=JSON.parse(current.split("\n").find(line=>line.startsWith("{") && line.includes(overnightRequest))).seq;
-    return modelResult("",[{name:"start_job",id:"overnight",args:{objective:overnightObjective,sourceSeq,followUpHere:true}}]);
-  }
-  if (jobRoomId && messages.some(m=>m.role==="user" && m.content===overnightObjective)) {
+  if (jobRoomId && messages.some(m=>m.role==="user" && m.content.startsWith(overnightObjective))) {
     await overnightFinish.promise;
     return modelResult("One overnight dream left a verified follow-up.");
   }
@@ -430,7 +426,7 @@ try {
     await message(thread,overnightRequest);
     await until("acknowledgement before background result",()=>heard(thread,"checking what happened overnight"));
     assert.equal(heard(thread,"One overnight dream left a verified follow-up."),false);
-    const overnight=(await pool.query("SELECT job_id,thread_room_id FROM clungus_jobs WHERE objective=$1",[overnightObjective])).rows;
+    const overnight=(await pool.query("SELECT job_id,thread_room_id FROM clungus_jobs WHERE objective LIKE $1",[overnightObjective+"%"])).rows;
     assert.equal(overnight.length,1);
     assert.match(overnight[0].job_id,/\/foreground$/);
     assert.equal(overnight[0].thread_room_id,null);

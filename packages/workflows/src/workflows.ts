@@ -353,7 +353,8 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   const waits = handled.map(waitingNotice);
   const recordedWait = !stopNotice && waits.length && waits.every(Boolean) ? waits.join("\n\n") : undefined;
   const requests = handled.filter(row=>row.kind==="inbound").map(row=>({
-    seq:row.seq,authorName:row.authorName,content:excerpt(row.content,1400)
+    seq:row.seq,authorName:row.authorName,content:excerpt(row.content,1400),
+    addressed:row.metadata?.addressedToClungus === true || row.repliesToClungus === true,
   }));
   const currentAttachments = handled.flatMap(row => row.kind !== "inbound" ? [] :
     (row.metadata?.attachments ?? []).flatMap(attachment => {
@@ -424,6 +425,16 @@ async function acknowledgeBackgroundWork(turn: WaitingTurn, jobs: JobInput[], re
   return "I’ve started checking and will follow up with what I find.";
 }
 
+async function startChatFollowUp(job: JobInput) {
+  try {
+    await startChild(JobWorkflow,{workflowId:jobWorkflowId(job.jobId),args:[job],taskQueue:"clungus-jobs",
+      parentClosePolicy:ParentClosePolicy.ABANDON,workflowIdReusePolicy:"REJECT_DUPLICATE"});
+  } catch (error) {
+    if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+  }
+  await db.jobState({...job,status:"running",detail:""});
+}
+
 async function handoffForeground(input:RoomInput,turn:WaitingTurn,reason:string,next?:string) {
   const work=turn.foreground!;
   const request=turn.batch.requests?.find(row=>row.seq===work.source)?.content ??
@@ -432,13 +443,7 @@ async function handoffForeground(input:RoomInput,turn:WaitingTurn,reason:string,
     previousResult:"Continue the same task from the shared workspace. Prior commands and receipts follow. "+
       "Keep completed work. A command interrupted or lacking a receipt may have made partial changes. Inspect its effects before retrying it.\n"+
       work.evidence.join("\n")+(next ? "\nSuggested next action from chat: "+headTail(next,800) : "")};
-  try {
-    await startChild(JobWorkflow,{workflowId:jobWorkflowId(job.jobId),args:[job],taskQueue:"clungus-jobs",
-      parentClosePolicy:ParentClosePolicy.ABANDON,workflowIdReusePolicy:"REJECT_DUPLICATE"});
-  } catch (error) {
-    if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
-  }
-  await db.jobState({...job,status:"running",detail:""});
+  await startChatFollowUp(job);
   if (patched("discord-model-background-ack-v1")) return acknowledgeBackgroundWork(turn,[job],reason);
   const receipt=reason+" The work moved to background job "+job.jobId+
     ". Track or steer it here using this job ID.";
@@ -541,6 +546,17 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
   if (batch.stopNotice) return batch.stopNotice;
   if (input.roomId.startsWith("discord:") && batch.recordedWait &&
     patched("discord-recorded-job-wait-notice-v1")) return batch.recordedWait;
+  const request=batch.singlePlainMessage ? batch.requests?.[0] : undefined;
+  if (request && input.roomId.startsWith("discord:") && !exchanges.length &&
+    (request.addressed || /\bclung(?:us)?\b/i.test(request.content)) && /\bdream(?:s|ed|t|ing)?\b/i.test(request.content) &&
+    /\b(?:last night|overnight|this morning|since yesterday|any(?:thing)? useful)\b/i.test(request.content) &&
+    /\b(?:what|did|check|find|show)\b/i.test(request.content) && patched("discord-dream-review-background-v1")) {
+    await gate();
+    const job:JobInput={...input,jobId:`${input.roomId}/${request.seq}/foreground`,
+      objective:"Check recorded Clungus dream runs and useful findings for this room. Use the requested period, or the most recent overnight run if none is specified. Report only verified findings. Original request: "+request.content};
+    await startChatFollowUp(job);
+    return acknowledgeBackgroundWork(turn,[job]);
+  }
   if (batch.singlePlainMessage && batch.memory && !turn.consideredTerminalStatus && !exchanges.length &&
     input.roomId.startsWith("discord:") && patched("discord-terminal-status-report-v1")) {
     const query=terminalStatusQuery(batch.requests![0]!.content,batch.memory.state,batch.memory.recent);
