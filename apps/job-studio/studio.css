@@ -28,6 +28,25 @@ button:disabled { cursor: default; opacity: .48; }
 button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 a { color: var(--accent); }
 [hidden] { display: none !important; }
+.compact-status { display: none; }
+.compact-view { overflow: hidden; }
+.compact-view .topbar, .compact-view #app, .compact-view .notice { display: none; }
+.compact-view .compact-status {
+  position: fixed; inset: 0; display: block; overflow: hidden;
+  padding: clamp(7px, 4vmin, 12px); background: radial-gradient(ellipse at top left,#39304e,#201d2c 65%);
+}
+.compact-state { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; color: var(--muted);
+  font: 10px/1.15 var(--mono); letter-spacing: .04em; text-transform: uppercase; }
+.compact-state.status-running { color: var(--accent); }
+.compact-state.status-waiting, .compact-state.status-needs_attention { color: var(--amber); }
+.compact-state.status-completed { color: var(--green); }
+.compact-state.status-failed { color: var(--red); }
+.compact-state .dot { width: 6px; height: 6px; }
+.compact-status h1, .compact-status p { max-width: min(100%, 150px); margin: 0; overflow-wrap: anywhere; }
+.compact-status h1 { font-size: clamp(12px, 10vmin, 16px); line-height: 1.13; font-weight: 720; letter-spacing: -.025em;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.compact-status p { margin-top: 5px; color: #c7bfd7; font-size: 10px; line-height: 1.2;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .topbar { height: 62px; padding: 0 26px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--stroke); background: #181820; }
 .brand { display: flex; align-items: center; gap: 11px; white-space: nowrap; }
 .brand-name { font-weight: 770; font-size: 18px; letter-spacing: -.65px; }

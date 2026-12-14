@@ -5,7 +5,9 @@ const app=byId('app')
 const params=new URLSearchParams(location.search)
 const sample=params.get('preview')==='1'
 const embedded=params.has('frame_id')
+const smallWindow=matchMedia('(max-width: 270px) and (max-height: 220px)')
 let sdk, token, room, selectedId, trace, selectedStep, control, updateTimer, noticeTimer
+let discordCompact=false, connectionKind='', connectionLabel='Connecting'
 let jobs=[], filter='all', search='', older=false, reading=false, changingJob=false, limit=0
 const jobStates={running:'Running',waiting:'Waiting',completed:'Completed',failed:'Failed',cancelled:'Cancelled',needs_attention:'Needs attention'}
 const filters=[['all','All steps'],['tool','Tools'],['inference','Inference'],['failed','Errors']]
@@ -37,9 +39,31 @@ function shortTitle(job) {
 }
 
 function status(kind,label) {
+  connectionKind=kind
+  connectionLabel=label
   byId('connection').className='connection '+kind
   byId('connection-label').textContent=label
+  renderCompact()
 }
+
+function renderCompact() {
+  const job=jobs.find(job=>job.id===selectedId)
+  byId('compact-state').className='compact-state'+(job ? ' status-'+job.status : '')
+  byId('compact-label').textContent=job ? (jobStates[job.status]??job.status) : connectionLabel
+  byId('compact-title').textContent=job ? shortTitle(job) : 'Job status'
+  byId('compact-phase').textContent=job
+    ? (connectionKind==='offline' ? connectionLabel : job.detail.split('\n',1)[0])
+    : (connectionKind==='live' ? 'No jobs here' : '')
+}
+
+function applyLayout() {
+  const compact=discordCompact||smallWindow.matches
+  document.body.classList.toggle('compact-view',compact)
+  if (compact&&byId('control').open) byId('control').close()
+}
+
+smallWindow.addEventListener('change',applyLayout)
+applyLayout()
 
 function showNotice(message) {
   const notice=byId('notice')
@@ -105,6 +129,7 @@ function renderList() {
 }
 
 function renderJob() {
+  renderCompact()
   const job=jobs.find(j=>j.id===selectedId)
   const workspace=byId('workspace')
   if (!job) {
@@ -219,7 +244,7 @@ async function page(action) {
 }
 
 async function refresh() {
-  if (reading || changingJob || document.visibilityState==='hidden') return
+  if (reading || changingJob || (document.visibilityState==='hidden'&&!discordCompact)) return
   reading=true
   const job=selectedId
   try {
@@ -243,6 +268,8 @@ async function refresh() {
     if (error.status===401||error.status===403) {
       clearInterval(updateTimer)
       token=undefined
+      jobs=[]
+      selectedId=undefined
       status('offline','Disconnected')
       landing('Disconnected',error.message,false)
     } else status('offline','Reconnecting')
@@ -308,9 +335,16 @@ async function main() {
       landing('Connect to Discord','Discord authorization for this Activity is still being configured.')
       return
     }
-    const {DiscordSDK}=await import('@discord/embedded-app-sdk')
+    const {Common,DiscordSDK,Events}=await import('@discord/embedded-app-sdk')
     sdk=new DiscordSDK(config.applicationId,{disableConsoleLogOverride:true})
     await sdk.ready()
+    const {PIP,GRID}=Common.LayoutModeTypeObject
+    // Discord can crop the Activity instead of resizing its underlying viewport.
+    // The layout event drives the view in that case, with a tiny-viewport fallback.
+    void sdk.subscribe(Events.ACTIVITY_LAYOUT_MODE_UPDATE,({layout_mode})=>{
+      discordCompact=layout_mode===PIP||layout_mode===GRID
+      applyLayout()
+    }).catch(()=>{})
     const {code}=await sdk.commands.authorize({client_id:config.applicationId,response_type:'code',state:crypto.randomUUID(),prompt:'none',scope:['identify']})
     const data=await api('session',{code,channelId:sdk.channelId,guildId:sdk.guildId})
     await sdk.commands.authenticate({access_token:data.accessToken})

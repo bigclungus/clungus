@@ -17,6 +17,11 @@
     <div class="connection" id="connection"><span class="dot"></span><span id="connection-label">Connecting</span></div>
   </header>
   <main id="app" aria-busy="true"><div class="state"><p>Loading job status…</p></div></main>
+  <section id="compact-status" class="compact-status" aria-label="Job status">
+    <div class="compact-state" id="compact-state"><span class="dot" aria-hidden="true"></span><span id="compact-label">Connecting</span></div>
+    <h1 id="compact-title">Job status</h1>
+    <p id="compact-phase"></p>
+  </section>
   <dialog id="control" class="control-dialog" aria-labelledby="control-title">
     <form id="control-form">
       <div class="dialog-heading"><h2 id="control-title"></h2><button class="icon-button" id="close-control" type="button" aria-label="Close">×</button></div>
