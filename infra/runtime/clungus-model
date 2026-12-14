@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto'
 
 const configPath = '/var/lib/clungus/config/inference.json'
 const relayHome = '/var/lib/clungus/relaypool'
-const roles = ['chat', 'job']
-const usage = 'Usage: clungus-model show | list | use {chat|job} {MODEL_ID|configured}'
+const roles = ['chat', 'job', 'vision']
+const usage = 'Usage: clungus-model show | list | use {chat|job|vision} {MODEL_ID|configured}'
 
 function read(path, fallback) {
   try { return readFileSync(path, 'utf8').trim() }
@@ -34,9 +34,9 @@ function main([command, role, model, ...extra]) {
       const model = config.endpoints[id].model
       return routing[id] ? `${model} via ${routing[id]}` : model
     }).join(', ')
-    for (const kind of [...roles, 'vision']) {
+    for (const kind of roles) {
       const configured = describe(config.pools[kind] ?? [])
-      const selected = roles.includes(kind) ? read(`${configPath}.${kind}-model`, '') : ''
+      const selected = read(`${configPath}.${kind}-model`, '')
       console.log(`${kind}\t${selected || configured}${selected ? ` (configured: ${configured})` : ''}`)
     }
     console.log(`maintenance\t${describe(config.pools.job)}`)
@@ -49,9 +49,10 @@ function main([command, role, model, ...extra]) {
     console.log(`${role} follows its configured model on the next request`)
     return
   }
-  const members = config.pools[role]
   const relayPools = JSON.parse(read(`${configPath}.relay-pools.json`, '{}'))
-  if (members.length !== 1 || !relayPools[members[0]]) throw Error(`${role} needs one configured RelayPool endpoint`)
+  const hasRelay = (members = []) => members.length === 1 && !!relayPools[members[0]]
+  if (!hasRelay(config.pools[role]) && !(role === 'vision' && hasRelay(config.pools.chat)))
+    throw Error(`${role} needs one configured RelayPool endpoint${role === 'vision' ? ' in vision or chat' : ''}`)
   if (!/^[\w./:+-]{1,160}$/.test(model) || model === 'auto' || model.startsWith('pool:') || !catalog().some(entry => entry.id === model)) {
     throw Error(`Model is not available in RelayPool: ${model}. Run clungus-model list.`)
   }

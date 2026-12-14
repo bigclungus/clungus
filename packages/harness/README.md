@@ -21,13 +21,15 @@ An optional sibling file, `<CLUNGUS_INFERENCE_CONFIG>.relay-pools.json`, maps co
 
 On the RelayPool VM, use `clungus-model show` to see which models Clungus requests and `sudo /opt/bin/clungus-model list` to list models on online RelayPool resources. Run `sudo /opt/bin/clungus-model use job MODEL_ID` or `sudo /opt/bin/clungus-model use chat MODEL_ID` to select an exact model for a role. Add models in RelayPool first. The change takes effect on the next model step. Run `sudo /opt/bin/clungus-model use job configured` to return to the configured job model. Chat uses the same command with `chat`.
 
-These selections require a single RelayPool endpoint per role, mapped by the sibling `.relay-pools.json` file. They keep that endpoint's context and concurrency settings. The chosen model uses its provider's reasoning defaults. Vision and background compaction continue using their configured routes. A hosted selection can receive conversation context and tool results for its role and incur provider charges.
+Chat and job selections require a single RelayPool endpoint per role, mapped by the sibling `.relay-pools.json` file. They keep that endpoint's context and concurrency settings. The chosen model uses its provider's reasoning defaults. Changing chat or jobs leaves vision and background compaction on their existing routes. A hosted selection can receive conversation context and tool results for its role and incur provider charges.
 
 ## Discord images
 
 `open_attachment` takes the source message's room sequence and, for multiple images, its filename or attachment ID. The gateway fetches the original message from Discord and downloads PNG, JPEG and GIF images on demand. For WebP, it requests a PNG rendition from Discord's media proxy. Postgres stores opened images alongside the room event. Temporal carries references and the inference activity loads the bytes just before calling Pi.
 
 Configure an optional `pools.vision` list of endpoint IDs for turns containing image tool results. OpenAI-compatible vision endpoints need `"images": true` and a fixed model that accepts image content parts with tools. On trashcan-ai, `qwen4-35b-a3b` uses the matching Qwen4 projector and a 1024-token per-image limit. Send this route directly to the Tailscale API. Ordinary chat and jobs can continue using RelayPool.
+
+Run `sudo /opt/bin/clungus-model use vision MODEL_ID` to switch image turns to an exact model advertised in RelayPool. Both the resource and its RelayPool route must accept image input. The override uses the configured vision RelayPool connection when there is one, or the configured chat RelayPool connection when vision normally uses a direct endpoint. `clungus-model show` displays the override, and `sudo /opt/bin/clungus-model use vision configured` restores the configured vision route.
 
 ## Inference scheduling
 

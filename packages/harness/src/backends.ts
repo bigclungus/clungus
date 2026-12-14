@@ -191,17 +191,22 @@ export function readPools(singleEndpointSlots?: number): Pools {
   return resolved;
 }
 
-function selectedModel(path: string, kind: Kind, backends: Backend[]): Backend[] {
+function selectedModel(path: string, kind: keyof Pools, backends: Backend[], fallbackRelay?: Backend): Backend[] {
   const model = optionalSettings(`${path}.${kind}-model`, "").trim();
   if (!model) return backends;
-  const [base] = backends;
-  if (backends.length !== 1 || !base?.relayPool || !/^[\w./:+-]{1,160}$/.test(model) || model === "auto" || model.startsWith("pool:")) {
+  const base = backends.length === 1 && backends[0]?.relayPool ? backends[0] : fallbackRelay;
+  if (!base?.relayPool || !/^[\w./:+-]{1,160}$/.test(model) || model === "auto" || model.startsWith("pool:")) {
     throw new InferenceConfigError(`The ${kind} model selection requires an exact model ID and one named RelayPool endpoint`);
   }
-  if (base.model.id === model) return backends;
+  const sameModel = base.model.id === model;
+  if (sameModel && kind !== "vision") return backends;
   // The exact selector can use any resource serving this model. Keep the
   // configured path for the same model so the usual device preference holds.
-  return [{ ...base, model: { ...base.model, id: model, name: model }, relayPool: "auto", modelSelection: true, effort: undefined }];
+  return [{
+    ...base,
+    model: { ...base.model, id: model, name: model, input: kind === "vision" ? ["text", "image"] : base.model.input },
+    ...(!sameModel && { relayPool: "auto", modelSelection: true, effort: undefined }),
+  }];
 }
 
 export function readLivePools(singleEndpointSlots?: number): LivePools {
@@ -210,7 +215,7 @@ export function readLivePools(singleEndpointSlots?: number): LivePools {
   return {
     chat: path ? selectedModel(path, "chat", pools.chat) : pools.chat,
     job: path ? selectedModel(path, "job", pools.job) : pools.job,
-    vision: pools.vision,
+    vision: path ? selectedModel(path, "vision", pools.vision, pools.chat.length === 1 ? pools.chat[0] : undefined) : pools.vision,
     maintenance: pools.job,
   };
 }

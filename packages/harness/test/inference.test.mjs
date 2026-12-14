@@ -23,6 +23,7 @@ function configure(t) {
     rmSync(path + ".relay-pools.json", {force:true});
     rmSync(path + ".chat-model", {force:true});
     rmSync(path + ".job-model", {force:true});
+    rmSync(path + ".vision-model", {force:true});
     rmdirSync(directory);
   });
   return (endpoints, chat, job = chat, vision, relayPools) => {
@@ -396,15 +397,16 @@ test("written tool calls get one fresh decision with the same available actions"
   assert.equal((await infer([])).text,example);
 });
 
-test("image tool results go to the explicit vision pool without blocking normal chat", async t => {
-  configure(t)({ ...fixtures, b: { ...fixtures.b, images: true, slots: 1 } }, ["a"], ["a"], ["b"]);
+test("image tool results follow the live vision selection without blocking normal chat", async t => {
+  configure(t)({ ...fixtures, b: { ...fixtures.b, images: true, slots: 1 } }, ["a"], ["a"], ["b"], {a:"local"});
   const run = createInferenceScheduler();
   const signal = AbortSignal.timeout(5000);
   const loaded = Promise.withResolvers();
   const finish = Promise.withResolvers();
+  const wire = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(String(url), "http://b.invalid/v1/chat/completions");
-    const { messages } = JSON.parse(options.body);
+    const { model, messages } = JSON.parse(options.body);
+    wire.push([new URL(url).hostname, model]);
     assert.ok(messages.some(m => m.role === "tool" && m.tool_call_id === "picked"));
     assert.ok(messages.some(m => m.role === "user" && Array.isArray(m.content) &&
       m.content.some(part => part.type === "image_url" && part.image_url.url === "data:image/png;base64,cGl4ZWxz")));
@@ -413,7 +415,7 @@ test("image tool results go to the explicit vision pool without blocking normal 
   const image = { roomId: "discord:123", seq: 1, attachmentId: "456" };
   const first = run("chat", signal, async () => { loaded.resolve(); return finish.promise; }, true);
   await loaded.promise;
-  const vision = run("job", signal, (endpoint, admitted) => inferOnBackend(endpoint, {
+  const inspect = () => run("job", signal, (endpoint, admitted) => inferOnBackend(endpoint, {
     tools,
     messages: [{ role: "user", content: "Inspect an attachment" },
       { role: "model", assistant: { role: "assistant", api: endpoint.model.api, model: endpoint.model.id,
@@ -423,12 +425,21 @@ test("image tool results go to the explicit vision pool without blocking normal 
     assert.deepEqual(ref, image);
     return { type: "image", mimeType: "image/png", data: "cGl4ZWxz" };
   }), true);
+  const vision = inspect();
   assert.equal(await run("chat", signal, async endpoint => endpoint.id), "a");
   finish.resolve("done");
   await first;
   const inspected = await vision;
   assert.equal(inspected.route.endpoint, "b");
   assert.equal(inspected.text, "yellow");
+  const path = process.env.CLUNGUS_INFERENCE_CONFIG + ".vision-model";
+  const model = "deepseek/deepseek-v4.1-flash-1017";
+  writeFileSync(path, model + "\n");
+  assert.equal((await inspect()).route.model, model);
+  assert.equal(await run("chat", signal, async endpoint => endpoint.model.id), "a");
+  rmSync(path);
+  assert.equal((await inspect()).route.endpoint, "b");
+  assert.deepEqual(wire, [["b.invalid", "b"], ["a.invalid", `pool:auto:${model}`], ["b.invalid", "b"]]);
 });
 
 test("an in-flight Responses tool turn can continue on OpenRouter and a private endpoint", async t => {
