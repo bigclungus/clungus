@@ -29,7 +29,7 @@ import type { DiscordAction, DiscordActionActivities } from "../../discord/src/a
 import { bytes, excerpt, pack, repeatedNoticeDraft } from "./context.js";
 import { backgroundRequests, participationChoice, participationDecision, participationTranscript } from "./discord-participation.js";
 import { assembleRoomPrompt, prepareRoomPrompt } from "./room-memory.js";
-import { hasGodPrefix, stripGodPrefix } from "./god-route.js";
+import { godPrompt, hasGodPrefix, stripGodPrefix } from "./god-route.js";
 import { terminalStatusQuery, terminalStatusReport } from "./terminal-status.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
 import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, shellTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
@@ -332,6 +332,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   ) && patched("coherent-discord-recovery-v1")) {
     return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
       events: turnHeader + recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false, godRoute: godSeqs.size > 0,
+      godTexts: rows.filter(row=>godSeqs.has(row.seq) && typeof row.content==="string").map(row=>row.content as string),
       humanOnly:rows.every(row=>row.kind==="inbound"),sources: rows.filter(row=>row.kind === "inbound").map(row=>row.seq) };
   }
   const events: string[] = [];
@@ -375,6 +376,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
     recovered: false, canStaySilent, stopNotice, fallbackNotice, participation, requests, recordedWait,
     godRoute: handled.some(row => godSeqs.has(row.seq)),
+    godTexts: handled.filter(row=>godSeqs.has(row.seq) && typeof row.content==="string").map(row=>row.content as string),
     currentAttachments,
     singlePlainMessage:handled.length===1 && handled[0]?.kind==="inbound" && !handled[0].metadata?.attachments?.length,
     humanOnly:handled.length>0 && handled.every(row=>row.kind==="inbound"),sources:requests.map(row=>row.seq) };
@@ -556,6 +558,12 @@ async function stopRoomJob(roomId: string, jobId: string): Promise<string> {
 
 async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward: Forward) {
   const {batch,exchanges} = turn;
+  // A [god] turn has zero context: the configured model gets the bare message text only.
+  if (batch.godRoute && patched("discord-god-bare-context-v1")) {
+    await gate();
+    const step = await model.modelStep({...godPrompt(batch.godTexts.join("\n")), configuredRoute:true});
+    return {text:step.text, servedModel:step.servedModel, modelSource:batch.humanOnly ? step.modelSource : undefined};
+  }
   const godRoute = batch.godRoute ? {configuredRoute:true} : {};
   if (turn.backgroundAcknowledgement) {
     await gate();

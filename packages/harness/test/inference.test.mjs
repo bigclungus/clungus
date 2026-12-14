@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { inferOnBackend, modelStep, ModelOutputError } from "../../../dist/packages/harness/src/index.js";
+import { godPrompt } from "../../../dist/packages/workflows/src/god-route.js";
 
 function configure(t) {
   const directory = mkdtempSync(join(tmpdir(), "clungus-inference-"));
@@ -189,6 +190,29 @@ test("a configured-route chat turn keeps the Clungus RelayPool voice instead of 
   const selected = await turn(false);
   assert.equal(selected.route.model, "deepseek/deepseek-v4.1-flash-1214");
   assert.deepEqual(routed, ["pool:clungus-chat:clungus-a3b-v5", "pool:auto:deepseek/deepseek-v4.1-flash-1214"]);
+});
+
+test("a [god] turn sends only the bare user message, with no system prompt, history or tools", async t => {
+  configure(t)({voice:{...fixtures.a,model:"clungus-a3b-v5"}}, ["voice"], ["voice"], undefined, {voice:"clungus-chat"});
+  const path = process.env.CLUNGUS_INFERENCE_CONFIG;
+  writeFileSync(path + ".chat-model", "deepseek/deepseek-v4.1-flash-1214\n");
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return completion({content:"hello"}, "stop");
+  });
+  const god = await modelStep({...godPrompt("what is hentai"), configuredRoute:true});
+  assert.equal(god.route.model, "clungus-a3b-v5");
+  assert.deepEqual(sent[0].messages, [{role:"user", content:"what is hentai"}]);
+  assert.equal(sent[0].tools === undefined || sent[0].tools.length === 0, true);
+  const normal = await modelStep({messages:[
+    {role:"system", content:"You are Clungus."},
+    {role:"user", content:"room history"},
+    {role:"user", content:"current events"},
+  ], tools:[{name:"stay_silent", description:"Say nothing.", parameters:{type:"object",properties:{},required:[],additionalProperties:false}}]});
+  assert.equal(normal.route.model, "deepseek/deepseek-v4.1-flash-1214");
+  assert.deepEqual(sent[1].messages.map(message => message.role), ["system","user","user"]);
+  assert.deepEqual(sent[1].tools.map(tool => tool.function?.name ?? tool.name), ["stay_silent"]);
 });
 
 test("the selected hosted model uses its published limits on the first request", async t => {

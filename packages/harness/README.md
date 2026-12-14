@@ -23,7 +23,7 @@ On the RelayPool VM, use `clungus-model show` to see which models Clungus reques
 
 Chat and job selections require a single RelayPool endpoint per role, mapped by the sibling `.relay-pools.json` file. They keep that endpoint's context and concurrency settings. The chosen model uses its provider's reasoning defaults. Changing chat or jobs leaves vision and background compaction on their existing routes. A hosted selection can receive conversation context and tool results for its role and incur provider charges.
 
-A chat model step with `configuredRoute: true` bypasses the live `.chat-model` selection and uses the configured chat pool. Discord messages prefixed `[god]` set this route, so that turn keeps the configured Clungus RelayPool model even while another chat model is selected; the prefix is stripped before the turn.
+A chat model step with `configuredRoute: true` bypasses the live `.chat-model` selection and uses the configured chat pool. Discord messages prefixed `[god]` set this route and carry zero context: after the prefix is stripped, the model step gets only one bare user message and no tools. The configured Clungus RelayPool model answers even while another chat model is selected.
 
 ## Discord images
 
