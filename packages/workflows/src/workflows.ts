@@ -496,7 +496,9 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
         const choice=step.calls.length===1 && step.calls[0];
         if (choice && choice.name==="select_status_subject") selected=choice.args.number;
       } catch (error) {
-        if (modelFailure(error)?.type!=="ModelOutputError") throw error;
+        const failure = modelFailure(error)?.type;
+        if (failure !== "ModelOutputError" && (isCancellation(error) || failure === "InferenceCapacity" ||
+          !patched("discord-terminal-status-optional-v1"))) throw error;
       }
       const job=typeof selected==="number" && Number.isSafeInteger(selected) && query.jobs[selected-1];
       if (job && (job.status==="failed" || job.status==="needs_attention")) {

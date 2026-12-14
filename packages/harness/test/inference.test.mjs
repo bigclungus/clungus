@@ -94,6 +94,26 @@ test("shared capacity, reservation, cancellation and replacement while queued", 
 
 const tools = [{ name: "read_label", description: "Read a label", parameters: { type: "object", properties: {} } }];
 
+test("single-tool classifiers ask for the named tool on Chat Completions", async t => {
+  configure(t)({relay:fixtures.a}, ["relay"], ["relay"], undefined, {relay:"chat"});
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const choice = JSON.parse(init.body).tool_choice;
+    requested.push(choice);
+    if (choice === "required") return new Response("Provider rejected required tool choice", {status:404});
+    return completion({tool_calls:[{index:0,id:"call_fixture",type:"function",function:{name:tools[0].name,arguments:"{}"}}]},"tool_calls");
+  });
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  for (const purpose of ["terminal_status", "background_requests"]) {
+    const result = await run("chat", signal, (backend, admitted) => inferOnBackend(backend,
+      {purpose, messages:[{role:"user",content:"Read the fixture label"}], tools}, admitted));
+    assert.equal(result.calls[0]?.name, tools[0].name);
+  }
+  const named = {type:"function", function:{name:tools[0].name}};
+  assert.deepEqual(requested, [named, named]);
+});
+
 test("named RelayPool selection follows voice model updates and leaves independent vision routing intact", async t => {
   const write = configure(t), run = createInferenceScheduler(), signal = AbortSignal.timeout(5000);
   const routed = [];

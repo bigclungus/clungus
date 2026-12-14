@@ -149,6 +149,10 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   if (new Set(tools.map((tool) => tool.name)).size !== tools.length) {
     throw new ModelOutputError("Each tool needs a unique name");
   }
+  const classifies = input.purpose === "background_requests" || input.purpose === "terminal_status";
+  const classifierTool = tools.length === 1 && model.api === "openai-completions" ? tools[0] : undefined;
+  // Some Chat Completions providers accept a named tool but reject "required".
+  const toolChoice = classifierTool ? { type: "function", function: { name: classifierTool.name } } : "required";
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
   let window = model.contextWindow;
@@ -174,7 +178,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
         if (typeof id === "string" && /^[\w./:+-]{1,160}$/.test(id) && id !== "auto" && !id.startsWith("pool:")) provenance.servedModel = id;
       },
       apiKey, maxRetries: 0, transport: "sse", signal, ...effort, ...(input.kind === "maintenance" && {maxTokens}),
-      ...((input.purpose === "background_requests" || input.purpose === "terminal_status") && {toolChoice:"required"}),
+      ...(classifies && {toolChoice}),
       fetch: async (request, init) => {
         const http = await globalThis.fetch(request, { ...init, redirect: "error" });
         // Some adapters return an assistant error before invoking onResponse.
