@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client, Connection } from "@temporalio/client";
+import { ApplicationFailure } from "@temporalio/common";
 import { bundleWorkflowCode, DefaultLogger, NativeConnection, Runtime, Worker } from "@temporalio/worker";
 import { Pool } from "pg";
 import { assertAllowed, initControl } from "../dist/packages/operator/src/control.js";
@@ -49,6 +50,7 @@ const foregroundReceipt=Promise.withResolvers();
 const overnightRequest="clung did u dream anything useful";
 const overnightObjective="Check recorded Clungus dream runs";
 const overnightFinish=Promise.withResolvers();
+let overnightAcknowledgements=0;
 const working = new Set();
 const gate = Promise.withResolvers();
 const closing = Promise.withResolvers();
@@ -94,6 +96,8 @@ async function modelStep({ messages, tools, roomLayout, purpose,jobRoomId,foregr
       assert.match(receipt.backgroundJobs[0].jobId,/\/foreground$/);
       assert.ok(messages.some(m=>m.role==="user" && m.content.includes(overnightRequest)));
       assert.ok(!messages.some(m=>m.role==="tool"));
+      if (++overnightAcknowledgements===1)
+        throw ApplicationFailure.nonRetryable("Temporarily full","InferenceCapacity",{retryAfterMs:2000});
       return modelResult("checking what happened overnight. i’ll report back.");
     }
     assert.deepEqual(receipt.backgroundJobs.map(j=>j.objective),["red report","blue report"]);
@@ -425,6 +429,7 @@ try {
     await assert.rejects(readFile(join(shellDir,"ran-after-deadline")),{code:"ENOENT"});
     await message(thread,overnightRequest);
     await until("acknowledgement before background result",()=>heard(thread,"checking what happened overnight"));
+    assert.equal(overnightAcknowledgements,2);
     assert.equal(heard(thread,"One overnight dream left a verified follow-up."),false);
     const overnight=(await pool.query("SELECT job_id,thread_room_id FROM clungus_jobs WHERE objective LIKE $1",[overnightObjective+"%"])).rows;
     assert.equal(overnight.length,1);
