@@ -151,6 +151,7 @@ function failureReply(error: unknown): string {
     case "InferenceQuota": return "I couldn't answer because the model provider's quota is exhausted.";
     case "InferenceRateLimit": return "The model provider rate-limited this request, so I couldn't finish my reply.";
     case "InferenceConfigError": return "I couldn't reach a configured model to answer this.";
+    case "VisionRouteError": return "I opened the Discord attachment, but RelayPool rejected image input on my current vision route.";
     case "ModelOutputError": return "The model returned an incomplete or invalid response, so I couldn't finish my reply.";
     default: return "I couldn't finish this reply.";
   }
@@ -354,10 +355,16 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
   const requests = handled.filter(row=>row.kind==="inbound").map(row=>({
     seq:row.seq,authorName:row.authorName,content:excerpt(row.content,1400)
   }));
+  const currentAttachments = handled.flatMap(row => row.kind !== "inbound" ? [] :
+    (row.metadata?.attachments ?? []).flatMap(attachment => {
+      const item = attachment as {id?:string;contentType?:string} | null;
+      return item?.contentType?.startsWith("image/") && typeof item.id === "string" ? [{seq: row.seq, id:item.id}] : [];
+    }));
   const participation = canStaySilent && room.memory && !handled.some(row=>row.metadata?.attachments?.length)
     ? participationTranscript(handled,room.memory.recent,room.memory.references) : undefined;
   return { cursor, context: excerpt(room.context, 6_000), events: turnHeader + events.join("\n"), memory: room.memory,
     recovered: false, canStaySilent, stopNotice, fallbackNotice, participation, requests, recordedWait,
+    currentAttachments,
     singlePlainMessage:handled.length===1 && handled[0]?.kind==="inbound" && !handled[0].metadata?.attachments?.length,
     humanOnly:handled.length>0 && handled.every(row=>row.kind==="inbound"),sources:requests.map(row=>row.seq) };
 }
@@ -454,6 +461,15 @@ function nextAttachmentPage(exchanges: HarnessMessage[][]) {
     if (page.source === "discord_attachment" && Number.isSafeInteger(page.nextOffset) && page.nextOffset > 0)
       return {seq:page.seq, offset:page.nextOffset, name:page.name, id:page.attachmentId};
   } catch { /* Earlier activity results were plain text. */ }
+}
+
+function newAttachmentIds(attachments: {seq:number; id:string}[], exchanges: HarnessMessage[][]) {
+  const available = new Set(attachments.map(({seq,id}) => JSON.stringify([seq,id])));
+  for (const block of exchanges) for (const message of block) if (message.role === "model") {
+    for (const call of message.assistant.content) if (call.type === "toolCall" && call.name === attachmentTool.name)
+      available.delete(JSON.stringify([call.arguments.seq,call.arguments.name]));
+  }
+  return available;
 }
 
 function searchResultAnchors(exchanges: HarnessMessage[][]): Set<string> {
@@ -567,8 +583,10 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
     if (liveJobs) tools = [...tools,jobStatusTool,jobHistoryTool];
     const searched = quick && exchanges.some(block=>block.some(m=>m.role==="tool" && lookupTools.has(m.name)));
     const nextPage = searched && !finishOnly && nextAttachmentPage(exchanges);
+    const attachmentIds = searched && !finishOnly && batch.currentAttachments?.length && patched("discord-current-image-id-followup-v1")
+      ? newAttachmentIds(batch.currentAttachments,exchanges) : undefined;
     const anchors = searched && !finishOnly && patched("verify-chat-search-result-v1") ? searchResultAnchors(exchanges) : undefined;
-    if (searched) tools = tools.filter(t=>!lookupTools.has(t.name) || (nextPage && t === attachmentTool) ||
+    if (searched) tools = tools.filter(t=>!lookupTools.has(t.name) || ((nextPage || attachmentIds?.size) && t === attachmentTool) ||
       (anchors?.size && t.name === "read_around"));
     if (batch.recovered) tools = [...tools, acknowledgeRecovery];
     const managed = patched("room-task-ownership-v1") && !!batch.sources;
@@ -701,6 +719,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       if (allowStop && call.name === stopJobTool.name) return stopRoomJob(input.roomId,requiredText(call.args,"jobId"));
       if (threadActions && call.name === createThreadTool.name) return (await openProgressThread(input.roomId,call.args)).receipt;
       if (quick && lookupTools.has(call.name)) {
+        const currentImage = call.name === attachmentTool.name &&
+          attachmentIds?.delete(JSON.stringify([call.args.seq,call.args.name]));
         const page = nextPage && call.name === attachmentTool.name && call.args.seq === nextPage.seq &&
           call.args.offset === nextPage.offset && [undefined,nextPage.name,nextPage.id].includes(call.args.name);
         const verifying = call.name === "read_around" && !!anchors?.size;
@@ -708,7 +728,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
         if (verifying && (!anchors.has(JSON.stringify([call.args.roomId ?? input.roomId,call.args.seq])) ||
           (radius !== 0 && radius !== 1 && radius !== 2)))
           throw new Error("Only a returned search hit can be opened here. Use its exact roomId and seq with radius 0–2.");
-        if (++lookups > (searched ? 1 : 2) || (searched && !page && !verifying))
+        if (!currentImage && (++lookups > (searched ? 1 : 2) || (searched && !page && !verifying)))
           throw new Error("Foreground lookup budget reached. Use the available evidence or delegate deeper investigation.");
       }
       if (liveJobs && call.name === jobStatusTool.name)

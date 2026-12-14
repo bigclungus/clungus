@@ -68,7 +68,7 @@ export const discordTools = [
 ];
 
 export const attachmentTool = tool("open_attachment",
-  "Read a Discord upload from its original message seq in this room. Images open as pixels. Text, code and logs return untrusted file contents; pass nextOffset as offset to read the next page. For multiple uploads specify the exact filename or attachment ID.",
+  "Read a Discord upload from its original message seq in this room. Images open as pixels. Text, code and logs return untrusted file contents; pass nextOffset as offset to read the next page. For multiple uploads specify their exact attachment IDs, especially when filenames repeat.",
   { seq: { type: "integer" }, name: text, offset:{type:"integer"} }, ["seq"]);
 
 export const replyToMessageTool = tool("reply_to_message",

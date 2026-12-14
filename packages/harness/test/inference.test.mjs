@@ -24,6 +24,7 @@ function configure(t) {
     rmSync(path + ".chat-model", {force:true});
     rmSync(path + ".job-model", {force:true});
     rmSync(path + ".vision-model", {force:true});
+    rmSync(path + ".model-limits.json", {force:true});
     rmdirSync(directory);
   });
   return (endpoints, chat, job = chat, vision, relayPools) => {
@@ -169,6 +170,28 @@ test("an explicit live model switch keeps the local maintenance and image routes
   rmSync(path + ".job-model");
   await decide("chat");
   assert.deepEqual(routed, ["pool:local:a", `pool:auto:${selection}`, "b", "pool:local:a", `pool:auto:${selection}`, "pool:local:a"]);
+});
+
+test("the selected hosted model uses its published limits on the first request", async t => {
+  configure(t)(fixtures, ["a"], ["a"], undefined, {a:"local"});
+  const path = process.env.CLUNGUS_INFERENCE_CONFIG;
+  const model = "deepseek/deepseek-v4.1-flash-1017";
+  writeFileSync(path + ".model-limits.json", JSON.stringify({ [model]: {contextWindow:262144,maxTokens:32768} }));
+  writeFileSync(path + ".job-model", model);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return completion({content:"ok"}, "stop");
+  });
+  const run = createInferenceScheduler();
+  const signal = AbortSignal.timeout(5000);
+  const turn = kind => run(kind, signal, (backend, admitted) => {
+    assert.equal(backend.model.contextWindow, kind === "job" ? 262144 : 32768);
+    return inferOnBackend(backend, {kind,messages:[{role:"user",content:"test"}],tools:[]}, admitted);
+  });
+  await turn("job");
+  await turn("chat");
+  assert.deepEqual(sent.map(body=>[body.model,body.max_tokens]), [[`pool:auto:${model}`,32768],["pool:local:a",undefined]]);
 });
 
 test("queued chat gets each shared slot before a job, including across relay aliases", async t => {

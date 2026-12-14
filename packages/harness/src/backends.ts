@@ -19,6 +19,7 @@ export interface Backend {
   tokenizer?: "llama.cpp";
   relayPool?: string;
   modelSelection?: boolean;
+  explicitOutput?: boolean;
   effort?: Partial<Record<Kind, ReasoningEffort | "default">>;
 }
 export interface Pools { chat: Backend[]; job: Backend[]; vision: Backend[] }
@@ -212,10 +213,24 @@ function selectedModel(path: string, kind: keyof Pools, backends: Backend[], fal
 export function readLivePools(singleEndpointSlots?: number): LivePools {
   const pools = readPools(singleEndpointSlots);
   const path = process.env.CLUNGUS_INFERENCE_CONFIG;
+  let limits: Record<string, unknown> = {};
+  if (path) {
+    try { limits = object(JSON.parse(optionalSettings(path + ".model-limits.json")), "RelayPool model limits"); }
+    catch { throw new InferenceConfigError(`Could not read valid RelayPool model limits (${path}.model-limits.json)`); }
+  }
+  const applyLimits = (backend: Backend): Backend => {
+    const id = backend.model.id;
+    if (!backend.relayPool || !Object.hasOwn(limits, id)) return backend;
+    const entry = object(limits[id], `limits for ${id}`, ["contextWindow", "maxTokens"]);
+    const contextWindow = positive(entry.contextWindow, `${id}.contextWindow`);
+    const maxTokens = positive(entry.maxTokens, `${id}.maxTokens`);
+    if (maxTokens >= contextWindow) throw new InferenceConfigError(`${id}.maxTokens must leave room for model input`);
+    return { ...backend, model: { ...backend.model, contextWindow, maxTokens }, explicitOutput: true };
+  };
   return {
-    chat: path ? selectedModel(path, "chat", pools.chat) : pools.chat,
-    job: path ? selectedModel(path, "job", pools.job) : pools.job,
-    vision: path ? selectedModel(path, "vision", pools.vision, pools.chat.length === 1 ? pools.chat[0] : undefined) : pools.vision,
-    maintenance: pools.job,
+    chat: (path ? selectedModel(path, "chat", pools.chat) : pools.chat).map(applyLimits),
+    job: (path ? selectedModel(path, "job", pools.job) : pools.job).map(applyLimits),
+    vision: (path ? selectedModel(path, "vision", pools.vision, pools.chat.length === 1 ? pools.chat[0] : undefined) : pools.vision).map(applyLimits),
+    maintenance: pools.job.map(applyLimits),
   };
 }

@@ -45,6 +45,7 @@ export interface ModelStepResult {
 }
 
 export class ModelOutputError extends Error {}
+export class VisionRouteError extends ModelOutputError {}
 
 export interface InferenceTiming {
   elapsedMs:number;
@@ -157,7 +158,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
   let window = model.contextWindow;
-  let requestedOutput = kind === "maintenance" ? maxTokens : undefined;
+  let requestedOutput = kind === "maintenance" || backend.explicitOutput ? maxTokens : undefined;
   let repacked = false;
   let assistant: AssistantMessage;
   const provenance: {servedModel?:string} = {};
@@ -235,6 +236,10 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
       const limit = providerLimit(response, assistant.errorMessage ?? "");
       if (limit) throw limit;
+      if (hasImages && backend.relayPool && response?.status === 400 &&
+        /shared resources accept text content parts only/i.test(assistant.errorMessage ?? "")) {
+        throw new VisionRouteError("RelayPool rejected image input on the selected vision route.");
+      }
       if (classifies && response && [400, 404, 422].includes(response.status))
         throw new ModelOutputError(`The provider rejected the classification request (HTTP ${response.status})`);
       if (backend.provider === "openai-compatible" && (response?.status === 400 || response?.status === 404) &&
