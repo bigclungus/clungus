@@ -5,8 +5,13 @@ import {
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import type { DreamActivities, Finding, Window } from './types.js'
 
-const data = proxyActivities<Omit<DreamActivities,'dreamPage'>>({
+const data = proxyActivities<Omit<DreamActivities,'dreamPage'|'dreamMemoryReview'>>({
   startToCloseTimeout: '45 seconds', retry: { maximumAttempts: 5 },
+})
+const memoryReviewer = proxyActivities<Pick<DreamActivities,'dreamMemoryReview'>>({
+  startToCloseTimeout: '8 minutes', heartbeatTimeout: '30 seconds',
+  scheduleToCloseTimeout: '45 minutes',
+  retry: { initialInterval: '5 seconds', maximumInterval: '2 minutes' },
 })
 const reviewer = proxyActivities<Pick<DreamActivities,'dreamPage'>>({
   startToCloseTimeout: '8 minutes', heartbeatTimeout: '30 seconds',
@@ -30,6 +35,10 @@ export async function DreamWorkflow(state?: { end: string; after: string; failed
   }
   if (rooms.length === 30) {
     await continueAsNew<typeof DreamWorkflow>({ end, after: rooms.at(-1)!, failed })
+  }
+  if (patched('dream-memory-files-v1')) {
+    const plan = await memoryReviewer.dreamMemoryReview(end)
+    await data.dreamMemoryCommit(plan)
   }
   if (failed) throw ApplicationFailure.nonRetryable(
     `${failed} room reviews failed. See child workflow histories.`, 'DreamRoomReviewFailed',

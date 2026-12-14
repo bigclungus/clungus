@@ -359,7 +359,9 @@ if ! id clungus >/dev/null 2>&1; then
 fi
 [[ $(id -u clungus) == "$uid_clungus" && $(getent passwd clungus | cut -d: -f6) == "$data/home" ]] || die "clungus account mismatch"
 install -d -o clungus -g clungus -m 0700 "$data"/{home,workspace,state,identity}
+install -d -o clungus -g clungus -m 0700 "$data/identity/memory"
 if [[ ! -e $data/identity/persona.md ]]; then install -o clungus -g clungus -m 0600 /dev/null "$data/identity/persona.md"; fi
+if [[ ! -e $data/identity/memory.md ]]; then install -o clungus -g clungus -m 0600 /dev/null "$data/identity/memory.md"; fi
 install -d -m 0700 "$data"/{postgres,private,tailscale}
 install -d -m 0700 -o 19052 -g 19052 "$data/temporal"
 install -d -m 0755 "$data/config"
