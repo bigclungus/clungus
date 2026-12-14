@@ -64,4 +64,13 @@ test('memory files live beside the voice document and update the injected index'
 
   applyMemoryPlan({ write: [], remove: [] });
   assert.equal(await readFile(pathToMemoryFile(), 'utf8'), index.text);
+
+  await writeFile(join(pathToMemoryDir(), 'manual.md'), '# Manual note\n');
+  await rm(join(pathToMemoryDir(), 'new.md'));
+  const refreshed = readMemoryIndex();
+  assert.match(refreshed.text, /\[manual\.md\]\(memory\/manual\.md\)/);
+  assert.ok(!refreshed.text.includes('new.md'));
+  assert.equal(await readFile(pathToMemoryFile(), 'utf8'), refreshed.text);
+  await rm(pathToMemoryFile());
+  assert.deepEqual(readMemoryIndex(), refreshed);
 });

@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import type { Pool } from 'pg'
 import { readLivePools } from '../../harness/src/backends.js'
 import { schemaVersion } from '../../storage/src/schema.js'
-import { checkMemoryIndex, pathToMemoryFile } from './memory.js'
+import { readMemoryIndex, pathToMemoryFile } from './memory.js'
 import { readPersona } from './persona.js'
 
 export class PreflightError extends Error {}
@@ -44,7 +44,7 @@ export async function preflight({ db, shell }: PreflightInput): Promise<void> {
   const persona = await readPersona()
   if (!persona.text.trim()) fail(`persona document is empty or missing (${personaPath()})`)
 
-  try { checkMemoryIndex() } catch (error) {
+  try { readMemoryIndex() } catch (error) {
     fail(`memory index: ${error instanceof Error ? error.message : String(error)}`)
   }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -45,8 +45,8 @@ test('startup preflight validates identity, memory index, dirs, config and schem
   process.env.CLUNGUS_WORKSPACE = workspace
 
   await writeFile(join(dir, 'memory.md'), '# stale index\n')
-  await assert.rejects(preflight({ db: fakeDb(), shell: true }), /memory index/)
-  applyMemoryPlan({ write: [], remove: [] })
+  await preflight({ db: fakeDb(), shell: true })
+  assert.match(await readFile(join(dir, 'memory.md'), 'utf8'), /\[topic\.md\]\(memory\/topic\.md\)/)
 
   await writeFile(process.env.CLUNGUS_PERSONA_FILE, '')
   await assert.rejects(preflight({ db: fakeDb(), shell: true }), /persona document is empty or missing/)

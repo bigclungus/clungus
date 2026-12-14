@@ -33,11 +33,7 @@ function digest(bytes: Buffer | string) {
 }
 
 export function readMemoryIndex(): MemorySnapshot {
-  let bytes: Buffer
-  try { bytes = readFileSync(pathToMemoryFile()) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { revision: digest(''), text: '' }
-    throw error
-  }
+  const bytes = Buffer.from(syncMemoryIndex(readMemoryNames()))
   const text = bytes.subarray(0, indexLimit).toString('utf8') + (bytes.length > indexLimit ? '\n[index truncated]\n' : '')
   return { revision: digest(bytes), text }
 }
@@ -55,7 +51,7 @@ export function memoryMessages(memory: MemorySnapshot): HarnessMessage[] {
   }]
 }
 
-export function readMemoryFiles(): MemoryFile[] {
+function readMemoryNames(): string[] {
   const directory = pathToMemoryDir()
   let entries
   try { entries = readdirSync(directory, { withFileTypes: true }) } catch (error) {
@@ -63,23 +59,24 @@ export function readMemoryFiles(): MemoryFile[] {
     throw error
   }
   return entries.filter(entry => entry.isFile() && fileName.test(entry.name))
-    .map(entry => ({ name: entry.name, text: readFileSync(join(directory, entry.name), 'utf8') }))
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(entry => entry.name).sort((a, b) => a.localeCompare(b))
 }
 
-export function checkMemoryIndex(): void {
-  const names = readMemoryFiles().map(file => file.name)
-  const expected = memoryIndexText(names)
+export function readMemoryFiles(): MemoryFile[] {
+  const directory = pathToMemoryDir()
+  return readMemoryNames().map(name => ({ name, text: readFileSync(join(directory, name), 'utf8') }))
+}
+
+function syncMemoryIndex(names: string[], createEmpty = false): string {
   const path = pathToMemoryFile()
   let actual: string | undefined
   try { actual = readFileSync(path, 'utf8') } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  if (actual === undefined) {
-    if (!names.length) return
-    throw new Error(`Memory index ${path} is missing for ${names.length} memory file(s)`)
-  }
-  if (actual !== expected) throw new Error(`Memory index ${path} does not match the memory files`)
+  if (actual === undefined && !names.length && !createEmpty) return ''
+  const expected = memoryIndexText(names)
+  if (actual !== expected) atomicWrite(path, expected)
+  return expected
 }
 
 export function validateMemoryPlan(value: unknown): MemoryPlan {
@@ -132,7 +129,7 @@ function atomicWrite(path: string, text: string) {
 
 export function applyMemoryPlan(value: unknown): MemoryReceipt {
   const plan = validateMemoryPlan(value)
-  const existing = readMemoryFiles().map(file => file.name)
+  const existing = readMemoryNames()
   const next = new Set(existing)
   for (const name of plan.remove) next.delete(name)
   for (const entry of plan.write) next.add(entry.name)
@@ -145,8 +142,7 @@ export function applyMemoryPlan(value: unknown): MemoryReceipt {
     }
   }
   for (const entry of plan.write) atomicWrite(join(directory, entry.name), entry.body + '\n')
-  const names = readMemoryFiles().map(file => file.name)
-  const index = memoryIndexText(names)
-  atomicWrite(pathToMemoryFile(), index)
+  const names = readMemoryNames()
+  const index = syncMemoryIndex(names, true)
   return { written: plan.write.map(entry => entry.name), removed, files: names.length, revision: digest(index) }
 }
