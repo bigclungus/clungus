@@ -150,9 +150,9 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     throw new ModelOutputError("Each tool needs a unique name");
   }
   const classifies = input.purpose === "background_requests" || input.purpose === "terminal_status";
-  const classifierTool = tools.length === 1 && model.api === "openai-completions" ? tools[0] : undefined;
-  // Some Chat Completions providers accept a named tool but reject "required".
-  const toolChoice = classifierTool ? { type: "function", function: { name: classifierTool.name } } : "required";
+  const classifierTool = classifies && tools.length === 1 && model.api === "openai-completions" ? tools[0] : undefined;
+  // Forced tool selection can exclude every upstream OpenRouter provider.
+  const toolChoice = classifierTool ? "auto" : "required";
   const outputLimit = backend.provider === "openai-compatible" ? model.maxTokens : Math.min(4096, model.maxTokens);
   const maxTokens = input.roomLayout ? Math.min(outputLimit, Math.floor(model.contextWindow / 2)) : outputLimit;
   let window = model.contextWindow;
@@ -169,6 +169,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     const hasImages = packed.messages.some(message => message.role === "tool" && message.image);
     const countRendered = input.roomLayout && !hasImages && backend.tokenizer === "llama.cpp";
     const rendered=roomMessagesForInference(packed);
+    if (classifierTool) rendered.unshift({ role: "system", content: `Return the result by calling ${classifierTool.name} exactly once.` });
     const context = normalizeContext({ messages: await Promise.all(rendered.map(message => toPiMessage(message, model, loadImage))), tools });
     let excess = 0;
     let response: ProviderResponse | undefined;
@@ -224,6 +225,8 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     if (assistant.stopReason === "error" && !assistant.content.some(block => block.type === "toolCall")) {
       const limit = providerLimit(response, assistant.errorMessage ?? "");
       if (limit) throw limit;
+      if (classifies && response && [400, 404, 422].includes(response.status))
+        throw new ModelOutputError(`The provider rejected the classification request (HTTP ${response.status})`);
       if (backend.provider === "openai-compatible" && (response?.status === 400 || response?.status === 404) &&
           /model.{0,180}(?:not found|does not exist)|model_not_found/i.test(assistant.errorMessage ?? "")) {
         let health = "model list unavailable";

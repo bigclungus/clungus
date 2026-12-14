@@ -94,24 +94,27 @@ test("shared capacity, reservation, cancellation and replacement while queued", 
 
 const tools = [{ name: "read_label", description: "Read a label", parameters: { type: "object", properties: {} } }];
 
-test("single-tool classifiers ask for the named tool on Chat Completions", async t => {
+test("single-tool classifiers can use a Chat Completions route without forced-tool support", async t => {
   configure(t)({relay:fixtures.a}, ["relay"], ["relay"], undefined, {relay:"chat"});
   const requested = [];
   t.mock.method(globalThis, "fetch", async (_url, init) => {
-    const choice = JSON.parse(init.body).tool_choice;
-    requested.push(choice);
-    if (choice === "required") return new Response("Provider rejected required tool choice", {status:404});
+    const payload = JSON.parse(init.body);
+    requested.push(payload.tool_choice);
+    assert.ok(payload.messages.some(message=>message.role==="system" && message.content.includes(tools[0].name)));
+    if (requested.length === 3 || payload.tool_choice !== "auto")
+      return new Response("Provider rejected this classifier", {status:404});
     return completion({tool_calls:[{index:0,id:"call_fixture",type:"function",function:{name:tools[0].name,arguments:"{}"}}]},"tool_calls");
   });
   const run = createInferenceScheduler();
   const signal = AbortSignal.timeout(5000);
+  const classify = purpose => run("chat", signal, (backend, admitted) => inferOnBackend(backend,
+    {purpose, messages:[{role:"user",content:"Read the fixture label"}], tools}, admitted));
   for (const purpose of ["terminal_status", "background_requests"]) {
-    const result = await run("chat", signal, (backend, admitted) => inferOnBackend(backend,
-      {purpose, messages:[{role:"user",content:"Read the fixture label"}], tools}, admitted));
+    const result = await classify(purpose);
     assert.equal(result.calls[0]?.name, tools[0].name);
   }
-  const named = {type:"function", function:{name:tools[0].name}};
-  assert.deepEqual(requested, [named, named]);
+  await assert.rejects(classify("terminal_status"), ModelOutputError);
+  assert.deepEqual(requested, ["auto", "auto", "auto"]);
 });
 
 test("named RelayPool selection follows voice model updates and leaves independent vision routing intact", async t => {
