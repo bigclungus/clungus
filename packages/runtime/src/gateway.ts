@@ -8,6 +8,7 @@ import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
 import { jobCardsService } from './job-cards.js'
+import { startJobStudio } from './job-studio.js'
 import { feedbackStore } from '../../storage/src/feedback.js'
 import { address, ids, namespace, openServices } from './services.js'
 
@@ -19,19 +20,29 @@ async function main() {
   let connection: Connection | undefined
   let actionConnection: NativeConnection | undefined
   let discord: Awaited<ReturnType<typeof startDiscord>> | undefined
+  let studio: Awaited<ReturnType<typeof startJobStudio>> | undefined
   let stopping = false
   const stop = () => { stopping = true }
   process.once('SIGTERM', stop)
   process.once('SIGINT', stop)
   try {
-    connection = await Connection.connect({ address })
+    connection = await Connection.connect({ address, channelArgs:{'grpc.max_receive_message_length':32*1024*1024} })
     const client = new Client({ connection, namespace })
-    const cards = jobCardsService(services.control, services.store, client, channelIds)
+    const studioSecret=process.env.DISCORD_ACTIVITY_CLIENT_SECRET
+    const launches=new Map<string,{card:string;until:number}>()
+    const activityEnabled=!!studioSecret && process.env.CLUNGUS_DISCORD_ACTIVITY_ENABLED==='true'
+    const cards = jobCardsService(services.control, services.store, client, channelIds,activityEnabled)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
       onCard: cards.interact,
+      ...(activityEnabled && {onStudioLaunch:(instance:string,card:string)=>{
+        launches.set(instance,{card,until:Date.now()+60*60_000})
+      }}),
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
+    if (discord.applicationId) studio=await startJobStudio({db:services.control,temporal:client,
+      applicationId:discord.applicationId,secret:activityEnabled ? studioSecret : undefined,
+      access:discord.studioAccess,interact:cards.interact,launches})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
       async createDiscordThread({roomId, seq, name, jobId}) {
@@ -134,6 +145,7 @@ async function main() {
     console.log('Discord gateway ready')
     await Promise.all([actionWorker.run().finally(stop), drain('wake'), drain('wake'), drain('send'), drain('send'), indicateTyping(), publishActivity(),cards.run(discord,()=>stopping)])
   } finally {
+    if (studio) await new Promise<void>(resolve=>studio!.close(()=>resolve()))
     await actionConnection?.close()
     try { await discord?.close() } finally {
       try { await connection?.close() } finally { await services.close() }

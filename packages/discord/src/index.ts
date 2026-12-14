@@ -1,11 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, Routes, type Message } from 'discord.js';
+import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, PermissionFlagsBits, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
 import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
-import { discordJobCards, type CardHandler } from './job-cards.js';
+import { discordJobCards, type CardHandler, type StudioLaunch } from './job-cards.js';
 import { feedbackInteractions, registerFeedback } from './feedback.js';
 import type { FeedbackStore } from '../../core/src/feedback.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
@@ -17,6 +17,7 @@ export interface DiscordOptions {
   onDelivery?: (route: Route, nonce: string, messageId: string) => Promise<void>;
   recovery?: RecoveryStore;
   onCard?: CardHandler;
+  onStudioLaunch?: StudioLaunch;
   feedback?: {guild:string; store:FeedbackStore};
 }
 
@@ -103,7 +104,7 @@ export function incoming(message: Message, allowed: Set<string>, botId: string |
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, feedback }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, onStudioLaunch, feedback }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -236,7 +237,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   client.on(Events.ClientReady, scan);
   client.on(Events.Error, error => console.error('Discord client error', error));
   client.on(Events.MessageCreate, receive);
-  const cards = discordJobCards(client,verifyRoute,onCard);
+  const cards = discordJobCards(client,verifyRoute,onCard,onStudioLaunch);
   const onFeedback=feedback && feedbackInteractions(client,feedback.guild,allowed,feedback.store);
   if (onFeedback) client.on(Events.InteractionCreate,onFeedback);
   const register=async () => {
@@ -270,6 +271,19 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     return channel;
   }
   return {
+    applicationId: client.application?.id ?? client.user?.id,
+    async studioAccess(route:Route,userId:string) {
+      const channel=await verifyRoute(route);
+      if (!('guild' in channel) || !channel.isTextBased() || !route.guildId) return;
+      const member=await channel.guild.members.fetch({user:userId,force:true,cache:false});
+      const permissions=channel.permissionsFor(member);
+      if (!permissions?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) return;
+      if (channel.type===ChannelType.PrivateThread && !permissions.has(PermissionFlagsBits.ManageThreads))
+        await channel.members.fetch({member:userId,force:true,cache:false});
+      const writable=channel.isThread() ? !channel.archived && !channel.locked &&
+        permissions.has(PermissionFlagsBits.SendMessagesInThreads) : permissions.has(PermissionFlagsBits.SendMessages);
+      return {writable,guildName:channel.guild.name,channelName:channel.name};
+    },
     publishCard:cards.publish,
     async createThread(route: Route, anchor: string, name: string, check: () => Promise<void>, signal: AbortSignal): Promise<Route> {
       const parent = await verifyRoute(route);

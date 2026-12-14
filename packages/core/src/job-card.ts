@@ -3,6 +3,14 @@ export interface CardStep {
   step?: number
   command: string
   outcome: string
+  kind?: 'inference' | 'tool'
+  startedAt?: string
+  elapsedMs?: number
+  model?: string
+  inputTokens?: number
+  outputTokens?: number
+  outputBytes?: number
+  exitCode?: number
 }
 
 export interface CardHistory {

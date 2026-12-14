@@ -25,7 +25,7 @@ const cardRows="SELECT c.id::text,c.room_id AS room,c.job_id AS job,c.message_id
   "r.route,d.route AS destination FROM clungus_job_cards c JOIN clungus_jobs j USING(room_id,job_id) "+
   "JOIN clungus_rooms r USING(room_id) JOIN clungus_rooms d ON d.room_id=coalesce(j.thread_room_id,j.room_id) "
 
-export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string[]) {
+export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string[],studio=false) {
   const admitted=(r:Route)=>allowed.includes(r.channelId) || !!r.parentId && allowed.includes(r.parentId)
 
   async function progressThread(row:CardRow,discord:DiscordCards) {
@@ -67,7 +67,7 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     await assertAllowed(db,'discord:'+route.channelId)
     const active=activeJob(row.status)
     const status=active && row.stopping ? 'stopping' : row.status
-    const version='2/'+row.version+'/'+status
+    const version=(studio?'studio/':'2/')+row.version+'/'+status
     if (row.message && row.rendered===version) return
     // Store the attempted creation before the network write; an uncertain send
     // can then be found by its stable button identity after any length of outage.
@@ -82,7 +82,7 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
     const view:CardView={id:row.id,objective:row.objective,status,steps,
       phase:status==='running' ? (history?.current ? (phase.match(/^Step \d+: /)?.[0]??'')+history.current : phase)
         : status==='waiting' ? phase.slice(0,230) : ''}
-    const fingerprint=createHash('sha256').update(JSON.stringify(view)).digest('hex')
+    const fingerprint=createHash('sha256').update(JSON.stringify(view)+(studio?'studio':'')).digest('hex')
     let message=row.message
     if (!message || row.fingerprint!==fingerprint) {
       if (!message && !row.attempted) await db.query('UPDATE clungus_job_cards SET attempted_at=now() WHERE id=$1',[row.id])
@@ -121,6 +121,7 @@ export function jobCardsService(db:Pool,store:Store,client:Client,allowed:string
         row.destination.guildId!==req.guildId || row.destination.channelId!==req.channelId ||
         !row.message || (req.action!=='page' && row.message!==req.messageId)) return 'This card is no longer attached to this job here.'
     if (req.action==='view' || req.action==='page') return jobCardHistory(client,db,row.job,req.runId,req.before,10)
+    if (req.action==='open') return 'launch'
     if (!activeJob(row.status)) return 'This job is already '+row.status.replaceAll('_',' ')+'.'
     await assertAllowed(db,row.room)
     await assertAllowed(db,'discord:'+req.channelId)

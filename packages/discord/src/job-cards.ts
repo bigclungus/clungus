@@ -5,7 +5,7 @@ import type { Route } from '../../core/src/types.js'
 import { discordDeliveryNonce } from '../../core/src/discord-nonce.js'
 import { activeJob, type CardHistory, type CardStep, type CardView } from '../../core/src/job-card.js'
 
-type Action = 'view'|'steer'|'submit'|'stop'|'page'
+type Action = 'view'|'steer'|'submit'|'stop'|'page'|'open'
 export interface CardRequest {
   id:string
   action:Action
@@ -18,6 +18,7 @@ export interface CardRequest {
   before?:number
 }
 export type CardHandler = (req:CardRequest)=>Promise<string|CardHistory>
+export type StudioLaunch = (instance:string,card:string)=>void
 
 const prefix='jc:'
 const key=(action:Action,id:string)=>prefix+action+':'+id
@@ -28,7 +29,7 @@ const safe=(text:string,max:number)=>{
 }
 const line=(s:CardStep)=>(s.step ? s.step+'. ' : '')+safe(s.command,100)+' · '+safe(s.outcome,25)
 
-export function cardPayload(view:CardView) {
+export function cardPayload(view:CardView, studio=false) {
   const open=activeJob(view.status)
   const label=view.status.replaceAll('_',' ')
   const color=view.status==='completed' ? 0x43a677 : view.status==='running' ? 0x6575da : view.status==='failed' ? 0xd35252 : 0xb98b47
@@ -40,20 +41,36 @@ export function cardPayload(view:CardView) {
     type:ComponentType.Container,accent_color:color,components:[
       {type:ComponentType.TextDisplay,content:content.join('\n\n')},
       {type:ComponentType.ActionRow,components:[button('view','View steps',ButtonStyle.Secondary),
-        button('steer','Steer',ButtonStyle.Primary,!open),button('stop','Stop',ButtonStyle.Danger,!open)]}
+        button('steer','Steer',ButtonStyle.Primary,!open),button('stop','Stop',ButtonStyle.Danger,!open),
+        ...(studio ? [button('open','Open studio',ButtonStyle.Secondary)] : [])]}
     ]}]}
 }
 
-export function discordJobCards(client:Client, verifyRoute:(route:Route)=>Promise<unknown>, handle?:CardHandler) {
+export function discordJobCards(client:Client, verifyRoute:(route:Route)=>Promise<unknown>, handle?:CardHandler, launched?:StudioLaunch) {
   async function onInteraction(i:Interaction) {
     if ((!i.isButton() && !i.isModalSubmit()) || !i.customId.startsWith(prefix) || !handle) return
-    const match=/^jc:(view|steer|submit|stop|page):([1-9]\d{0,18})(?::([0-9a-f-]{36}):(\d{1,10}))?$/.exec(i.customId)
+    const match=/^jc:(view|steer|submit|stop|page|open):([1-9]\d{0,18})(?::([0-9a-f-]{36}):(\d{1,10}))?$/.exec(i.customId)
     if (!match || !i.inGuild() || !i.channel?.isThread() || i.user.bot) return
     const action=match[1] as Action, id=match[2]!
     if (i.isModalSubmit() !== (action==='submit')) return
     const msg=i.message
     if (!msg || msg.author.id!==client.user?.id || (action==='page' && !msg.flags.has(MessageFlags.Ephemeral))) return
     try {
+      if (action==='open' && i.isButton()) {
+        if (!launched) {
+          await i.reply({content:'Job Studio is temporarily unavailable.',flags:MessageFlags.Ephemeral})
+          return
+        }
+        const result=await handle({id,action,guildId:i.guildId!,channelId:i.channelId!,messageId:msg.id,interactionId:i.id})
+        if (result!=='launch') {
+          await i.reply({content:'This card is no longer attached to this job here.',flags:MessageFlags.Ephemeral})
+          return
+        }
+        const reply=await i.launchActivity({withResponse:true})
+        const instance=reply.resource?.activityInstance?.id ?? reply.interaction.activityInstanceId
+        if (instance) launched(instance,id)
+        return
+      }
       if (['steer','submit','stop'].includes(action) && !i.memberPermissions?.has(PermissionFlagsBits.SendMessagesInThreads)) {
         await i.reply({content:'You need permission to send messages in this thread.',flags:MessageFlags.Ephemeral})
         return
@@ -91,7 +108,7 @@ export function discordJobCards(client:Client, verifyRoute:(route:Route)=>Promis
     async publish(route:Route,view:CardView,messageId:string|null,recoverSince:Date|null,editOnly=false) {
       if (!route.parentId || !route.guildId) throw new Error('A job card requires a progress thread.')
       await verifyRoute(route)
-      const channel=route.channelId,body=cardPayload(view)
+      const channel=route.channelId,body=cardPayload(view,!!launched)
       if (messageId) {
         try {
           await client.rest.patch(Routes.channelMessage(channel,messageId),{body})

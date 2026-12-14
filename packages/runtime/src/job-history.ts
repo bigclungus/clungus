@@ -123,7 +123,7 @@ function cardCommand(name:string,args:Record<string,unknown>) {
   return label==='shell' ? program || 'shell' : label
 }
 
-export async function jobCardHistory(client:Client,db:Pool,jobId:string,runId?:string,before?:number,limit=8):Promise<CardHistory> {
+export async function jobCardHistory(client:Client,db:Pool,jobId:string,runId?:string,before?:number,limit=8,studio=false):Promise<CardHistory> {
   return client.connection.withDeadline(Date.now()+6000,async()=>{
     let run = runId ? await archivedRun(db,jobId,runId) : undefined
     if (!run) {
@@ -138,21 +138,38 @@ export async function jobCardHistory(client:Client,db:Pool,jobId:string,runId?:s
     const pending=new Map<string,CardStep>()
     for (const e of run.events) {
       if (!e.activityId) continue
-      const input=e.data as {operationId?:string; args?:Record<string,unknown>}|undefined
-      if (e.event.startsWith('scheduled ') && (input?.args || e.event==='scheduled createDiscordThread' || e.event==='scheduled openDiscordImage')) {
+      const input=e.data as {operationId?:string; args?:Record<string,unknown>;round?:number}|undefined
+      if (studio && e.event==='requested inference') {
+        const step:CardStep={eventId:e.id,step:input?.round===undefined ? undefined : input.round+1,
+          command:'Model inference',outcome:'started',kind:'inference',startedAt:e.at}
+        steps.push(step)
+        pending.set(e.activityId,step)
+      } else if (e.event.startsWith('scheduled ') && (input?.args || e.event==='scheduled createDiscordThread' || e.event==='scheduled openDiscordImage')) {
         const number=/\/step\/(\d+)\/\d+$/.exec(input?.operationId??'')
-        const step={eventId:e.id,step:number ? Number(number[1])+1 : undefined,
-          command:cardCommand(e.event.slice(10),input?.args??{}),outcome:'started'}
+        const step:CardStep={eventId:e.id,step:number ? Number(number[1])+1 : undefined,
+          command:cardCommand(e.event.slice(10),input?.args??{}),outcome:'started',
+          ...(studio && {kind:'tool',startedAt:e.at})}
         steps.push(step)
         pending.set(e.activityId,step)
       } else {
         const step=pending.get(e.activityId)
         if (!step || !/^(returned|unsuccessful) /.test(e.event)) continue
         step.outcome=e.event.startsWith('unsuccessful') ? 'interrupted' : 'done'
+        if (step.startedAt) step.elapsedMs=Math.max(0,Date.parse(e.at)-Date.parse(step.startedAt))
+        if (step.kind==='inference' && e.event==='returned modelStep') {
+          const result=e.data as {route?:{model?:string};usage?:{input:number;cacheRead:number;cacheWrite:number;output:number}}
+          step.model=result.route?.model
+          if (result.usage) {
+            step.inputTokens=result.usage.input+result.usage.cacheRead+result.usage.cacheWrite
+            step.outputTokens=result.usage.output
+          }
+        }
         if (typeof e.data==='string') {
           try { const result=JSON.parse(e.data)
             if (Number.isInteger(result?.exitCode)) step.outcome='exit '+result.exitCode
             else if (result?.status==='failed') step.outcome='failed'
+            if (studio && Number.isInteger(result?.exitCode)) step.exitCode=result.exitCode
+            if (studio && typeof result?.output==='string') step.outputBytes=result.outputArchive?.totalBytes ?? Buffer.byteLength(result.output)
           } catch { /* Other tools return plain text. */ }
         }
         pending.delete(e.activityId)
@@ -254,7 +271,9 @@ async function fetchRun(client:Client,jobId:string,runId?:string) {
         if (!completed) { push('unsuccessful '+a.name,failure?.failure?.cause?.message??failure?.failure?.message??(e.activityTaskTimedOutEventAttributes?'timed out':'cancelled'),a.activityId); continue }
         if (a.type==='jobState' || a.type==='loadJobMemory' || a.type==='loadJobContext') continue
         const value=first(completed.result)
-        push('returned '+a.name,a.type==='modelStep' ? {text:value.text,calls:value.calls,route:value.route} : value,a.activityId)
+        const usage=a.type==='modelStep' ? value.assistant?.usage : undefined
+        push('returned '+a.name,a.type==='modelStep' ? {text:value.text,calls:value.calls,route:value.route,
+          ...(usage && {usage:{input:usage.input,cacheRead:usage.cacheRead,cacheWrite:usage.cacheWrite,output:usage.output}})} : value,a.activityId)
       } else if (e.workflowExecutionSignaledEventAttributes) {
         const signal=e.workflowExecutionSignaledEventAttributes
         push('signal '+signal.signalName,first(signal.input))

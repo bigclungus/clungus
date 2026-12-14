@@ -19,15 +19,20 @@ const server = http.createServer(async (req, res) => {
     }
     const [, name] = pathname.split('/')
     if (!slug.test(name)) return fail(404, 'Unknown app')
-    const [version] = (await readFile(root + '/routes/' + name, 'utf8')).trim().split(' ')
-    if (!release.test(version)) return fail(503, 'App unavailable')
     const tail = pathname.slice(name.length + 1)
     const search = query === undefined ? '' : '?' + query
     if (!tail) return res.writeHead(308, { location: '/' + name + '/' + search }).end()
     const headers = { ...req.headers, 'x-forwarded-prefix': '/' + name }
     delete headers.connection
     delete headers.upgrade
-    const upstream = http.request({ socketPath: root + '/sockets/' + version + '/http.sock',
+    // The authenticated studio is part of the gateway, outside the public app sandbox.
+    let destination = {hostname:'127.0.0.1',port:18781}
+    if (name !== 'job-studio') {
+      const [version] = (await readFile(root + '/routes/' + name, 'utf8')).trim().split(' ')
+      if (!release.test(version)) return fail(503, 'App unavailable')
+      destination = {socketPath:root + '/sockets/' + version + '/http.sock'}
+    }
+    const upstream = http.request({ ...destination,
       path: tail + search, method: req.method, headers }, reply => {
       res.writeHead(reply.statusCode, reply.headers)
       reply.on('error', () => res.destroy()).pipe(res)

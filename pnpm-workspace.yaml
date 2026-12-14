@@ -1,5 +1,6 @@
 allowBuilds:
   '@swc/core': false
+  esbuild: true
   protobufjs: false
 minimumReleaseAgeExclude:
   - '@earendil-works/pi-ai@1.9.1'

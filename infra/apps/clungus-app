@@ -6,6 +6,7 @@ units="$HOME/.config/systemd/user"
 verb=${1:-}
 name=${2:-}
 [[ $name =~ ^[a-z][a-z0-9-]{0,39}$ ]] || { echo 'Usage: clungus-app {publish NAME [DIR]|rollback NAME|remove NAME|status NAME}' >&2; exit 2; }
+[[ $name != job-studio ]] || { echo 'Job Studio is deployed with the Clungus gateway.' >&2; exit 2; }
 mkdir -p "$units" "$root"/{routes,releases,sockets,data,locks} "$root/data/$name"
 exec 9>"$root/locks/$name"
 flock 9
