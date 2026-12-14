@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { initControl } from '../../operator/src/control.js'
 import { Store } from '../../storage/src/index.js'
+import { preflight } from './preflight.js'
 
 export function ids(name: string): string[] {
   return (process.env[name] || '').split(',').map(value => value.trim()).filter(Boolean)
@@ -17,6 +18,7 @@ export async function openServices() {
   try {
     await initControl(control)
     await store.init()
+    await preflight({ db: control, shell: process.env.CLUNGUS_ENABLE_SHELL === 'true' })
   } catch (error) {
     await Promise.allSettled([control.end(), store.close()])
     throw error

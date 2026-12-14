@@ -67,6 +67,21 @@ export function readMemoryFiles(): MemoryFile[] {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
+export function checkMemoryIndex(): void {
+  const names = readMemoryFiles().map(file => file.name)
+  const expected = memoryIndexText(names)
+  const path = pathToMemoryFile()
+  let actual: string | undefined
+  try { actual = readFileSync(path, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  if (actual === undefined) {
+    if (!names.length) return
+    throw new Error(`Memory index ${path} is missing for ${names.length} memory file(s)`)
+  }
+  if (actual !== expected) throw new Error(`Memory index ${path} does not match the memory files`)
+}
+
 export function validateMemoryPlan(value: unknown): MemoryPlan {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid memory plan')
   const plan = value as { write?: unknown; remove?: unknown }
