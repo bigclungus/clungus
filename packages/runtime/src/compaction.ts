@@ -86,7 +86,7 @@ export function createCompactionActivities(store: Store, schedule: ReturnType<ty
       let records: ReturnType<typeof sourceRecord>[] = []
       try {
         const result = await schedule('maintenance', ctx.cancellationSignal, (backend, signal) => {
-          const output = Math.min(1536, backend.model.maxTokens, Math.floor(backend.model.contextWindow / 4))
+          const output = Math.min(backend.model.maxTokens, Math.floor(backend.model.contextWindow / 4))
           const input = compactionInput(batch, backend.model.contextWindow, output)
           records = input.records
           const limited = { ...backend, model: { ...backend.model, maxTokens: output } }
