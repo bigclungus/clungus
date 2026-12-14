@@ -10,7 +10,7 @@ export function ids(name: string): string[] {
 export const namespace = process.env.TEMPORAL_NAMESPACE || 'default'
 export const address = process.env.TEMPORAL_ADDRESS || '127.0.0.1:7233'
 
-export async function openServices() {
+export async function openServices(options: { preflight?: boolean } = {}) {
   const connectionString = process.env.DATABASE_URL
   if (!connectionString) throw new Error('Set DATABASE_URL before starting Clungus.')
   const control = new Pool({ connectionString, max: 4 })
@@ -18,7 +18,8 @@ export async function openServices() {
   try {
     await initControl(control)
     await store.init()
-    await preflight({ db: control, shell: process.env.CLUNGUS_ENABLE_SHELL === 'true' })
+    // The gateway account only reaches Postgres; the worker owns identity files.
+    if (options.preflight) await preflight({ db: control, shell: process.env.CLUNGUS_ENABLE_SHELL === 'true' })
   } catch (error) {
     await Promise.allSettled([control.end(), store.close()])
     throw error

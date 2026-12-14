@@ -34,7 +34,7 @@ async function registerBackgroundWork(name: string, connection: Connection, sign
 
 async function main() {
   const workflowBundle = await bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL('./workflows.js', import.meta.url)) })
-  const services = await openServices()
+  const services = await openServices({ preflight: true })
   let connection: NativeConnection | undefined
   let clientConnection: Connection | undefined
   const shutdown = new AbortController()
