@@ -18,7 +18,7 @@ function playlist(data:Buffer) {
 
 function snapshot(data:Buffer,includeRunId:boolean) {
   const state=JSON.parse(data.toString('utf8'))
-  const {actions,recent,target,inference,world}=state
+  const {actions,recent,target,inference,world,viewer}=state
   if (state.version!==1 || typeof state.goal!=='string' || !Array.isArray(actions) || !Array.isArray(recent))
     throw new Error('Invalid state')
   // Project only the scalar fields displayed by the HUD. No checkpoint, raw
@@ -32,13 +32,21 @@ function snapshot(data:Buffer,includeRunId:boolean) {
     return out
   }
   const display=(action:Record<string,unknown>)=>fields(action,'turn','index','label','status')
+  const item=(value:unknown)=>typeof value==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(value)
+  const inventory=world?.inventory && typeof world.inventory==='object' && !Array.isArray(world.inventory)
+    ? Object.fromEntries(Object.entries(world.inventory).filter(([id,n])=>
+      item(id) && typeof n==='number' && Number.isSafeInteger(n) && n>0 && n<=65536).slice(0,64))
+    : undefined
   return Buffer.from(JSON.stringify({
     ...fields(state,'version','seq','at','status','goal','currentGoal','turn'),
     ...(includeRunId && fields(state,'runId')),
     ...craftAgenda(state),
     target:typeof target?.item==='string' ? fields(target,'item','count','have') : undefined,
     inference:inference && fields(inference,'input','output','elapsedMs'),
-    world:world && fields(world,'hp','food','oxygen','time'),
+    world:world && {...fields(world,'hp','food','oxygen','time'),inventory,
+      held:item(world.held) ? world.held : undefined},
+    viewer:Number.isSafeInteger(viewer?.endedAt) && ['planning','active','retrying','complete','expired'].includes(viewer.status)
+      ? {...fields(viewer,'endedAt','status'),label:typeof viewer.label==='string' ? viewer.label.slice(0,100) : undefined} : undefined,
     actions:actions.slice(0,8).map(display), recent:recent.slice(0,12).map(display),
   }))
 }

@@ -6,13 +6,15 @@ Anyone can open [Watch Clungus](https://apps.clung.us/clungcraft/) without a Dis
 
 ## Viewer ideas
 
-The first suggestion starts a two-minute round. Each viewer gets one proposal (up to 100 characters) and one vote that they can switch. Proposing an idea votes for it. A unique leader with at least two votes wins. Ties and solo ideas expire. There are up to eight ideas and 2,048 votes per round.
+The first suggestion starts a one-minute round. A round already in progress keeps its original deadline across updates. Each viewer gets one proposal (up to 100 characters) and one vote that they can switch. Proposing an idea votes for it. A unique leader with at least two votes wins. Ties and solo ideas expire. There are up to eight ideas and 2,048 votes per round.
 
 The browser stores a random ID locally. The server stores a per-round hash with each ballot, clears ballots and proposals at close, and keeps the latest winner for five minutes. Short rate limits also apply by browser and network where available. Anonymous voting cannot guarantee one vote per person.
 
 The app saves rounds in `votes.sqlite` in its persistent data directory. It closes them even without a connected viewer. A win atomically replaces `steer.json` with a short suggestion, ID, count and timestamps. The [worker unit](../../vbox/clungus-craft-worker.service) points `CLUNGCRAFT_STEER_FILE` there. Deploy a Clungcraft worker with viewer idea support and the matching unit before enabling voting. Keep the unit in the private craft bundle on the work disk for rebuilds.
 
-Qwen can consider the latest unexpired winner once per mission at a safe planning boundary. The planner prioritizes the player's mission, cooldown and safety checks. It can decline an idea, and paused games stay paused. A winner displayed here means the idea was sent to the planner's inbox. It does not guarantee that the bot acted on it.
+The latest unexpired winner sets the active objective at the next safe batch boundary. Qwen chooses its steps. The five-minute limit applies to pickup. Once accepted, the objective survives replanning until the bot verifies the outcome, a newer vote wins or Discord steers the mission. Paused games stay paused. An explicit mission stop condition still applies.
+
+The panel matches the winning round to the bot's own status. A queued result has no matching receipt yet. In progress means the planner has selected an active step. Replanning means the plan needs another attempt. Plan finished means the game's observations or action receipts verified the plan. The expandable inventory shows item counts from the latest observation. The held item is marked when present.
 
 ## Build and publish
 

@@ -5,11 +5,15 @@ const template=`
     <div class="scene">
       <video muted playsinline autoplay aria-label="Clungus's first-person Minecraft view"></video>
       <div class="video-alert" role="status"><span></span><button class="button" hidden>Play video</button></div>
-      <aside class="hud" id="hud" aria-label="Mission and actions">
+      <aside class="hud" id="hud" aria-label="Mission, inventory and actions">
         <header><span id="mission-status"></span><span id="turn"></span></header>
         <h1 id="mission"></h1>
         <div class="target"><span></span><progress aria-label="Items gathered"></progress></div>
         <div class="goal"><h2 id="goal-label"></h2><strong id="subgoal"></strong><p id="focus"></p></div>
+        <section class="inventory" id="inventory" aria-label="Inventory" hidden>
+          <button id="bag-toggle" aria-expanded="false" aria-controls="bag">Inventory <span></span></button>
+          <ul id="bag"></ul>
+        </section>
         <details class="agenda" open><summary>Plan <span id="plan-count"></span></summary><ol id="checklist"></ol></details>
         <div class="queue"><h2>Action queue</h2><ol id="queue"></ol></div>
         <div class="history"><h2>Recent</h2><ol id="recent"></ol></div>
@@ -42,6 +46,48 @@ function rows(list,actions) {
   }))
 }
 
+// The collapsed inventory shows two items. Keep the held item first, then
+// the current target and supplies relevant to the active objective.
+export function inventoryRows({world,target,objective,currentGoal,goal}) {
+  const bag=world?.inventory
+  if (!bag || typeof bag!=='object' || Array.isArray(bag)) return
+  const focus=new Set((objective || currentGoal || goal || '').toLowerCase().match(/[a-z0-9]+/g))
+  function priority(id) {
+    if (id===world.held) return 4
+    if (id===target?.item) return 3
+    if (id.split('_').some(word=>word.length>=3 && focus.has(word))) return 2
+    return Number(/(_pickaxe|_ingot|^raw_iron|^diamond|^coal|^torch)$/.test(id))
+  }
+  return Object.entries(bag)
+    .filter(([id,n])=>/^[a-z][a-z0-9_]*$/.test(id) && Number.isSafeInteger(n) && n>0)
+    .sort(([a,x],[b,y])=>priority(b)-priority(a) || y-x || a.localeCompare(b))
+    .map(([id,count])=>({name:id[0].toUpperCase()+id.slice(1).replaceAll('_',' '),count,held:id===world.held}))
+}
+
+function renderInventory(root,state) {
+  const items=inventoryRows(state)
+  root.hidden=!items
+  if (!items) return
+  const button=root.querySelector('button')
+  button.disabled=items.length<=2
+  button.firstElementChild.textContent=items.length ? items.length+(items.length===1?' type':' types') : 'Empty'
+  root.querySelector('ul').replaceChildren(...items.map(({name,count,held})=>{
+    const row=document.createElement('li')
+    const label=document.createElement('span')
+    const amount=document.createElement('small')
+    label.textContent=name
+    amount.textContent='×'+count
+    row.append(label)
+    if (held) {
+      const hand=document.createElement('small')
+      hand.textContent='Held'
+      row.append(hand)
+    }
+    row.append(amount)
+    return row
+  }))
+}
+
 function render(root,state) {
   const get=id=>root.querySelector('#'+id)
   const {goal,currentGoal,objective,checklist=[],actions,recent,world,target,inference,status}=state
@@ -55,13 +101,15 @@ function render(root,state) {
     indicator.lastElementChild.max=target.count
     indicator.lastElementChild.value=target.have
   }
-  const purpose=objective && objective!==goal ? objective : undefined
+  const viewerGoal=state.viewer && ['planning','active','retrying'].includes(state.viewer.status) && state.viewer.label
+  const purpose=viewerGoal || (objective && objective!==goal ? objective : undefined)
   const focus=currentGoal && currentGoal!==goal && currentGoal!==purpose ? currentGoal : undefined
   get('subgoal').parentElement.hidden=!purpose && !focus
-  get('goal-label').textContent=purpose ? 'Objective' : 'Current goal'
+  get('goal-label').textContent=viewerGoal ? 'Viewer objective' : purpose ? 'Objective' : 'Current goal'
   get('subgoal').textContent=purpose || focus || ''
   get('focus').hidden=!purpose || !focus
   get('focus').textContent=purpose && focus ? 'Now · '+focus : ''
+  renderInventory(get('inventory'),state)
   get('plan-count').textContent=checklist.filter(step=>step.status==='done').length+' / '+checklist.length
   rows(get('checklist'),checklist)
   rows(get('queue'),actions)
@@ -90,11 +138,11 @@ export function mountWatch(root,{token,status,denied,presentation}) {
   }})
 }
 
-export function mountPublicWatch(root,status) {
+export function mountPublicWatch(root,status,onState) {
   const live=mediaPath()
   const presentation=new EventTarget()
   presentation.pip=false // No pending Discord layout event when this tab goes into the background.
-  return mountPlayer(root,{status,presentation,live,media:{
+  return mountPlayer(root,{status,onState,presentation,live,media:{
     loader:FetchLoader,
     fetchSetup({url},init) {
       if (!new URL(url).href.startsWith(live)) throw new Error('Unexpected media path')
@@ -103,7 +151,7 @@ export function mountPublicWatch(root,status) {
   }})
 }
 
-function mountPlayer(root,{status,denied,presentation,live,headers,media}) {
+function mountPlayer(root,{status,onState,denied,presentation,live,headers,media}) {
   root.innerHTML=template
   const find=selector=>root.querySelector(selector)
   const broadcast=find('.broadcast'), video=find('video')
@@ -123,6 +171,8 @@ function mountPlayer(root,{status,denied,presentation,live,headers,media}) {
   }
   overlay(!!presentation.hideHud)
   listen(toggle,'click',()=>overlay(!presentation.hideHud))
+  const bag=find('#bag-toggle')
+  listen(bag,'click',()=>bag.setAttribute('aria-expanded',String(bag.getAttribute('aria-expanded')!=='true')))
   expand.hidden=!document.fullscreenEnabled && !webkitFullscreen
   listen(expand,'click',async()=>{
     try {
@@ -285,12 +335,14 @@ function mountPlayer(root,{status,denied,presentation,live,headers,media}) {
       if (shown) {
         broadcast.classList.remove('unavailable')
         render(root,shown)
+        onState?.(shown)
       }
     } catch {
       if (signal.aborted) return
       broadcast.classList.add('unavailable')
       find('#telemetry').textContent='Waiting for mission'
       pending=[];shown=undefined
+      onState?.()
     } finally {
       clearTimeout(timeout)
       signal.removeEventListener('abort',abort)
@@ -302,6 +354,7 @@ function mountPlayer(root,{status,denied,presentation,live,headers,media}) {
     controller=undefined
     clearTimeout(poll)
     pending=[];shown=undefined
+    onState?.()
     broadcast.classList.add('unavailable')
   }
 

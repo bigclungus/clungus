@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createVotes, suggestionText } from './votes.mjs'
@@ -50,7 +51,7 @@ test('suggestions self-vote, votes switch without multiplying and overlapping re
   const {round} = await send()
   assert.deepEqual(await send(),{now:start,round,endsAt:null,minimum:2,suggestions:[],mine:null,canSuggest:false})
   const first = await send(alice,{round,text:'  Find    diamonds  '},200,{'cf-connecting-ip':ip})
-  assert.equal(first.endsAt,start+120_000)
+  assert.equal(first.endsAt,start+60_000)
   assert.equal(first.canSuggest,false)
   assert.deepEqual(first.suggestions,[{id:first.mine,text:'Find diamonds',votes:1}])
   await send(alice.toUpperCase(),{round,text:'New idea'},409)
@@ -74,7 +75,7 @@ test('a timer publishes only the unique leader and retains the winner across tie
   const {round} = await send(alice)
   const {mine:id,endsAt} = await send(alice,{round,text:'Plant trees'})
   await send(bob,{round,id})
-  tick(119_999)
+  tick(59_999)
   assert.equal(existsSync(target),false)
   tick(1)
   const previous = {id,text:'Plant trees',votes:2,endedAt:endsAt,expiresAt:endsAt+300_000}
@@ -91,14 +92,34 @@ test('a timer publishes only the unique leader and retains the winner across tie
     const item = await send(author,{round:next.round,text:author === alice ? 'Sail east' : 'Sail west'})
     await send(randomUUID(),{round:next.round,id:item.mine})
   }
-  tick(120_000)
+  tick(60_000)
   assert.deepEqual(winner(),previous)
   await send(alice,{round:(await send()).round,text:'Go fishing'})
-  tick(120_000)
-  assert.deepEqual((await send()).previous,previous)
   tick(60_000)
+  assert.deepEqual((await send()).previous,previous)
+  tick(previous.expiresAt-Date.now()-1)
+  assert.deepEqual(winner(),previous)
+  tick(1)
   assert.equal(existsSync(target),false)
   assert.equal('previous' in await send(),false)
+})
+
+test('a release change keeps the stored deadline and new rounds run for one minute',async t=>{
+  const {dir,open,tick} = setup(t)
+  const first = open()
+  const {round} = await first.send()
+  const {mine:id} = await first.send(alice,{round,text:'Build a bridge'})
+  first.close()
+  // Simulate a round that still has 90 seconds remaining at the upgrade.
+  const db = new DatabaseSync(join(dir,'votes.sqlite'))
+  try { db.prepare('UPDATE poll SET endsAt=?').run(start+90_000) } finally { db.close() }
+  const {send} = open()
+  tick(60_000)
+  assert.equal((await send(bob,{round,id})).endsAt,start+90_000)
+  tick(30_000)
+  const next = await send()
+  assert.equal(next.previous.id,id)
+  assert.equal((await send(alice,{round:next.round,text:'Find a river'})).endsAt,Date.now()+60_000)
 })
 
 test('restart preserves the deadline and never revives a winner that expired during downtime',async t=>{
@@ -112,14 +133,14 @@ test('restart preserves the deadline and never revives a winner that expired dur
   assert.equal((await second.send(alice)).mine,id)
   assert.equal((await second.send(bob,{round,id})).endsAt,endsAt)
   second.close()
-  tick(110_000)
+  tick(endsAt-Date.now()+20_000)
   const third = open()
   assert.equal(winner().endedAt,endsAt)
   const next = (await third.send()).round
   const idea = await third.send(bob,{round:next,text:'Build a bridge'})
   await third.send(alice,{round:next,id:idea.mine})
   third.close()
-  tick(420_000)
+  tick(idea.endsAt-Date.now()+300_000)
   const last = open()
   assert.equal(existsSync(target),false)
   assert.equal('previous' in await last.send(),false)
@@ -132,7 +153,7 @@ test('failed atomic publication retries the original result with the original ex
   const {mine:id,endsAt} = await send(alice,{round,text:'Find sheep'})
   await send(bob,{round,id})
   mkdirSync(target)
-  tick(120_000)
+  tick(60_000)
   await send(undefined,undefined,503)
   rmSync(target,{recursive:true})
   tick(1000)

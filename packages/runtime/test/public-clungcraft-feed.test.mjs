@@ -7,7 +7,9 @@ import { createPublicFeed } from '../../../dist/packages/runtime/src/public-clun
 const origin = 'http://127.0.0.1:8766'
 const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.00,\n123.ts\n'
 const state = {
-  version:1, seq:2, runId:'internal', goal:'Find the coast', world:{hp:20,pos:[1,2,3]},
+  version:1, seq:2, runId:'internal', goal:'Find the coast', world:{hp:20,pos:[1,2,3],held:'stone_pickaxe',
+    inventory:{cobblestone:141,stone_pickaxe:1,slot:{internal:'secret'},'bad id':2,dirt:-1,planks:0.5}},
+  viewer:{endedAt:1234,status:'active',text:'untrusted',private:'secret'},
   checklist:[{label:'Sail west',status:'active',private:'secret'}],
   actions:[{label:'Walk',command:'internal',status:'running'}], recent:[],
 }
@@ -62,7 +64,8 @@ test('HTTP responses expose only the HUD projection and media, without credentia
   assert.equal(view.headers.get('cache-control'),'no-store')
   assert.equal(view.headers.get('content-type'),'application/json')
   assert.deepEqual(await view.json(),{
-    version:1, seq:2, goal:state.goal, world:{hp:20}, recent:[],
+    version:1, seq:2, goal:state.goal, world:{hp:20,held:'stone_pickaxe',inventory:{cobblestone:141,stone_pickaxe:1}}, recent:[],
+    viewer:{endedAt:1234,status:'active'},
     checklist:[{label:'Sail west',status:'active'}], actions:[{label:'Walk',status:'running'}],
   })
   const head = await fetch(base+'/state',{method:'HEAD'})

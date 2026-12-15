@@ -7,7 +7,7 @@ const panel=`
       <span>–:––</span>
     </span>
   </header>
-  <p class="vote-rule">Clungus considers the top idea if it has <strong>2+ votes</strong> and a clear lead.</p>
+  <p class="vote-rule">A clear winner with <strong>2+ votes</strong> sets Clungus’s next objective.</p>
   <form autocomplete="off">
     <textarea rows="2" maxlength="100" required aria-label="Suggest a Minecraft idea" placeholder="What should Clungus try?" enterkeyhint="send"></textarea>
     <div class="vote-submit"><span>0 / 100</span><button class="button" type="submit" disabled>Suggest &amp; vote</button></div>
@@ -16,9 +16,22 @@ const panel=`
   <div class="vote-prompt"></div>
   <ul aria-label="Vote for one idea"></ul>
   <footer hidden>
-    <div><strong>Sent to Clungus</strong><span></span></div>
+    <div><strong role="status"></strong><span></span></div>
     <p dir="auto"></p>
+    <p class="winner-focus" hidden></p>
   </footer>`
+
+// The vote feed and the camera-aligned HUD arrive independently. A previous
+// round's acknowledgment must never make a newer idea look accepted.
+export function winnerProgress(winner,snapshot) {
+  const receipt=snapshot?.viewer
+  const labels={planning:'Planning',active:'In progress',retrying:'Replanning',complete:'Plan finished',expired:'Expired'}
+  const matched=Number.isFinite(receipt?.endedAt) && receipt.endedAt===winner.endedAt
+  const status=matched && Object.hasOwn(labels,receipt.status) ? receipt.status : 'queued'
+  const objective=status==='active' && snapshot.objective?.trim()
+  const focus=objective && objective.toLowerCase()!==winner.text.toLowerCase() ? 'Now · '+objective : ''
+  return {status,label:labels[status] ?? 'Winner queued',focus}
+}
 
 function viewerId() {
   const key='clungcraft.viewer'
@@ -54,6 +67,16 @@ export function mountVotes(watch) {
   watch.classList.add('with-votes')
 
   let state, synced, pending, poll, ticker, away=false, failed=false, feedback=''
+  let snapshot
+  function updateWinner() {
+    if (!state?.previous || previous.hidden) return
+    const {status,label,focus}=winnerProgress(state.previous,snapshot)
+    previous.dataset.status=status
+    const badge=find('footer strong'), detail=find('.winner-focus')
+    if (badge.textContent!==label) badge.textContent=label
+    if (detail.textContent!==focus) detail.textContent=focus
+    detail.hidden=!focus
+  }
   const now=()=>state.now+performance.now()-synced
   const closed=()=>state?.endsAt!=null && now()>=state.endsAt
   const blocked=()=>!state || closed() || failed || pending?.posting
@@ -70,7 +93,7 @@ export function mountVotes(watch) {
   }
   function tick() {
     if (!state) return
-    const seconds=state.endsAt===null ? 120 : Math.max(0,Math.ceil((state.endsAt-now())/1000))
+    const seconds=state.endsAt===null ? 60 : Math.max(0,Math.ceil((state.endsAt-now())/1000))
     clock.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
     section.classList.toggle('open',state.endsAt!==null)
     section.classList.toggle('ending',seconds<=15)
@@ -82,7 +105,7 @@ export function mountVotes(watch) {
     synced=performance.now()
     const {mine,suggestions,previous:winner}=data
     prompt.textContent=suggestions.length ? (mine?'Select another idea to switch votes.':'Select an idea to vote.') :
-      'The first idea starts a 2-minute vote.'
+      'The first idea starts a one-minute vote.'
     // Keep the buttons in place through refreshes so keyboard focus and
     // pointer targets stay on the same idea as the counts change.
     const remaining=new Map(suggestions.map(idea=>[idea.id,idea]))
@@ -113,6 +136,7 @@ export function mountVotes(watch) {
     if (winner) {
       find('footer p').textContent=winner.text
       find('footer span').textContent=winner.votes+' votes'
+      updateWinner()
     }
     tick()
   }
@@ -186,4 +210,5 @@ export function mountVotes(watch) {
   window.addEventListener('pageshow',()=>{away=false;layout()})
   window.addEventListener('online',()=>{if (ticker) void request()})
   layout()
+  return next=>{snapshot=next;updateWinner()}
 }

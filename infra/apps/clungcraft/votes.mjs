@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const duration = 120_000, lifetime = 300_000, minimum = 2
+const duration = 60_000, lifetime = 300_000, minimum = 2
 const maxIdeas = 8, maxViewers = 2048
 
 // Only an in-game idea. The planner must still treat natural language as
