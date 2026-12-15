@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url'
+import { randomUUID } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, Connection } from '@temporalio/client'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import {
-  craftControl, craftStatus, craftUpdates,
+  craftControl, craftStatus, craftUpdates, craftSteer,
   type CraftRequest, type CraftSnapshot, type Mission,
 } from '../../workflows/src/clungcraft.js'
 import { craftActivities, loadCraftAdapter } from './clungcraft-activities.js'
@@ -13,6 +14,7 @@ import { address, namespace } from './temporal-config.js'
 const help = `pnpm craft worker [--host HOST --username BOT --port 25565] [--context 1024] [--url URL --model ID] [--relay-pool NAME]
 pnpm craft start --goal "Make a stone pickaxe" [--until stone_pickaxe=1 | --until dawn] [--turns N] [--wait]
 pnpm craft status | pause | resume | stop
+pnpm craft steer --goal "Build a shelter near @home"
 pnpm craft overlay [--port 8765]
 
 Use TEMPORAL_ADDRESS and TEMPORAL_NAMESPACE for Temporal. CLUNGCRAFT_BOT selects one
@@ -90,7 +92,7 @@ async function main() {
   } })
   const flags: Record<string, string[]> = {
     worker: ['host', 'username', 'port', 'context', 'url', 'model', 'relay-pool'],
-    start: ['goal', 'turns', 'until', 'wait'], overlay: ['port'], status: [], pause: [], resume: [], stop: [],
+    start: ['goal', 'turns', 'until', 'wait'], steer: ['goal'], overlay: ['port'], status: [], pause: [], resume: [], stop: [],
   }
   if (!Object.hasOwn(flags, command) || Object.keys(v).some(key => !flags[command].includes(key))) throw new Error(help)
   const bot = process.env.CLUNGCRAFT_BOT || 'default'
@@ -149,6 +151,10 @@ async function main() {
     } else {
       const handle = client.workflow.getHandle(workflowId)
       if (command === 'status') console.log(JSON.stringify(await handle.query(craftStatus)))
+      else if (command === 'steer') {
+        const { goal } = request(v.goal).mission
+        await handle.signal(craftSteer, { goal, requestId: randomUUID() })
+      }
       else await handle.signal(craftControl, command)
     }
   } finally {

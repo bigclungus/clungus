@@ -3,7 +3,7 @@ import {
   isCancellation, proxyActivities, setHandler, workflowInfo,
 } from '@temporalio/workflow'
 import {
-  craftControl, craftProgress, craftStatus, craftUpdates,
+  craftControl, craftProgress, craftStatus, craftUpdates, craftSteer, type CraftSteer,
   type CraftActivities, type CraftCommand, type CraftRequest, type CraftSnapshot, type CraftState,
 } from './clungcraft.js'
 
@@ -19,6 +19,7 @@ interface Checkpoint {
   view: CraftSnapshot
   limit?: number
   failures: number
+  requests?: string[]
 }
 
 export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoint): Promise<CraftSnapshot> {
@@ -34,6 +35,8 @@ export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoi
   let paused = false
   let stop = false
   let executing = false
+  let queuedGoal: string | undefined
+  const requests = saved?.requests ?? []
   // Queries can catch up on short actions that started and finished between two polls.
   const updates = [view]
   function publish(next: CraftSnapshot) {
@@ -45,7 +48,16 @@ export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoi
   function show(status: CraftSnapshot['status'], message?: string) {
     publish({ ...view, seq: view.seq + 1, at: new Date().toISOString(), status, event: status, message })
   }
-  setHandler(defineQuery<CraftSnapshot>(craftStatus), () => view)
+  setHandler(defineQuery<CraftSnapshot>(craftStatus), () => queuedGoal ? { ...view, queuedGoal } : view)
+  setHandler(defineSignal<[CraftSteer]>(craftSteer), change => {
+    if (stop || typeof change?.goal !== 'string' || typeof change.requestId !== 'string') return
+    const goal = change.goal.replace(/\s+/g, ' ').trim()
+    if (!goal || goal.length > 300 || new TextEncoder().encode(goal).length > 300 ||
+        !change.requestId || change.requestId.length > 192 || requests.includes(change.requestId)) return
+    requests.push(change.requestId)
+    if (requests.length > 64) requests.shift()
+    queuedGoal = goal
+  })
   setHandler(defineQuery<CraftSnapshot[], [string, number]>(craftUpdates), (runId, after) =>
     runId === view.runId ? updates.filter(event => event.seq > after) : [view])
   setHandler(defineSignal<[CraftCommand]>(craftControl), command => {
@@ -76,19 +88,43 @@ export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoi
   }
 
   for (let cycles = 0; ; cycles++) {
+    if (queuedGoal && !stop) {
+      // Apply the newest steer between batches. Preserve location knowledge,
+      // life/session identity and receipts, but retire the old task's win condition.
+      invalidate(!!state?.memory.pending && !state.plan)
+      mission.goal = queuedGoal
+      delete mission.until
+      delete mission.surviveNight
+      if (state) {
+        delete state.complete
+        const memory = state.memory
+        delete memory.until
+        delete memory.surviveNight
+        delete memory.night
+        Object.assign(memory, { goal: queuedGoal, step: '', stalled: 0, history: [], recent: [] })
+      }
+      failures = 0
+      publish({ ...view, seq: view.seq + 1, at: new Date().toISOString(), event: 'steered',
+        status: paused ? 'paused' : 'planning', goal: queuedGoal, currentGoal: queuedGoal, goalSource: 'mission',
+        actions: [], target: undefined, surviveNight: undefined, message: undefined })
+      queuedGoal = undefined
+      if (state) state.snapshot = view
+    }
     if (state?.complete) return view
     if (limit && view.turn >= limit) paused = true
     if (stop || paused) {
       invalidate(!!state?.memory.pending && !state.plan)
       show(stop ? 'stopped' : 'paused')
       if (stop) return view
-      await condition(() => stop || !paused)
+      await condition(() => stop || !paused || !!queuedGoal)
       if (stop) { show('stopped'); return view }
+      if (queuedGoal) continue
       show('connecting')
     }
     if (cycles >= 64 || workflowInfo().continueAsNewSuggested) {
       if (state) delete state.frame
-      return continueAsNew<typeof ClungcraftWorkflow>(request, { state, view, failures, limit })
+      return continueAsNew<typeof ClungcraftWorkflow>(request, { state, view, failures, limit,
+        ...(requests.length ? { requests } : {}) })
     }
 
     let delay = 0
@@ -98,13 +134,13 @@ export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoi
         state = await read.craftObserve(state, mission, view)
         publish(state.snapshot)
       }
-      if (state.complete || paused || stop) continue
+      if (state.complete || paused || stop || queuedGoal) continue
       if (!state.frame) {
         delay = 500 // respawn
       } else {
         state = await read.craftPlan(state)
         publish(state.snapshot)
-        if (paused || stop) continue
+        if (paused || stop || queuedGoal) continue
         if (state.plan) {
           executing = true
           state = await act.craftExecute(state)
@@ -132,7 +168,7 @@ export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoi
       delay = Math.min(30_000, 500 * 2 ** Math.min(failures++, 6))
     }
     if (delay && !state?.complete && (!limit || view.turn < limit)) {
-      await condition(() => stop || paused, delay)
+      await condition(() => stop || paused || !!queuedGoal, delay)
     }
   }
 }

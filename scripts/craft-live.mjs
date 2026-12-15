@@ -99,12 +99,13 @@ async function main() {
   if (!command || command==='--help') {
     console.log('pnpm craft:live up [--goal TEXT] [--until ITEM=COUNT|dawn] [--turns N]\n'+
       'pnpm craft:live start --goal TEXT [--until ITEM=COUNT|dawn] [--turns N]\n'+
+      'pnpm craft:live steer --goal TEXT\n' +
       'pnpm craft:live status | pause | resume | stop')
     return
   }
   await access(craft).catch(()=>{throw new Error('Run pnpm build first')})
   if (command==='up') return up()
-  if (!['start','status','pause','resume','stop'].includes(command)) throw new Error('See pnpm craft:live --help')
+  if (!['start','steer','status','pause','resume','stop'].includes(command)) throw new Error('See pnpm craft:live --help')
   const child=spawn(process.execPath,[craft,command,...args],{cwd:root,env,stdio:'inherit'})
   child.once('exit',code=>{process.exitCode=code??1})
 }

@@ -17,6 +17,7 @@ export interface CraftSnapshot {
   status: 'connecting' | 'planning' | 'acting' | 'retrying' | 'completed' | 'paused' | 'stopped' | 'error'
   goal: string
   currentGoal: string
+  queuedGoal?: string
   goalSource: 'mission' | 'model' | 'action'
   surviveNight?: boolean
   turn: number
@@ -34,7 +35,7 @@ export interface CraftSnapshot {
 }
 // The adapter owns the rest of the checkpoint. Only these fields affect orchestration.
 export interface CraftState {
-  memory: Mission & { turn: number; stalled: number; pending?: string }
+  memory: Mission & { turn: number; stalled: number; pending?: string; step?: string; recent?: string[]; history?: string[]; night?: unknown }
   snapshot: CraftSnapshot
   frame?: { seenAt: number; session: string; observation: unknown }
   plan?: { lines: string[]; next?: string }
@@ -48,5 +49,7 @@ export interface CraftActivities {
 export const craftStatus = 'craftStatus'
 export const craftUpdates = 'craftUpdates'
 export const craftControl = 'craftControl'
+export const craftSteer = 'craftSteer'
+export interface CraftSteer { goal: string; requestId: string }
 export const craftProgress = 'craftProgress'
 export type CraftCommand = 'pause' | 'resume' | 'stop'

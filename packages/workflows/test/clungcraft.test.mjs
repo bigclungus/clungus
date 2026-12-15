@@ -130,6 +130,20 @@ test("Clungcraft recovers uncertain dispatch, pauses before new effects and cont
       assert.equal(observations.at(-1).memory.turn, 64);
       assert.equal(observations.at(-1).frame, undefined);
 
+      // Steering a parked run must leave it paused. Replayed chat requests
+      // must not restore an obsolete goal after a newer message arrives.
+      for (const change of [
+        {goal:"Mine iron",requestId:"msg1"},
+        {goal:"Build shelter",requestId:"msg2"},
+        {goal:"Mine iron",requestId:"msg1"},
+        {goal:"⛏".repeat(102),requestId:"oversize"},
+      ]) await handle.signal("craftSteer", change);
+      const steered = await handle.query(craftStatus);
+      assert.equal(steered.goal, "Build shelter");
+      assert.equal(steered.status, "paused");
+      assert.equal(steered.currentGoal, steered.goal);
+      assert.equal(steered.turn, 67);
+
       await handle.signal(craftControl, "stop");
       const result = await handle.result();
       stopped = true;
