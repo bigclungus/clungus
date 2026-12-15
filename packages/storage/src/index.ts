@@ -11,6 +11,12 @@ import { semanticSchema } from "./semantic.js";
 import { legacySchema } from "./legacy.js";
 import { dreamSchema } from "../../dreaming/src/schema.js";
 
+export interface OutboxAttachment {
+  name: string;
+  mimeType: string;
+  data: Buffer;
+}
+
 export interface OutboxItem {
   id: string;
   kind: "send" | "wake";
@@ -19,6 +25,7 @@ export interface OutboxItem {
   text: string;
   leaseToken: string;
   replyToId: string | null;
+  attachment?: OutboxAttachment;
 }
 
 interface JobState {
@@ -124,11 +131,13 @@ async function acknowledgeOutbox(db:PoolClient, id:string, leaseToken:string|nul
     WHERE id=$1 AND state<>'done' AND (
       (lease_token=$2 AND state IN ('leased','parked')) OR
       ($2::uuid IS NULL AND kind='send' AND attempts>0))
-    RETURNING kind,text,room_id,reply_to_id,turn_cursor`,[id,leaseToken,messageId]);
+    RETURNING kind,text,room_id,reply_to_id,turn_cursor,attachment_name`,[id,leaseToken,messageId]);
   const row = delivered.rows[0];
   if (row?.kind !== "send") return;
-  await appendEvent(db,row.room_id,"delivered",id,"Clungus",row.text,
-    {messageId,...(row.reply_to_id && {replyToId:row.reply_to_id}),...(leaseToken === null && {gatewayReceipt:true})});
+  await appendEvent(db,row.room_id,"delivered",id,"Clungus",
+    row.text || (row.attachment_name ? `[image: ${row.attachment_name}]` : ""),
+    {messageId,...(row.attachment_name && {attachmentName:row.attachment_name}),
+      ...(row.reply_to_id && {replyToId:row.reply_to_id}),...(leaseToken === null && {gatewayReceipt:true})});
   if (row.turn_cursor === null) return;
   // The first part can be confirmed after its siblings were parked. Resume
   // only tails held for this reason, through the next independently failed part.
@@ -344,6 +353,27 @@ export class Store {
   async queueUpdate(roomId: string, key: string, text: string, servedModel?:string,modelSource?:ChatModelSource,sourceCursor?:number): Promise<void> {
     await this.pool.query(`INSERT INTO clungus_outbox (room_id,kind,update_key,text,served_model,model_source,source_cursor) VALUES ($1,'send',$2,$3,$4,$5,$6)
       ON CONFLICT (room_id,update_key) WHERE update_key IS NOT NULL DO NOTHING`, [roomId, key, text,servedModel,modelSource,sourceCursor]);
+  }
+
+  async queueImage(roomId: string, key: string, text: string, attachment: OutboxAttachment,
+    options: { replyToId?: string; jobId?: string } = {}): Promise<"queued"|"duplicate"> {
+    return this.transaction(async db => {
+      let destination = roomId;
+      if (options.jobId) {
+        const job = await db.query<{destination:string}>(`SELECT coalesce(thread_room_id,room_id) AS destination
+          FROM clungus_jobs WHERE room_id=$1 AND job_id=$2`,[roomId, options.jobId]);
+        if (!job.rowCount) throw new Error('Unknown job.');
+        destination = job.rows[0]!.destination;
+      }
+      const room = await db.query("SELECT 1 FROM clungus_rooms WHERE room_id=$1 FOR UPDATE",[destination]);
+      if (!room.rowCount) throw new Error('Unknown room.');
+      const result = await db.query(`INSERT INTO clungus_outbox
+        (room_id,kind,update_key,text,reply_to_id,attachment_name,attachment_mime,attachment_data)
+        VALUES ($1,'send',$2,$3,$4,$5,$6,$7)
+        ON CONFLICT (room_id,update_key) WHERE update_key IS NOT NULL DO NOTHING
+        RETURNING 1`,[destination,key,text,options.replyToId ?? null,attachment.name,attachment.mimeType,attachment.data]);
+      return result.rowCount ? "queued" : "duplicate";
+    });
   }
 
   async registerJobThread(roomId:string, route:Route, jobId?:string): Promise<void> {
@@ -588,7 +618,9 @@ export class Store {
         ) UPDATE clungus_outbox o SET state='parked', last_error='Earlier part of reply was parked'
           FROM expired e WHERE o.room_id=e.room_id AND o.turn_cursor=e.turn_cursor AND o.state='pending'`);
       }
-      const result = await db.query<OutboxItem>(`WITH candidate AS (
+      const result = await db.query<Omit<OutboxItem,'attachment'> & {
+        attachmentName: string | null; attachmentMimeType: string | null; attachmentData: Buffer | null;
+      }>(`WITH candidate AS (
         SELECT o.id FROM clungus_outbox o WHERE
           ((o.state='pending' AND o.available_at <= now()) OR
            (o.kind='wake' AND o.state='leased' AND o.lease_until <= now()))
@@ -604,9 +636,15 @@ export class Store {
       UPDATE clungus_outbox o SET state='leased', attempts=attempts+1, lease_token=$1,
         lease_until=now()+interval '2 minutes'
       FROM candidate c, clungus_rooms r WHERE o.id=c.id AND r.room_id=o.room_id
-      RETURNING o.id::text, o.kind, o.room_id AS "roomId", r.route, o.text, o.lease_token AS "leaseToken", o.reply_to_id AS "replyToId"`,
+      RETURNING o.id::text, o.kind, o.room_id AS "roomId", r.route, o.text, o.lease_token AS "leaseToken", o.reply_to_id AS "replyToId",
+        o.attachment_name AS "attachmentName", o.attachment_mime AS "attachmentMimeType", o.attachment_data AS "attachmentData"`,
         [randomUUID(), kind]);
-      return result.rows[0] ?? null;
+      const row = result.rows[0];
+      if (!row) return null;
+      const {attachmentName, attachmentMimeType, attachmentData, ...item} = row;
+      return attachmentName && attachmentMimeType && attachmentData
+        ? {...item, attachment: {name:attachmentName, mimeType:attachmentMimeType, data:Buffer.from(attachmentData)}}
+        : item;
     });
   }
 
