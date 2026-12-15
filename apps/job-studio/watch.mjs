@@ -1,4 +1,4 @@
-import Hls from 'hls.js/light'
+import Hls,{FetchLoader} from 'hls.js/light'
 
 const template=`
   <div class="broadcast">
@@ -20,6 +20,7 @@ const template=`
       <span class="stream-title"><span class="dot"></span>Clungcraft</span>
       <span id="telemetry"></span>
       <button class="button" id="hud-toggle" aria-controls="hud vitals" aria-expanded="true">Hide overlay</button>
+      <button class="button" id="watch-pip" aria-label="Picture in picture" hidden>PiP</button>
       <button class="button" id="expand">Full screen</button>
     </div>
   </div>`
@@ -72,14 +73,46 @@ function render(root,state) {
   get('telemetry').textContent=inference ? inference.input+' in · '+(inference.output??'–')+' out · '+inference.elapsedMs+' ms' : ''
 }
 
+const mediaPath=()=>new URL('api/watch/live/',document.baseURI).href
+
+// Only the Activity creates a session. Native video.src cannot attach private
+// headers, so an expired/missing grant must never fall back to native playback.
 export function mountWatch(root,{token,status,denied,presentation}) {
+  if (!token) throw new Error('Missing watch session')
+  const live=mediaPath()
+  const headers={Authorization:'Bearer '+token}
+  return mountPlayer(root,{status,denied,presentation,live,headers,media:{
+    xhrSetup(xhr,url) {
+      if (!new URL(url).href.startsWith(live)) throw new Error('Unexpected media path')
+      xhr.open('GET',url,true)
+      xhr.setRequestHeader('Authorization',headers.Authorization)
+    },
+  }})
+}
+
+export function mountPublicWatch(root,status) {
+  const live=mediaPath()
+  const presentation=new EventTarget()
+  presentation.pip=false // No pending Discord layout event when this tab goes into the background.
+  return mountPlayer(root,{status,presentation,live,media:{
+    loader:FetchLoader,
+    fetchSetup({url},init) {
+      if (!new URL(url).href.startsWith(live)) throw new Error('Unexpected media path')
+      return new Request(url,{...init,credentials:'omit',redirect:'error'})
+    },
+  }})
+}
+
+function mountPlayer(root,{status,denied,presentation,live,headers,media}) {
   root.innerHTML=template
   const find=selector=>root.querySelector(selector)
   const broadcast=find('.broadcast'), video=find('video')
   const warning=find('.video-alert'), play=find('.video-alert button')
   const toggle=find('#hud-toggle'), expand=find('#expand')
-  const live=new URL('api/watch/live/',document.baseURI)
-  const headers={Authorization:'Bearer '+token}
+  const pip=find('#watch-pip')
+  const anonymous=!headers
+  const nativePip=()=>document.pictureInPictureElement===video || video.webkitPresentationMode==='picture-in-picture'
+  const webkitFullscreen=anonymous && typeof video.webkitEnterFullscreen==='function'
   const lifetime=new AbortController()
   const listen=(target,event,fn)=>target.addEventListener(event,fn,{signal:lifetime.signal})
   function overlay(hide) {
@@ -90,21 +123,28 @@ export function mountWatch(root,{token,status,denied,presentation}) {
   }
   overlay(!!presentation.hideHud)
   listen(toggle,'click',()=>overlay(!presentation.hideHud))
-  expand.hidden=!document.fullscreenEnabled
+  expand.hidden=!document.fullscreenEnabled && !webkitFullscreen
   listen(expand,'click',async()=>{
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
-      else await broadcast.requestFullscreen()
+      else if (document.fullscreenEnabled) await broadcast.requestFullscreen()
+      else if (webkitFullscreen) video.webkitEnterFullscreen()
     } catch {expand.hidden=true}
   })
   listen(document,'fullscreenchange',()=>{expand.textContent=document.fullscreenElement?'Exit full screen':'Full screen'})
 
-  // Keep the studio session in memory and restrict it to the gateway path.
-  // Native video.src playback cannot attach authorization headers to segments.
-  function xhrSetup(xhr,url) {
-    if (!url.startsWith(live.href)) throw new Error('Unexpected media path')
-    xhr.open('GET',url,true)
-    xhr.setRequestHeader('Authorization',headers.Authorization)
+  if (anonymous) {
+    const standard=document.pictureInPictureEnabled && video.requestPictureInPicture
+    listen(video,'loadedmetadata',()=>{
+      pip.hidden=!(standard || video.webkitSupportsPresentationMode?.('picture-in-picture'))
+    })
+    listen(pip,'click',async()=>{
+      try {
+        if (document.pictureInPictureElement===video) await document.exitPictureInPicture()
+        else if (standard) await video.requestPictureInPicture()
+        else video.webkitSetPresentationMode(nativePip()?'inline':'picture-in-picture')
+      } catch {pip.hidden=true}
+    })
   }
   let hls,retry,watchdog,poll,controller,startTime,lastFrame
   let pending=[],shown
@@ -154,17 +194,45 @@ export function mountWatch(root,{token,status,denied,presentation}) {
     wait('Reconnecting to camera…')
     retry=setTimeout(connect,delay)
   }
+  function nativePlayer() {
+    const onError=()=>{if (video.error) retryVideo()}
+    video.addEventListener('error',onError)
+    return {
+      destroy(){video.removeEventListener('error',onError)},
+      get latency(){
+        const ranges=video.seekable
+        return ranges.length ? Math.max(0,ranges.end(ranges.length-1)-video.currentTime) : 0
+      },
+    }
+  }
   function connect() {
     retry=undefined
     if (!active || away || hls || lifetime.signal.aborted) return
-    if (!Hls.isSupported()) {wait('This player needs a browser with H.264 MediaSource support.');return}
+    const mse=Hls.isSupported()
+    const native=anonymous && (!mse || 'webkitPresentationMode' in video) &&
+      (video.canPlayType('application/vnd.apple.mpegurl') || video.canPlayType('application/x-mpegURL'))
+    if (!mse && !native) {wait('This player needs a browser with H.264 MediaSource support.');return}
     wait('Connecting to camera…')
-    const player=hls=new Hls({enableWorker:false,liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,
-      maxBufferLength:6,backBufferLength:5,xhrSetup})
+    const player=hls=native ? nativePlayer() : new Hls({enableWorker:false,liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,
+      maxBufferLength:6,backBufferLength:5,...media})
+    startTime=performance.now()
+    lastFrame=undefined
+    watchdog=setInterval(()=>{
+      if (hls!==player || !play.hidden) return
+      progress()
+      if (performance.now()-startTime>12000) retryVideo()
+    },1500)
+    if (native) {
+      video.crossOrigin='anonymous'
+      video.muted=true
+      video.src=live+'index.m3u8'
+      tryPlay()
+      return
+    }
     player.on(Hls.Events.ERROR,(_,data)=>{
       if (hls!==player) return
       const code=data.response?.code ?? data.networkDetails?.status
-      if (code===401 || code===403) void denied(code)
+      if (denied && (code===401 || code===403)) void denied(code)
       else if (data.fatal) retryVideo()
     })
     // A restarted encoder can reuse segment names and start numbering at 0.
@@ -176,15 +244,8 @@ export function mountWatch(root,{token,status,denied,presentation}) {
       sequence=details.endSN
     })
     player.on(Hls.Events.MANIFEST_PARSED,tryPlay)
-    player.loadSource(live.href+'index.m3u8')
+    player.loadSource(live+'index.m3u8')
     player.attachMedia(video)
-    startTime=performance.now()
-    lastFrame=undefined
-    watchdog=setInterval(()=>{
-      if (hls!==player || !play.hidden) return
-      progress()
-      if (performance.now()-startTime>12000) retryVideo()
-    },1500)
   }
   listen(video,'ended',()=>retryVideo())
   listen(window,'online',()=>{
@@ -196,12 +257,17 @@ export function mountWatch(root,{token,status,denied,presentation}) {
   })
 
   async function update(signal) {
+    // Also support WebKit versions without AbortSignal.any.
+    const request=new AbortController()
+    const abort=()=>request.abort()
+    signal.addEventListener('abort',abort,{once:true})
+    const timeout=setTimeout(abort,5000)
     try {
       const response=await fetch(new URL('api/watch/state',document.baseURI),{
-        headers,redirect:'error',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(5000)]),
+        headers,credentials:anonymous?'omit':'same-origin',redirect:'error',cache:'no-store',signal:request.signal,
       })
       if (signal.aborted) return
-      if (response.status===401 || response.status===403) {void denied(response.status);return}
+      if (denied && (response.status===401 || response.status===403)) {void denied(response.status);return}
       if (!response.ok) throw new Error()
       const state=await response.json()
       if (signal.aborted) return
@@ -209,8 +275,9 @@ export function mountWatch(root,{token,status,denied,presentation}) {
       // the camera rather than displaying a result before its action starts.
       const now=performance.now()
       const latest=pending.at(-1)?.state??shown
-      if (latest?.runId!==state.runId) pending=[]
-      if (latest?.runId!==state.runId || latest.seq!==state.seq) {
+      const reset=!latest || latest.runId!==state.runId || state.seq<latest.seq
+      if (reset) {pending=[];shown=undefined}
+      if (reset || latest.seq!==state.seq) {
         pending.push({state,received:now})
       }
       const lag=Math.min(5,hls?.latency||0)*1000
@@ -224,6 +291,9 @@ export function mountWatch(root,{token,status,denied,presentation}) {
       broadcast.classList.add('unavailable')
       find('#telemetry').textContent='Waiting for mission'
       pending=[];shown=undefined
+    } finally {
+      clearTimeout(timeout)
+      signal.removeEventListener('abort',abort)
     }
     poll=setTimeout(()=>void update(signal),shown && !presentation.hot ? 500 : 2000)
   }
@@ -250,11 +320,13 @@ export function mountWatch(root,{token,status,denied,presentation}) {
     const {innerWidth:w,innerHeight:h}=window
     const small=w>0 && h>0 && h<=560
     const gameOnly=presentation.pip || small
-    const nativePip=document.pictureInPictureElement===video
+    const floating=nativePip()
+    pip.textContent=floating?'Exit PiP':'PiP'
+    pip.setAttribute('aria-pressed',String(floating))
     broadcast.classList.toggle('game-only',gameOnly)
     // A focused Activity should pause in the background even on a small phone.
     // Fall back to viewport size only until the SDK reports a layout mode.
-    if (document.hidden && !(presentation.pip ?? small) && !nativePip) {
+    if (document.hidden && !(presentation.pip ?? small) && !floating) {
       suspend??=setTimeout(stop,750)
       return
     }
@@ -264,7 +336,7 @@ export function mountWatch(root,{token,status,denied,presentation}) {
       active=true
       connect()
     } else if (video.paused && video.readyState>=2 && play.hidden) tryPlay()
-    if (gameOnly || nativePip) {
+    if (gameOnly || floating) {
       if (controller) stopHud()
     } else if (!controller) {
       controller=new AbortController()
@@ -276,6 +348,7 @@ export function mountWatch(root,{token,status,denied,presentation}) {
   listen(document,'visibilitychange',layout)
   listen(video,'enterpictureinpicture',layout)
   listen(video,'leavepictureinpicture',layout)
+  listen(video,'webkitpresentationmodechanged',layout)
   listen(window,'pagehide',()=>{away=true;stop()})
   listen(window,'pageshow',()=>{away=false;layout()})
   layout()

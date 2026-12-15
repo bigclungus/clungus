@@ -26,6 +26,8 @@ The router strips the app prefix before forwarding HTTP requests. Use relative l
 
 The Clungus homepage lives in `infra/apps/clungus-site`. Publish it with `clungus-app publish clungus infra/apps/clungus-site`. Its daily haiku is read from persistent app data. Temporal's `haiku-daily` schedule generates and publishes one dated file in that directory per Pacific calendar day.
 
+The [public Clungcraft viewer](https://apps.clung.us/clungcraft/) uses the Discord Activity player with a separate read-only feed. See the [installation and removal instructions](clungcraft/README.md).
+
 | Command | Effect |
 | --- | --- |
 | `clungus-app publish NAME DIR` | Snapshot the directory, start a candidate, health-check it, then switch the public route. |

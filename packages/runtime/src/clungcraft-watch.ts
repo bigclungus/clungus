@@ -16,7 +16,7 @@ function playlist(data:Buffer) {
   return data
 }
 
-function snapshot(data:Buffer) {
+function snapshot(data:Buffer,includeRunId:boolean) {
   const state=JSON.parse(data.toString('utf8'))
   const {actions,recent,target,inference,world}=state
   if (state.version!==1 || typeof state.goal!=='string' || !Array.isArray(actions) || !Array.isArray(recent))
@@ -33,7 +33,8 @@ function snapshot(data:Buffer) {
   }
   const display=(action:Record<string,unknown>)=>fields(action,'turn','index','label','status')
   return Buffer.from(JSON.stringify({
-    ...fields(state,'version','runId','seq','at','status','goal','currentGoal','turn'),
+    ...fields(state,'version','seq','at','status','goal','currentGoal','turn'),
+    ...(includeRunId && fields(state,'runId')),
     ...craftAgenda(state),
     target:typeof target?.item==='string' ? fields(target,'item','count','have') : undefined,
     inference:inference && fields(inference,'input','output','elapsedMs'),
@@ -44,7 +45,7 @@ function snapshot(data:Buffer) {
 
 async function read(url:URL,limit:number,signal:AbortSignal) {
   const response=await fetch(url,{redirect:'error',signal})
-  if (!response.ok || !response.body || Number(response.headers.get('content-length'))>limit) {
+  if (response.status!==200 || !response.body || Number(response.headers.get('content-length'))>limit) {
     await response.body?.cancel()
     throw new Error('Unavailable')
   }
@@ -55,32 +56,46 @@ async function read(url:URL,limit:number,signal:AbortSignal) {
     if (size>limit) throw new Error('Oversize')
     chunks.push(chunk)
   }
+  if (!size) throw new Error('Empty response')
   return Buffer.concat(chunks,size)
 }
 
-export function watchFeed(config?:WatchConfig) {
-  if (!config?.channelIds.length) return
-  const url=new URL(config.url)
+// Resolve only the encoder's relative media files and projected HUD. Never
+// interpret a viewer-provided request target as an arbitrary URL.
+export function cameraResources(origin:string,includeRunId=false) {
+  const url=new URL(origin)
   if (url.protocol!=='http:' || !['127.0.0.1','[::1]'].includes(url.hostname) || !url.port ||
       url.pathname!=='/' || url.username || url.password || url.search || url.hash) {
     throw new Error('CLUNGCRAFT_WATCH_URL must be a loopback HTTP origin with a port')
   }
+  return (path:string)=>{
+    const state=path==='/state'
+    const manifest=path==='/live/index.m3u8'
+    const media=path.startsWith('/live/') && segment.test(path.slice(6))
+    if (!state && !manifest && !media) return
+    const mime=state ? 'application/json' : manifest ? 'application/vnd.apple.mpegurl' : 'video/mp2t'
+    return {media,mime,async load(signal:AbortSignal) {
+      const data=await read(new URL(path,url),media ? 8*1024*1024 : 64*1024,signal)
+      return state ? snapshot(data,includeRunId) : manifest ? playlist(data) : data
+    }}
+  }
+}
+
+export function watchFeed(config?:WatchConfig) {
+  if (!config?.channelIds.length) return
+  const lookup=cameraResources(config.url,true)
   const channels=new Set(config.channelIds)
   return {
     allows:(channelId:string)=>channels.has(channelId),
     async serve(path:string,res:ServerResponse) {
-      const state=path==='/state'
-      const manifest=path==='/live/index.m3u8'
-      const media=path.startsWith('/live/') && segment.test(path.slice(6))
-      if (!state && !manifest && !media) {res.writeHead(404).end();return}
+      const resource=lookup(path)
+      if (!resource) {res.writeHead(404).end();return}
       const disconnect=new AbortController()
       res.on('close',()=>disconnect.abort())
       try {
         const signal=AbortSignal.any([disconnect.signal,AbortSignal.timeout(4000)])
-        const data=await read(new URL(path,url),media ? 8*1024*1024 : 64*1024,signal)
-        const body=state ? snapshot(data) : manifest ? playlist(data) : data
-        const mime=state ? 'application/json' : manifest ? 'application/vnd.apple.mpegurl' : 'video/mp2t'
-        res.writeHead(200,{'content-type':mime,'content-length':body.length}).end(body)
+        const body=await resource.load(signal)
+        res.writeHead(200,{'content-type':resource.mime,'content-length':body.length}).end(body)
       } catch {
         if (!res.destroyed) res.writeHead(503,{'retry-after':'2'}).end()
       }

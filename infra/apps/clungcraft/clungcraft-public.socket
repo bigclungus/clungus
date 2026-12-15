@@ -1,0 +1,11 @@
+[Unit]
+Description=Clungcraft read-only spectator socket
+
+[Socket]
+ListenStream=/var/lib/clungus/apps/data/clungcraft/watch.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

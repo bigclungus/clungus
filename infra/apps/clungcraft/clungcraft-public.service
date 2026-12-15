@@ -1,0 +1,14 @@
+[Unit]
+Description=Clungcraft public video and HUD feed
+Requires=clungcraft-public.socket
+After=clungcraft-public.socket
+
+[Service]
+ExecStart=/opt/clungus/current/bin/node %h/.local/share/clungcraft-public/feed.mjs
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=160M
+TasksMax=32
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5

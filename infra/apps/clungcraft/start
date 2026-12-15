@@ -1,0 +1,5 @@
+exec node --input-type=module -e '
+  import {createWatchServer} from "./server.mjs"
+  const server = await createWatchServer(process.cwd(), process.env.DATA_DIR + "/watch.sock")
+  server.listen(process.env.SOCKET_PATH)
+'
