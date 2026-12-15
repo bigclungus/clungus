@@ -90,9 +90,8 @@ check_craft_env() {
     value=${line#*=}
     case "$role:$key" in
       gateway:CLUNGCRAFT_WATCH_URL) [[ $value == http://127.0.0.1:8766 ]] ;;
-      gateway:CLUNGCRAFT_CONSOLE_OWNER|gateway:CLUNGCRAFT_CONSOLE_GUILD)
-        [[ $value =~ ^[1-9][0-9]{14,19}$ ]] ;;
-      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|gateway:CLUNGCRAFT_CONSOLE_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
+      chat:CLUNGCRAFT_CONSOLE_ENABLED) [[ $value == true ]] ;;
+      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
         [[ $value =~ ^[1-9][0-9]{14,19}(,[1-9][0-9]{14,19})*$ ]] ;;
       worker:CLUNGCRAFT_RELAY_URL) [[ $value =~ ^http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/v1$ ]] && (( BASH_REMATCH[1] <= 65535 )) ;;
       worker:CLUNGCRAFT_RELAY_POOL) [[ $value =~ ^[A-Za-z0-9_-]{1,96}$ && $value != auto ]] ;;
@@ -103,18 +102,15 @@ check_craft_env() {
     seen+="$key "
   done <"$file"
   if [[ $role == gateway ]]; then
-    if [[ $seen == *' CLUNGCRAFT_CONSOLE_'* ]]; then
-      [[ $seen == *' CLUNGCRAFT_CONSOLE_CHANNEL_IDS '* && $seen == *' CLUNGCRAFT_CONSOLE_OWNER '* &&
-         $seen == *' CLUNGCRAFT_CONSOLE_GUILD '* ]] || die "Incomplete Minecraft console settings"
-      if [[ $seen != *' CLUNGCRAFT_WATCH_'* ]]; then return 0; fi
-    fi
     [[ $seen == *' CLUNGCRAFT_WATCH_URL '* && $seen == *' CLUNGCRAFT_WATCH_CHANNEL_IDS '* ]] ||
       die "Clungcraft watch requires both a loopback origin and an explicit channel list"
+  elif [[ $role == chat && $seen == *' CLUNGCRAFT_CONSOLE_ENABLED '* ]]; then
+    [[ $seen == *' CLUNGCRAFT_CHAT_CHANNEL_IDS '* ]] || die "Minecraft console requires explicit chat channels"
   fi
 }
 
 craft_console_enabled() {
-  [[ -f $craft_root/gateway.env ]] && grep -q '^CLUNGCRAFT_CONSOLE_OWNER=' "$craft_root/gateway.env"
+  [[ -f $craft_root/chat.env ]] && grep -Fxq 'CLUNGCRAFT_CONSOLE_ENABLED=true' "$craft_root/chat.env"
 }
 
 prepare_craft() {
@@ -221,16 +217,19 @@ configure_craft() {
   else
     rm -f -- "$units/clungus-worker.service.d/clungcraft.conf"
   fi
-  if [[ -f $craft_root/gateway.env ]]; then
+  if [[ -f $craft_root/gateway.env ]] || craft_console_enabled; then
     install -d -m 0755 "$units/clungus-gateway.service.d"
-    printf '[Service]\nEnvironmentFile=-%s/gateway.env\n' "$craft_root" >"$dropin"
+    printf '[Service]\n' >"$dropin"
+    if [[ -f $craft_root/gateway.env ]]; then
+      printf 'EnvironmentFile=-%s/gateway.env\n' "$craft_root" >>"$dropin"
+    fi
   else
     rm -f -- "$dropin"
   fi
   if craft_console_enabled; then
-    # The gateway has a dynamic UID. Share only the console socket, never
-    # the camera's state directory, server files or the worker's account.
-    echo 'SupplementaryGroups=clungcraft-console' >>"$dropin"
+    # The Discord activity shares the chat allowlist. Only the gateway
+    # needs the socket grant. Worker shell commands must not inherit it.
+    printf 'EnvironmentFile=-%s/chat.env\nSupplementaryGroups=clungcraft-console\n' "$craft_root" >>"$dropin"
     install -d -m 0755 "$units/clungus-camera.service.d"
     cat >"$console" <<'EOF'
 [Service]

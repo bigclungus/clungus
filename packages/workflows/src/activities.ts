@@ -5,6 +5,10 @@ import type { JobDigest, JobObservations } from "./job-context.js";
 
 export type JobStatus = "running" | "waiting" | "completed" | "failed" | "cancelled" | "needs_attention";
 
+export interface MinecraftActivities {
+  runMinecraftCommand(input: RoomInput & { jobId?: string; args: Record<string, unknown> }): Promise<string>;
+}
+
 export interface Activities {
   foregroundTool(input: RoomInput & { operationId:string; name:string; args:Record<string,unknown>; deadline:number }): Promise<string>;
   compactJobContext(input:JobDigest & {objective:string}):Promise<string | null>;
@@ -16,6 +20,7 @@ export interface Activities {
     memory?: RoomMemory;
     isGuild?: boolean;
     craftChat?: boolean;
+    craftConsole?: boolean;
     priorReplies?: {throughSeq:number; state:string; text:string}[];
     recentJobs?: string;
   }>;
@@ -32,5 +37,5 @@ export interface Activities {
   rejectJobGuidance(roomId:string, jobId:string, operationId:string, reason:"closing"|"full"): Promise<void>;
   lookupJob(roomId:string, jobId:string, latestAttempt?:boolean): Promise<{jobId:string; status:string; detail:string; objective:string; threadRoomId?:string|null} | null>;
   loadJobContext(roomId: string, jobId: string): Promise<string>;
-  loadJobMemory(roomId: string, jobId: string): Promise<RoomMemory>;
+  loadJobMemory(roomId: string, jobId: string): Promise<RoomMemory & {craftConsole?: boolean}>;
 }

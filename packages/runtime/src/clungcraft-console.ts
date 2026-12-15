@@ -1,5 +1,10 @@
 import { createConnection } from 'node:net'
-import type { CraftConsole } from '../../discord/src/clungcraft-console.js'
+import { Context } from '@temporalio/activity'
+import type { Pool } from 'pg'
+import { assertAllowed } from '../../operator/src/control.js'
+import type { MinecraftActivities } from '../../workflows/src/activities.js'
+import { conversationWorkflowId, jobWorkflowId } from '../../workflows/src/protocol.js'
+import { craftChatAvailable } from './clungcraft-chat.js'
 
 const socketPath = '/run/clungcraft-console/server.sock'
 const unavailable = 'Minecraft console unavailable. Nothing was sent.'
@@ -7,9 +12,11 @@ const uncertain = 'Delivery uncertain. Check the game before issuing another com
 
 // One connection and one write. A dropped response may follow an irreversible
 // command, so never retry or treat a transport failure as a negative receipt.
-export function sendConsoleCommand(command: string, path = socketPath): Promise<string> {
+export function sendConsoleCommand(command: string, path = socketPath, active = () => true): Promise<string> {
   if (!command.trim() || command.length > 4000 || /[\p{Cc}\u2028\u2029]/u.test(command))
     return Promise.resolve('Invalid console command. Nothing was sent.')
+  command = command.trimStart().replace(/^\/\s*/, '')
+  if (!command) return Promise.resolve('Invalid console command. Nothing was sent.')
   return new Promise(resolve => {
     const socket = createConnection({path})
     let attempted = false
@@ -24,6 +31,7 @@ export function sendConsoleCommand(command: string, path = socketPath): Promise<
     socket.once('error', failed)
     socket.once('close', failed)
     socket.once('connect', () => {
+      if (!active()) return finish(unavailable)
       attempted = true
       socket.write(JSON.stringify({command}) + '\n')
     })
@@ -42,23 +50,22 @@ export function sendConsoleCommand(command: string, path = socketPath): Promise<
   })
 }
 
-// Deliberately separate from the chat model, Temporal retries and the read-only Activity.
-export function craftConsoleConfig(env: NodeJS.ProcessEnv, check: (room: string) => Promise<void>,
-                                   send = sendConsoleCommand): CraftConsole | undefined {
-  const guildId = env.CLUNGCRAFT_CONSOLE_GUILD
-  const ownerId = env.CLUNGCRAFT_CONSOLE_OWNER
-  const channels = env.CLUNGCRAFT_CONSOLE_CHANNEL_IDS
-  if (!guildId && !ownerId && !channels) return
-  const valid = (id: string) => /^[1-9]\d{14,19}$/.test(id)
-  if (!guildId || !ownerId || !channels || ![guildId, ownerId, ...channels.split(',')].every(valid))
-    throw Error('Invalid Minecraft console settings.')
-  const channelIds = channels.split(',')
-  return { guildId, ownerId, channelIds, async send(channelId, command) {
-    const deadline = Date.now() + 5000
-    if (!channelIds.includes(channelId)) return unavailable
-    try { await check('discord:' + channelId) }
-    catch { return 'Clungus controls are unavailable or paused. Nothing was sent.' }
-    if (Date.now() > deadline) return unavailable
-    return send(command)
-  }}
+// Only the gateway has access to server stdin. Recheck the recorded room
+// and any operator holds at dispatch, independently of the model's arguments.
+export function minecraftCommandActivity(control: Pool, path = socketPath,
+    current = () => Context.current()): MinecraftActivities['runMinecraftCommand'] {
+  return async ({roomId, jobId, args}) => {
+    const {info, cancellationSignal} = current()
+    const expected = jobId === undefined ? conversationWorkflowId(roomId) : jobWorkflowId(jobId)
+    const active = () => !cancellationSignal.aborted && Date.now() - info.scheduledTimestampMs < 8000
+    if (process.env.CLUNGCRAFT_CONSOLE_ENABLED !== 'true' || info.attempt !== 1 ||
+        info.workflowExecution?.workflowId !== expected || !active()) return unavailable
+    if (typeof args?.command !== 'string' || Object.keys(args).length !== 1)
+      return 'Supply one Minecraft command. Nothing was sent.'
+    try {
+      if (!await craftChatAvailable(control, roomId)) return unavailable
+      await assertAllowed(control, roomId, jobId)
+    } catch { return 'Clungus controls are unavailable or paused. Nothing was sent.' }
+    return sendConsoleCommand(args.command, path, active)
+  }
 }

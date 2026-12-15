@@ -158,29 +158,47 @@ prepare_craft
 configure_craft
 cmp "$camera_unit" "$units/clungus-camera.service"
 console=$units/clungus-camera.service.d/console.conf
-owner=CLUNGCRAFT_CONSOLE_OWNER=123456789012345678
-guild=CLUNGCRAFT_CONSOLE_GUILD=987654321098765432
-rooms=CLUNGCRAFT_CONSOLE_CHANNEL_IDS=123456789012345678,987654321098765432
-printf '%s\n' "$owner" "$rooms" >"$gateway"; reject 'Incomplete Minecraft console'
-printf '%s\n' "$owner" "$rooms" "$guild" >"$gateway"; reject 'updated camera'
+chat=$craft_root/chat.env
+chat_dropin=$units/clungus-worker.service.d/clungcraft.conf
+rooms=CLUNGCRAFT_CHAT_CHANNEL_IDS=123456789012345678,987654321098765432
+enabled=CLUNGCRAFT_CONSOLE_ENABLED=true
+for invalid in "$enabled" CLUNGCRAFT_CONSOLE_OWNER=123456789012345678 CLUNGCRAFT_CONSOLE_GUILD=987654321098765432 CLUNGCRAFT_CONSOLE_CHANNEL_IDS=123456789012345678; do
+  printf '%s\n' "$url" "$channels" "$invalid" >"$gateway"; reject 'Unexpected setting'
+done
+rm "$gateway"
+echo "$enabled" >"$worker"; reject 'Unexpected setting'
+rm "$worker"
+echo "$enabled" >"$chat"; reject 'requires explicit chat channels'
+printf '%s\n' "$rooms" CLUNGCRAFT_CONSOLE_ENABLED=false >"$chat"; reject 'Invalid setting'
+printf '%s\n' "$rooms" "$enabled" "$enabled" >"$chat"; reject 'duplicate'
+printf '%s\n' "$rooms" "$enabled" >"$chat"; reject 'updated camera'
 echo CLUNGCRAFT_CONSOLE_SOCKET >"$data/camera/watch.py"
 chmod 640 "$data/camera/watch.py"
 prepare_craft
 configure_craft
+grep -Fxq "EnvironmentFile=-$chat" "$chat_dropin"
+grep -Fxq "EnvironmentFile=-$chat" "$dropin"
+if grep -q 'gateway.env' "$dropin"; then die "Console depends on watch configuration"; fi
 grep -Fxq 'SupplementaryGroups=clungcraft-console' "$dropin"
+grep -Fxq 'SupplementaryGroups=clungcraft-console' "$console"
 grep -Fxq 'RuntimeDirectory=clungcraft-console' "$console"
 grep -Fxq 'Environment=CLUNGCRAFT_CONSOLE_GID=19055' "$console"
 grep -Fxq 'Environment=CLUNGCRAFT_CONSOLE_SOCKET=/run/clungcraft-console/server.sock' "$console"
-printf '%s\n' "$owner" "$rooms" "$guild" "$url" "$channels" >"$gateway"
-prepare_craft
-configure_craft
-untrusted=$data/camera/watch.py reject 'updated camera'
-printf '%s\n' "$owner,123456789012345678" "$rooms" "$guild" >"$gateway"; reject 'Invalid setting'
 printf '%s\n' "$url" "$channels" >"$gateway"
 prepare_craft
 configure_craft
-[[ ! -e $console ]] && ! grep -q 'SupplementaryGroups' "$dropin" || die "Console still enabled"
-rm "$gateway"
+grep -Fxq "EnvironmentFile=-$gateway" "$dropin"
+grep -Fxq "EnvironmentFile=-$chat" "$dropin"
+if grep -q 'clungcraft-console' "$chat_dropin" "$units/clungus-craft-worker.service"; then die "Console group granted to a worker"; fi
+[[ $(grep -Fxc 'SupplementaryGroups=clungcraft-console' "$dropin") == 1 ]]
+untrusted=$data/camera/watch.py reject 'updated camera'
+echo "$rooms" >"$chat"
+prepare_craft
+configure_craft
+[[ ! -e $console ]] && ! grep -Eq 'SupplementaryGroups|chat\.env' "$dropin" || die "Console still enabled"
+grep -Fxq "EnvironmentFile=-$gateway" "$dropin"
+grep -Fxq "EnvironmentFile=-$chat" "$chat_dropin"
+rm "$gateway" "$chat"
 mock_group=123 reject 'root:root camera image'
 untrusted=$image reject 'root:root camera image'
 chmod 644 "$image"; reject 'mode 0600'

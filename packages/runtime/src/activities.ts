@@ -139,8 +139,9 @@ export function activitiesFor(
         const meta = event.metadata as Record<string, unknown> | undefined
         return event.kind==='inbound' && !meta?.recoveredFromDiscord && !meta?.recoveryBatch && !meta?.recoveryContextOnly
       })
-      return live && await craftChatAvailable(control, roomId)
-        ? {...room,craftChat:true} : room
+      const consoleEnabled = process.env.CLUNGCRAFT_CONSOLE_ENABLED === 'true'
+      if (!(live || consoleEnabled) || !await craftChatAvailable(control, roomId)) return room
+      return {...room, ...(live && {craftChat:true}), ...(consoleEnabled && {craftConsole:true})}
     },
     finishTurn: input => store.finishTurn(input),
     resolveReplyTarget: (roomId, target) => store.resolveReplyTarget(roomId, target),
@@ -148,7 +149,12 @@ export function activitiesFor(
     rejectJobGuidance: (roomId,jobId,id,reason) => store.rejectJobGuidance(roomId,jobId,id,reason),
     lookupJob: (roomId,jobId,latestAttempt) => store.lookupJob(roomId,jobId,latestAttempt),
     loadJobContext: (roomId, jobId) => store.loadJobContext(roomId, jobId),
-    loadJobMemory: (roomId, jobId) => store.loadJobMemory(roomId, jobId),
+    async loadJobMemory(roomId, jobId) {
+      const memory = await store.loadJobMemory(roomId, jobId)
+      if (kind === 'job' && process.env.CLUNGCRAFT_CONSOLE_ENABLED === 'true' &&
+          await craftChatAvailable(control, roomId)) return {...memory, craftConsole:true}
+      return memory
+    },
     async modelStep(input) {
       const ctx = Context.current()
       const started = Date.now()

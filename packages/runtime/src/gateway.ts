@@ -7,13 +7,13 @@ import { renderEmojiSpriteActivity } from '../../discord/src/emoji-sprite.js'
 import { attachmentActivity } from './attachment.js'
 import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
+import { minecraftCommandActivity } from './clungcraft-console.js'
 import { dispatchOne } from './dispatch.js'
 import { jobCardsService } from './job-cards.js'
 import { startDashboard } from './job-studio.js'
 import { address, ids, namespace, openServices } from './services.js'
 import { dashboardInviteWorkflowId } from '../../core/src/dashboard-invite.js'
 import { dashboardInviteActivity, inviteConfig, signDashboardInvite } from './dashboard-invite.js'
-import { craftConsoleConfig } from './clungcraft-console.js'
 import type { InviteDashboardUser } from './dashboard-invite-workflow.js'
 
 async function main() {
@@ -50,7 +50,6 @@ async function main() {
       ? {secret, url: watchUrl, channelIds: viewers}
       : undefined
     discord = await startDiscord({ token, channelIds, recovery: services.store, watchChannels: spectator?.channelIds,
-      craftConsole: craftConsoleConfig(process.env, room => assertAllowed(services.control, room)),
       ...(invite && {dashboardInvite: {guildId: invite.guildId, ownerId: invite.ownerId, async start(target) {
         const workflowId = dashboardInviteWorkflowId(target.interactionId)
         try {
@@ -112,6 +111,7 @@ async function main() {
     actionConnection = await NativeConnection.connect({ address })
     const actionWorker = await Worker.create({ connection: actionConnection, namespace, taskQueue: 'clungus-discord',
       activities: {...actions, renderEmojiSprite: renderEmojiSpriteActivity(token),
+        runMinecraftCommand: minecraftCommandActivity(services.control),
         ...(invite && {deliverDashboardInvite: dashboardInviteActivity(invite, token,
         {prepare: discord.prepareDashboardInvite}, roomId => assertAllowed(services.control, roomId))})} })
     const check = (roomId: string) => assertAllowed(services.control, roomId)
