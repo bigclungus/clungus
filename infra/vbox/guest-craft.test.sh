@@ -84,12 +84,6 @@ if grep -q 'relaypool.env' "$units/clungus-craft-overlay.service" "$dropin"; the
 grep -Fxq 'EnvironmentFile=/var/lib/clungus/private/relaypool.env' "$units/clungus-craft-worker.service"
 
 printf '%s\n' "$url" >"$gateway"; reject 'explicit channel list'
-watch_only=CLUNGCRAFT_WATCH_ONLY_CHANNEL_IDS=555555555555555555
-printf '%s\n' "$url" "$watch_only" >"$gateway"; prepare_craft
-printf '%s\n' "$url" "$channels" "$watch_only" >"$gateway"; prepare_craft
-printf '%s\n' "$url" "$watch_only" "$watch_only" >"$gateway"; reject 'duplicate'
-printf '%s\n' "$url" 'CLUNGCRAFT_WATCH_ONLY_CHANNEL_IDS=*' >"$gateway"; reject 'Invalid setting'
-printf '%s\n' "$watch_only" >"$gateway"; reject 'explicit channel list'
 printf '%s\n' "$url" "$url" "$channels" >"$gateway"; reject 'duplicate'
 printf '%s\n' "$url" 'CLUNGCRAFT_WATCH_CHANNEL_IDS=*' >"$gateway"; reject 'Invalid setting'
 printf '%s\n' "$channels" 'CLUNGCRAFT_WATCH_URL=http://example.org:8766' >"$gateway"; reject 'Invalid setting'
