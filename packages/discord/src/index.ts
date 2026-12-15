@@ -7,9 +7,7 @@ import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
 import { discordJobCards, type CardHandler } from './job-cards.js';
-import { feedbackInteractions, registerFeedback } from './feedback.js';
 import { dashboardInvites, prepareDashboardInvite } from './dashboard-invite.js';
-import type { FeedbackStore } from '../../core/src/feedback.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
 export interface DiscordOptions {
@@ -19,7 +17,6 @@ export interface DiscordOptions {
   onDelivery?: (route: Route, nonce: string, messageId: string) => Promise<void>;
   recovery?: RecoveryStore;
   onCard?: CardHandler;
-  feedback?: {guild:string; store:FeedbackStore};
   dashboardInvite?: Parameters<typeof dashboardInvites>[1];
 }
 
@@ -124,7 +121,7 @@ export function incoming(message: Message, allowed: Set<string>, botId: string |
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, feedback, dashboardInvite }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, dashboardInvite }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -258,8 +255,6 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   client.on(Events.Error, error => console.error('Discord client error', error));
   client.on(Events.MessageCreate, receive);
   const cards = discordJobCards(client,verifyRoute,onCard);
-  const onFeedback=feedback && feedbackInteractions(client,feedback.guild,allowed,feedback.store);
-  if (onFeedback) client.on(Events.InteractionCreate,onFeedback);
   const invites = dashboardInvite && dashboardInvites(client, dashboardInvite);
   const onInvite = (interaction: Parameters<NonNullable<typeof invites>['interact']>[0]) => {
     void invites?.interact(interaction).catch(() => console.warn('Discord dashboard invite interaction failed'));
@@ -273,7 +268,6 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     }
   }
   const register = () => {
-    if (feedback) void registerCommand('Clungus feedback', () => registerFeedback(client, feedback.guild));
     if (invites) void registerCommand('clungus-invite', invites.register);
   };
   client.once(Events.ClientReady,register);
@@ -382,7 +376,6 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     async close(): Promise<void> {
       cards.close();
       client.off(Events.ClientReady,register);
-      if (onFeedback) client.off(Events.InteractionCreate,onFeedback);
       if (invites) client.off(Events.InteractionCreate,onInvite);
       client.off(Events.MessageCreate, receive);
       clearInterval(timer);

@@ -13,7 +13,6 @@ import {
   type Tool,
 } from "@earendil-works/pi-ai";
 import type { DiscordImageRef } from "../../core/src/types.js";
-import type { ChatModelSource } from "../../core/src/feedback.js";
 import { InferenceConfigError, type Backend, type ReasoningEffort } from "./backends.js";
 import { createInferenceScheduler } from "./inference.js";
 import { estimateTokens, fitRoomPrompt, roomMessagesForInference } from "../../workflows/src/room-memory.js";
@@ -39,8 +38,6 @@ export interface ModelStepInput {
 }
 
 export interface ModelStepResult {
-  modelSource?: ChatModelSource;
-  servedModel?: string;
   text: string;
   calls: { id: string; name: string; args: Record<string, unknown> }[];
   assistant: AssistantMessage;
@@ -168,9 +165,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   let requestedOutput = kind === "maintenance" || backend.explicitOutput ? maxTokens : undefined;
   let repacked = false;
   let assistant: AssistantMessage;
-  const provenance: {servedModel?:string} = {};
   for (;;) {
-    delete provenance.servedModel;
     let packed: ModelStepInput;
     try {
       packed = fitRoomPrompt({ ...input, tools }, { contextWindow: window, maxOutputTokens: maxTokens });
@@ -185,10 +180,6 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
     let excess = 0;
     let response: ProviderResponse | undefined;
     const options: StreamOptions = {
-      onProviderStreamEvent: event => {
-        const id = (event as {model?:unknown} | null)?.model;
-        if (typeof id === "string" && /^[\w./:+-]{1,160}$/.test(id) && id !== "auto" && !id.startsWith("pool:")) provenance.servedModel = id;
-      },
       apiKey, maxRetries: 0, transport: "sse", signal, ...effort, ...(requestedOutput !== undefined && {maxTokens:requestedOutput}),
       ...(classifies && {toolChoice}),
       fetch: async (request, init) => {
@@ -309,7 +300,7 @@ async function inferOnce(backend: Backend, input: ModelStepInput, signal: AbortS
   if (calls.length === 0 && (assistant.stopReason === "toolUse" || !text.trim())) {
     throw new ModelOutputError("Model step ended without a reply or a tool call");
   }
-  return { text, calls, assistant, ...provenance, route: {
+  return { text, calls, assistant, route: {
     endpoint: backend.id, provider: backend.provider, model: model.id, api: model.api,
     ...(backend.relayPool && {relayPool:backend.relayPool}), ...effort,
   } };

@@ -166,7 +166,7 @@ export function activitiesFor(
           if (kind==='chat' && !restriction && input.tools.some(t=>t.name==='shell'||isFileTool(t.name)))
             prefix.push({role:'system',content:'Chat can use Bash and file tools in the same workspace as jobs. Start known long work as a background job. '+shellGuide})
           const layout = input.roomLayout
-          const result=await inferOnBackend(backend, {
+          return inferOnBackend(backend, {
             ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && t.name !== 'inspect_temporal' && t.name !== 'attach_image' && !isFileTool(t.name)) : input.tools,
             messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
@@ -177,9 +177,6 @@ export function activitiesFor(
             if (!rows[0]) throw new ModelOutputError('The Discord attachment is no longer available.')
             return { type: 'image', mimeType: rows[0].mime_type, data: rows[0].data.toString('base64') }
           }, request => requests.push(request))
-          if (kind==='chat' && ctx.info.workflowExecution)
-            result.modelSource={runId:ctx.info.workflowExecution.runId,activityId:ctx.info.activityId}
-          return result
         }, images, {configuredRoute: input.configuredRoute === true})
       } catch (error) {
         outcome = error instanceof Error ? error.constructor.name : 'error'
@@ -199,7 +196,7 @@ export function activitiesFor(
           workerWaitMs:(admitted ?? ended)-started,modelServiceMs:admitted === undefined ? 0 : ended-admitted}))
       }
     },
-    async toolStep({ roomId, jobId, operationId, name, args, servedModel,modelSource,turnCursor }) {
+    async toolStep({ roomId, jobId, operationId, name, args }) {
       if (name==='inspect_temporal' && kind==='job' && jobId && client) {
         const restriction=await shellRestriction(roomId)
         if (restriction) return restriction
@@ -234,7 +231,7 @@ export function activitiesFor(
         if (jobId) return 'Chat handles public updates. Continue working and return the outcome to the room.'
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
         await assertAllowed(control, roomId, jobId)
-        await store.queueUpdate(roomId, operationId, args.text, servedModel,modelSource,turnCursor)
+        await store.queueUpdate(roomId, operationId, args.text)
         return 'Update queued for this room. That text is already your public response. Continue the work, then share a new result or call stay_silent.'
       }
       const sourceRoom = typeof args.roomId === 'string' ? args.roomId : undefined

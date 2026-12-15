@@ -9,7 +9,6 @@ import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
 import { jobCardsService } from './job-cards.js'
 import { startDashboard } from './job-studio.js'
-import { feedbackStore } from '../../storage/src/feedback.js'
 import { address, ids, namespace, openServices } from './services.js'
 import { dashboardInviteWorkflowId } from '../../core/src/dashboard-invite.js'
 import { dashboardInviteActivity, inviteConfig, signDashboardInvite } from './dashboard-invite.js'
@@ -43,7 +42,6 @@ async function main() {
     if (webOrigin && (!team || !audience || !email)) throw new Error('Configure Cloudflare Access for the dashboard domain.')
     const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
-      ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
       ...(invite && {dashboardInvite: {guildId: invite.guildId, ownerId: invite.ownerId, async start(target) {
         const workflowId = dashboardInviteWorkflowId(target.interactionId)
         try {

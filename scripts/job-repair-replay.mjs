@@ -96,7 +96,7 @@ try {
   const model=acts.modelStep
   acts.modelStep=async input=>{
     const result=await model(input)
-    wire.push({step:input.round+1,model:result.servedModel,diagnostic:input.messages.some(m=>m.role==='user'&&m.content.includes('Unresolved diagnostics'))})
+    wire.push({step:input.round+1,model:result.route?.model,diagnostic:input.messages.some(m=>m.role==='user'&&m.content.includes('Unresolved diagnostics'))})
     return result
   }
   await launch('clungus-jobs',acts)

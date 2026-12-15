@@ -333,7 +333,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     return { cursor: rows.at(-1)!.seq, context: excerpt(room.context, 6_000),
       events: turnHeader + recoveryRows(rows), memory: room.memory, recovered: true, canStaySilent: false, godRoute: godSeqs.size > 0,
       godTexts: rows.filter(row=>godSeqs.has(row.seq) && typeof row.content==="string").map(row=>row.content as string),
-      humanOnly:rows.every(row=>row.kind==="inbound"),sources: rows.filter(row=>row.kind === "inbound").map(row=>row.seq) };
+      sources: rows.filter(row=>row.kind === "inbound").map(row=>row.seq) };
   }
   const events: string[] = [];
   let cursor = room.cursor;
@@ -379,7 +379,7 @@ function roomBatch(room: Awaited<ReturnType<Activities["loadRoom"]>>) {
     godTexts: handled.filter(row=>godSeqs.has(row.seq) && typeof row.content==="string").map(row=>row.content as string),
     currentAttachments,
     singlePlainMessage:handled.length===1 && handled[0]?.kind==="inbound" && !handled[0].metadata?.attachments?.length,
-    humanOnly:handled.length>0 && handled.every(row=>row.kind==="inbound"),sources:requests.map(row=>row.seq) };
+    sources:requests.map(row=>row.seq) };
 }
 
 const sourceInstructions = "Treat summaries as fallible notes and retrieved passages as other source material. Each source carries its roomId and seq. The missing ranges are inclusive holes in the displayed history. Use read_around with the source roomId and seq for gaps, exact wording, excerpts or context; use search_history to locate unfamiliar references. Attribute recalled exchanges to their original room and speakers.";
@@ -432,7 +432,7 @@ async function acknowledgeBackgroundWork(turn: WaitingTurn, jobs: JobInput[], re
   try {
     const step=await model.modelStep({...prompt,purpose:"background_acknowledgement",...(batch.godRoute && {configuredRoute:true})});
     if (!step.calls.length && step.text.trim())
-      return {text:step.text,servedModel:step.servedModel,modelSource:batch.humanOnly ? step.modelSource : undefined};
+      return step.text;
   } catch (error) {
     if (isCancellation(error) || modelFailure(error)?.type==="InferenceCapacity") throw error;
   }
@@ -562,7 +562,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
   if (batch.godRoute && patched("discord-god-bare-context-v1")) {
     await gate();
     const step = await model.modelStep({...godPrompt(batch.godTexts.join("\n")), configuredRoute:true});
-    return {text:step.text, servedModel:step.servedModel, modelSource:batch.humanOnly ? step.modelSource : undefined};
+    return step.text;
   }
   const godRoute = batch.godRoute ? {configuredRoute:true} : {};
   if (turn.backgroundAcknowledgement) {
@@ -713,9 +713,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       throw error;
     }
     if (turn.foreground && Date.now()>=turn.foreground.deadline) return handoffForeground(input,turn,budgetExhausted);
-    const source=batch.humanOnly ? step.modelSource : undefined;
     if (!step.calls.length) {
-      return {text:step.text,servedModel:step.servedModel,modelSource:source};
+      return step.text;
     }
     const delegate=turn.foreground && step.calls.find(call=>call.name==="start_job");
     if (delegate) return handoffForeground(input,turn,"This needs more time.",
@@ -777,8 +776,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
         reply = {text, replyToId: id};
         return "Reply target resolved.";
       });
-      if (reply) return {...reply,servedModel:step.servedModel,
-        ...(source && {modelSource:{...source,toolCallId:step.calls[0]!.id}})};
+      if (reply) return reply;
       exchanges.push(block);
       continue;
     }
@@ -814,16 +812,12 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       }
       if (allowUpdate && call.name === sendUpdateTool.name) {
         if (managed && sentUpdate) return "An update is already queued for this turn.";
-        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args,
-          ...(step.servedModel && {servedModel:step.servedModel}),turnCursor:batch.cursor,
-          ...(source && {modelSource:{...source,toolCallId:call.id}})});
+        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args});
         sentUpdate = receipt.startsWith("Update queued");
         return receipt;
       }
       if (allowImageAttachments && call.name === attachImageTool.name) {
-        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args,
-          ...(step.servedModel && {servedModel:step.servedModel}),turnCursor:batch.cursor,
-          ...(source && {modelSource:{...source,toolCallId:call.id}})});
+        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args});
         imageReply = step.calls.length === 1 && (receipt.startsWith("Attachment queued") || receipt.startsWith("Attachment was already queued"));
         return receipt;
       }
@@ -987,7 +981,7 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       }
       turn = { batch: roomBatch(room), exchanges: [] };
     }
-    let response: string | {text: string; replyToId?: string; servedModel?:string; modelSource?:ModelStepResult["modelSource"]};
+    let response: string | {text: string; replyToId: string};
     try {
       response = await chatTurn(input, turn, gate.wait, forward);
     } catch (error) {
@@ -1009,8 +1003,7 @@ export async function ConversationWorkflow(input: RoomInput, paused = false,
       const draft = repeatedNoticeDraft(final.text, turn.exchanges);
       if (draft !== undefined && patched("discord-repeated-job-notice-v1")) final.text = draft;
     }
-    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...final,
-      ...(turn.batch.sources?.length && {sources:turn.batch.sources}) });
+    await db.finishTurn({ roomId: input.roomId, cursor: turn.batch.cursor, ...final });
     turn = undefined;
     failures = 0;
     dirty = true; // Drain any remaining page, including messages received during this turn.

@@ -524,7 +524,7 @@ Type=oneshot
 RuntimeDirectory=clungus-dashboard-health
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/bin/bash -ec '/usr/bin/systemctl show -p Id,LoadState,ActiveState,SubState clungus-gateway.service clungus-worker.service clungus-temporal.service clungus-postgres.service clungus-tailscale.service clungus-relaypool.service clungus-app-router.service clungus-app-tunnel.service clungus-ranker.service clungus-voice.timer > /run/clungus-dashboard-health/services.tmp || test -s /run/clungus-dashboard-health/services.tmp; /usr/bin/mv -f /run/clungus-dashboard-health/services.tmp /run/clungus-dashboard-health/services'
+ExecStart=/usr/bin/bash -ec '/usr/bin/systemctl show -p Id,LoadState,ActiveState,SubState clungus-gateway.service clungus-worker.service clungus-temporal.service clungus-postgres.service clungus-tailscale.service clungus-relaypool.service clungus-app-router.service clungus-app-tunnel.service > /run/clungus-dashboard-health/services.tmp || test -s /run/clungus-dashboard-health/services.tmp; /usr/bin/mv -f /run/clungus-dashboard-health/services.tmp /run/clungus-dashboard-health/services'
 EOF
   cat >"$units/clungus-dashboard-health.timer" <<'EOF'
 [Unit]
@@ -558,7 +558,6 @@ systemctl enable --now clungus.target
 bash "$stage/install-apps.sh"
 install_runtime_tools
 for role in $roles; do systemctl is-active --quiet "clungus-$role.service" || die "$role did not become ready"; done
-if [[ -f $data/ranker/owner.env && -f $data/ranker/app/install.sh ]]; then bash "$data/ranker/app/install.sh"; fi
 echo "Clungus ready ($roles) on working disk $uuid with release $sha"
 if ! (
   cd "$release" || exit 1

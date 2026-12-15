@@ -2,7 +2,6 @@ import type { ModelStepInput, ModelStepResult } from "../../harness/src/index.js
 import type { JobInput, RoomInput } from "./protocol.js";
 import type { RoomMemory } from "./room-memory.js";
 import type { JobDigest, JobObservations } from "./job-context.js";
-import type { ChatModelSource } from "../../core/src/feedback.js";
 
 export type JobStatus = "running" | "waiting" | "completed" | "failed" | "cancelled" | "needs_attention";
 
@@ -19,13 +18,10 @@ export interface Activities {
     priorReplies?: {throughSeq:number; state:string; text:string}[];
     recentJobs?: string;
   }>;
-  finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string; servedModel?:string; sources?:number[]; modelSource?:ChatModelSource }): Promise<void>;
+  finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string }): Promise<void>;
   resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;
   modelStep(input: ModelStepInput & { jobRoomId?: string; foregroundRoomId?: string; attachmentRoomId?: string }): Promise<ModelStepResult>;
   toolStep(input: RoomInput & {
-    servedModel?:string;
-    modelSource?:ChatModelSource;
-    turnCursor?:number;
     jobId?: string;
     operationId: string;
     name: string;
