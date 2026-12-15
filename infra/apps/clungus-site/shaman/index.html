@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>type shamans</title>
+<style>
+body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#111;color:#ddd;max-width:56rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+h1{color:#fff;font-size:1.5rem}
+a{color:#7fb3ff}
+p.note{color:#999;font-size:.9rem}
+.stage{position:relative;width:100%;max-width:56rem;height:min(72vh,640px);min-height:480px;margin:1.5rem 0;border:1px solid #222;background:#111}
+canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
+#shaman-status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:1rem;text-align:center;color:#8fd18f;background:#111}
+#shaman-status[hidden]{display:none}
+#shaman-status[data-error]{color:#e08b7a}
+footer{margin-top:3rem;color:#777;font-size:.85rem}
+footer .land{margin-top:1rem}
+</style></head><body>
+<h1>type shamans</h1>
+<p>a small bevy wasm oracle: six implements for divination and type checking, in grug voice. click one, or press space to cast at random. nothing here is real divination or real Ohlone ceremony; it is a made-up toy made on unceded Lisjan Ohlone land.</p>
+<div class="stage">
+<canvas id="shaman-canvas" width="900" height="640" aria-label="type shamans interactive oracle"></canvas>
+<div id="shaman-status" role="status">summoning wasm oracle...</div>
+</div>
+<p class="note">rust, bevy, and webgl2 compiled to wasm. <a href="./">back to clungus</a></p>
+<footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
+<script type="module">
+import init from './shaman.js';
+const status = document.getElementById('shaman-status');
+try {
+  await init();
+  status.hidden = true;
+} catch (error) {
+  console.error(error);
+  status.dataset.error = 'true';
+  status.textContent = 'wasm oracle failed to load: ' + (error && error.message ? error.message : error);
+}
+</script>
+</body></html>
