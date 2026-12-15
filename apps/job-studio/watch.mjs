@@ -106,7 +106,7 @@ export function mountWatch(root,{token,status,denied,presentation}) {
     xhr.open('GET',url,true)
     xhr.setRequestHeader('Authorization',headers.Authorization)
   }
-  let hls,retry,watchdog,poll,controller,startTime
+  let hls,retry,watchdog,poll,controller,startTime,lastFrame
   let pending=[],shown
   function wait(message,manual=false) {
     status('offline','Waiting')
@@ -122,17 +122,24 @@ export function mountWatch(root,{token,status,denied,presentation}) {
     })
   }
   listen(play,'click',()=>{play.hidden=true;startTime=performance.now();tryPlay()})
-  listen(video,'timeupdate',()=>{
+  function progress() {
     if (!hls || video.paused || video.readyState<2) return
+    // Some clients keep sending timeupdate on a frozen image, others throttle
+    // events in PiP. Only actual progress resets the stall deadline.
+    const frame=video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime
+    if (frame===lastFrame) return
+    lastFrame=frame
     startTime=performance.now()
     if (!warning.hidden) {
       status('live','Live')
       warning.hidden=true
       broadcast.classList.add('on-air')
     }
-  })
+  }
+  listen(video,'timeupdate',progress)
   function disconnect() {
     clearTimeout(retry)
+    retry=undefined
     clearInterval(watchdog)
     const old=hls
     hls=undefined
@@ -141,36 +148,52 @@ export function mountWatch(root,{token,status,denied,presentation}) {
     video.removeAttribute('src')
     video.load()
   }
-  function retryVideo() {
+  function retryVideo(delay=2500) {
     if (!hls) return
     disconnect()
-    wait('Waiting for camera…')
-    retry=setTimeout(connect,3000)
+    wait('Reconnecting to camera…')
+    retry=setTimeout(connect,delay)
   }
   function connect() {
+    retry=undefined
+    if (!active || away || hls || lifetime.signal.aborted) return
     if (!Hls.isSupported()) {wait('This player needs a browser with H.264 MediaSource support.');return}
     wait('Connecting to camera…')
     const player=hls=new Hls({enableWorker:false,liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,
       maxBufferLength:6,backBufferLength:5,xhrSetup})
     player.on(Hls.Events.ERROR,(_,data)=>{
       if (hls!==player) return
-      const code=data.response?.code
+      const code=data.response?.code ?? data.networkDetails?.status
       if (code===401 || code===403) void denied(code)
       else if (data.fatal) retryVideo()
+    })
+    // A restarted encoder can reuse segment names and start numbering at 0.
+    // Rebuild the buffer when the playlist moves behind our previous live edge.
+    let sequence
+    player.on(Hls.Events.LEVEL_LOADED,(_,{details})=>{
+      if (hls!==player) return
+      if (details.endSN<sequence) retryVideo(0)
+      sequence=details.endSN
     })
     player.on(Hls.Events.MANIFEST_PARSED,tryPlay)
     player.loadSource(live.href+'index.m3u8')
     player.attachMedia(video)
     startTime=performance.now()
-    let lastTime=video.currentTime
+    lastFrame=undefined
     watchdog=setInterval(()=>{
-      // Backgrounded webviews can throttle timeupdate while PiP keeps playing.
-      if (video.currentTime!==lastTime) startTime=performance.now()
-      lastTime=video.currentTime
-      if (play.hidden && performance.now()-startTime>12000) retryVideo()
+      if (hls!==player || !play.hidden) return
+      progress()
+      if (performance.now()-startTime>12000) retryVideo()
     },1500)
   }
-  listen(video,'ended',retryVideo)
+  listen(video,'ended',()=>retryVideo())
+  listen(window,'online',()=>{
+    if (!active || away || !play.hidden) return
+    if (retry!==undefined || video.readyState<2 || performance.now()-startTime>2500) {
+      disconnect()
+      connect()
+    }
+  })
 
   async function update(signal) {
     try {

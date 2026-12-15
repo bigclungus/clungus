@@ -167,6 +167,7 @@ export async function startDashboard({db, temporal, privateAccess, webAccess, me
           if (req.headers.origin && req.headers.origin !== 'https://' + activity.applicationId + '.discordsays.com')
             throw new DashboardError(403, 'Open this Activity in Discord.')
           const session = await activity.signIn(await body(req))
+          if (session === 'reauthorize') throw new DashboardError(401, 'Renew Discord authorization.')
           if (!session) throw new DashboardError(403, 'Open the Activity in an allowed Discord channel.')
           json(res, 200, session)
           return

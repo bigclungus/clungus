@@ -94,8 +94,21 @@ export interface WatchActivity extends WatchConfig {
   access: (channelId:string, guildId:string, userId:string) => Promise<boolean>
 }
 
-type Viewer = {channelId:string; guildId:string; userId:string; checked:number; until:number}
+type Viewer = {channelId:string; guildId:string; userId:string; checked:number; until:number; checking?:Promise<boolean>}
 const id=/^[1-9]\d{16,19}$/
+
+// A used authorization code or expired bearer needs a new Discord grant.
+// Rate limits and outages must reach the gateway's 503 handler, with no
+// Discord response body returned to the viewer.
+async function oauth(path:string, options:RequestInit) {
+  const response=await fetch('https://discord.com/api/v10/'+path,{
+    ...options,redirect:'error',signal:AbortSignal.timeout(6000),
+  })
+  if (response.ok) return await response.json() as Record<string,unknown>
+  await response.body?.cancel()
+  if (response.status===401 || (path==='oauth2/token' && response.status===400)) return
+  throw new Error('Discord authorization unavailable')
+}
 
 export function watchActivity(config?:WatchActivity) {
   if (!config?.secret || !id.test(config.applicationId)) return
@@ -118,22 +131,22 @@ export function watchActivity(config?:WatchActivity) {
       if (typeof code!=='string' || !/^[\w.-]{1,512}$/.test(code) ||
           typeof channelId!=='string' || !id.test(channelId) || !feed.allows(channelId) ||
           typeof guildId!=='string' || !id.test(guildId)) return
-      const token=await fetch('https://discord.com/api/v10/oauth2/token',{
+      const token=await oauth('oauth2/token',{
         method:'POST',body:new URLSearchParams({client_id:applicationId,client_secret:secret,grant_type:'authorization_code',code}),
-        redirect:'error',signal:AbortSignal.timeout(6000),
       })
-      if (!token.ok) return
-      const {access_token:accessToken,expires_in:expires}=await token.json() as {access_token?:string;expires_in?:number}
-      if (!accessToken || !Number.isFinite(expires) || !expires || expires<1) return
-      const me=await fetch('https://discord.com/api/v10/users/@me',{
-        headers:{authorization:'Bearer '+accessToken},redirect:'error',signal:AbortSignal.timeout(6000),
-      })
-      if (!me.ok) return
-      const {id:userId}=await me.json() as {id:string}
-      if (!id.test(userId)) return
+      if (token===undefined) return 'reauthorize' as const
+      const {access_token:accessToken,expires_in:expires}=token
+      if (typeof accessToken!=='string' || !accessToken || typeof expires!=='number' || !Number.isFinite(expires) || expires<1)
+        throw new Error('Invalid Discord token response')
+      const until=Date.now()+Math.min(3600,expires)*1000
+      const me=await oauth('users/@me',{headers:{authorization:'Bearer '+accessToken}})
+      if (me===undefined) return 'reauthorize' as const
+      const userId=me.id
+      if (typeof userId!=='string' || !id.test(userId)) throw new Error('Invalid Discord user response')
       const now=Date.now()
-      const viewer={channelId,guildId,userId,checked:now,until:now+Math.min(3600,expires)*1000}
+      const viewer={channelId,guildId,userId,checked:now,until}
       if (!await allowed(viewer)) return
+      if (until<=Date.now()) return 'reauthorize' as const
       for (const [key,value] of sessions) if (value.until<=now) sessions.delete(key)
       const session=randomBytes(32).toString('base64url')
       sessions.set(session,viewer)
@@ -149,9 +162,17 @@ export function watchActivity(config?:WatchActivity) {
         return
       }
       if (now-viewer.checked>=15000) {
-        if (!await allowed(viewer)) {
+        // A playlist refresh, segment and HUD poll can all arrive together.
+        // Await the same permission check and keep access closed on errors.
+        viewer.checking??=allowed(viewer).finally(()=>{delete viewer.checking})
+        if (!await viewer.checking) {
           sessions.delete(key)
           res.writeHead(403).end()
+          return
+        }
+        if (viewer.until<=Date.now()) {
+          sessions.delete(key)
+          res.writeHead(401).end()
           return
         }
         viewer.checked=now

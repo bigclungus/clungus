@@ -20,6 +20,7 @@ BindReadOnlyPaths=/var/lib/clungus/camera/game/libraries:/game/libraries
 BindReadOnlyPaths=/var/lib/clungus/camera/game/versions/1.21.11:/game/versions/1.21.11
 BindReadOnlyPaths=/var/lib/clungus/camera/server.jar:/server.jar
 BindReadOnlyPaths=-/var/lib/clungus/camera/watch.py:/opt/clungcraft/camera/watch.py
+BindReadOnlyPaths=-/var/lib/clungus/camera/broadcast.py:/opt/clungcraft/camera/broadcast.py
 BindReadOnlyPaths=-/var/lib/clungus/camera/overlay.html:/opt/clungcraft/agents/local/overlay.html
 BindPaths=/var/lib/clungus/camera/state:/state
 NoNewPrivileges=yes
@@ -32,7 +33,7 @@ Environment=ALSOFT_DRIVERS=null PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 ExecStart=/bin/bash camera/linux/start.sh python3 camera/watch.py --state /state --game-home /game --server-jar /server.jar --port 25565 --http 8766 --overlay 8765 --compact
-CPUWeight=20
+CPUWeight=180
 Nice=5
 MemoryHigh=1500M
 MemoryMax=1800M

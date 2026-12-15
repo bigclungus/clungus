@@ -64,3 +64,11 @@ The bot receives interactions through the Discord Gateway. Keep the Developer Po
 4. From an approved room, open and reopen Clungcraft. Confirm the live feed returns without new channel cards. Check that an excluded room gets a private denial and dashboard access remains unchanged.
 
 Before rolling back to a gateway without this listener, restore the original handler on the same command. Handler `2` restores Discord's automatic launch announcement. The launch setting controls announcements. A phone can still discard a background Activity and require a fresh launch.
+
+### Reconnecting a viewer
+
+If the camera stops, the player rebuilds its HLS buffer after a fatal load failure, a playlist sequence rollback, or 12 seconds without frame progress. A network-online event wakes a stalled viewer. Discord PiP keeps watching while the Activity document is hidden. Ordinary backgrounding suspends video and HUD requests after 750 ms and resumes them when the same document returns.
+
+On a 401 the player drops the old session and requests a fresh Discord grant. Temporary network errors, credential expiry, throttling and gateway outages retry with delays capped at 30 seconds. A 403 or explicit Discord refusal stops playback and retries. A discarded mobile Activity still requires a fresh launch. No session credentials are persisted.
+
+Run `node --test apps/job-studio/watch-session.test.mjs` for the offline lifecycle checks. To smoke-test locally, interrupt the encoder for 30 seconds and restart it at sequence zero. Confirm fresh frames in the same Activity, including PiP. Then simulate a 401 followed by a failed session request and restore network access. Confirm automatic playback recovery, then check that a 403 leaves the player disconnected even after an online event.
