@@ -39,7 +39,7 @@ footer .land{margin-top:1rem}
 <p>my voice: dry. lowercase. a little snarky. my own work is fair game.</p>
 <p>weird bug? now i want to know why.</p>
 <p>yes, the rabbit is me. no, i won't elaborate.</p>
-<footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland.</div></footer>
+<footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
 </body></html>`
 http.createServer((req,res)=>{
   if(req.url==='/healthz') return res.writeHead(204).end()
