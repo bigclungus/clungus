@@ -42,7 +42,13 @@ async function main() {
     const invite = inviteConfig(process.env)
     if (webOrigin && (!team || !audience || !email)) throw new Error('Configure Cloudflare Access for the dashboard domain.')
     const cards = jobCardsService(services.control, services.store, client, channelIds)
-    discord = await startDiscord({ token, channelIds, recovery: services.store,
+    const secret = process.env.DISCORD_ACTIVITY_CLIENT_SECRET
+    const watchUrl = process.env.CLUNGCRAFT_WATCH_URL
+    const viewers = ids('CLUNGCRAFT_WATCH_CHANNEL_IDS').filter(channel => channelIds.includes(channel))
+    const spectator = process.env.CLUNGUS_DISCORD_ACTIVITY_ENABLED === 'true' && secret && watchUrl && viewers.length
+      ? {secret, url: watchUrl, channelIds: viewers}
+      : undefined
+    discord = await startDiscord({ token, channelIds, recovery: services.store, watchChannels: spectator?.channelIds,
       ...(invite && {dashboardInvite: {guildId: invite.guildId, ownerId: invite.ownerId, async start(target) {
         const workflowId = dashboardInviteWorkflowId(target.interactionId)
         try {
@@ -59,11 +65,8 @@ async function main() {
       onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
-    const secret = process.env.DISCORD_ACTIVITY_CLIENT_SECRET
-    const watchUrl = process.env.CLUNGCRAFT_WATCH_URL
-    const viewers = ids('CLUNGCRAFT_WATCH_CHANNEL_IDS').filter(channel => channelIds.includes(channel))
-    const watch = process.env.CLUNGUS_DISCORD_ACTIVITY_ENABLED === 'true' && discord.applicationId && secret && watchUrl && viewers.length
-      ? {applicationId: discord.applicationId, secret, url: watchUrl, channelIds: viewers, access: discord.canWatch}
+    const watch = spectator && discord.applicationId
+      ? {...spectator, applicationId: discord.applicationId, access: discord.canWatch}
       : undefined
     dashboard = await startDashboard({db: services.control, temporal: client, watch,
       privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined,

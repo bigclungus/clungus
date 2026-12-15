@@ -53,3 +53,14 @@ Run `pnpm build` before `pnpm test` so the versioned dashboard and spectator ass
 - The public landing page and `?preview=1` keep their existing dashboard behavior. A request with `?frame_id=probe` returns the Clungcraft shell when enabled. Only that HTML allows embedding in Discord.
 - Anonymous requests to `/job-studio/api/watch/state` and `/job-studio/api/watch/live/index.m3u8` return 401 when enabled and 404 when disabled. The gateway accepts a bearer session only for these resources and numeric MPEG-TS segments. It never accepts a spectator session as a dashboard login.
 - Launch the Activity in the selected channel to check the video, overlay toggle and reconnection. Confirm another channel is denied. The dashboard and Discord job cards continue to work with the spectator disabled.
+
+### Launching without a channel card
+
+The bot receives interactions through the Discord Gateway. Keep the Developer Portal's Interactions Endpoint URL empty. The existing global `launch` entry point can use [Discord's app-managed handler](https://docs.discord.com/developers/activities/development-guides/user-actions#setting-up-an-entry-point-command). A successful request gets a single [Launch Activity callback (type 12)](https://docs.discord.com/developers/interactions/receiving-and-responding#interaction-callback-type). The gateway sends no follow-up. Denials are visible only to the requester. Sign-in and channel permission checks still gate every viewer.
+
+1. Deploy the gateway with the watch configuration above and verify it is connected to Discord before changing the command. Run `pnpm build` and `node --test packages/discord/test/clungcraft-launch.test.mjs` to check the callback offline.
+2. Using the app's authorized operator tooling, read `GET /applications/{application_id}/commands` on Discord API v10. Verify the existing global command has name `launch`, type `4` and the expected application ID. Record its ID and current handler. Stop if these checks fail.
+3. If the handler is `2` (Discord-managed), send `PATCH /applications/{application_id}/commands/{command_id}` with only `{"handler":1}`. Verify the returned ID, type, name and handler. The gateway never registers or edits the entry point itself. Leave the other commands, contexts and Activity URL mapping unchanged.
+4. From an approved room, open and reopen Clungcraft. Confirm the live feed returns without new channel cards. Check that an excluded room gets a private denial and dashboard access remains unchanged.
+
+Before rolling back to a gateway without this listener, restore the original handler on the same command. Handler `2` restores Discord's automatic launch announcement. The launch setting controls announcements. A phone can still discard a background Activity and require a fresh launch.
