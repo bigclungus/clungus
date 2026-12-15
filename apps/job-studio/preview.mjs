@@ -13,6 +13,12 @@ export const preview={
     reviews:[{channel:'clungus-lab',windowEnd:at(-12000),throughSeq:81}],
     notes:[{channel:'clungus-lab',windowEnd:at(-12000),kind:'memory',anchorSeq:77,
       body:'The daily haiku belongs on the site. Keep the channel quiet unless publication needs attention.'}]},
+  memories:{index:'# Clungus memory index\n\n- [sample-notes.md](memory/sample-notes.md)\n- [sample-links.md](memory/sample-links.md)\n',
+    files:[
+      {name:'sample-links.md',text:'# Sample links\n\nA made-up bookmark for the dashboard preview.\n'},
+      {name:'sample-notes.md',text:'# Sample notes\n\nThis file is invented for the preview. Live memories come from the worker volume.\n'},
+    ],
+    limits:{fileLimit:1200,maxFiles:24},revision:'preview0'},
   jobs:[
     {id:'memory',status:'running',objective:'Update the dream memory pipeline\n\nLoad a short memory index into the prompt, then let each dream maintain the linked notes. Verify the dream worker and the first scheduled run before reporting completion.',detail:'Running inference · Step 24',updatedAt:at(172),canControl:true},
     {id:'haiku',status:'completed',objective:'Publish the daily haiku',detail:'The haiku passed verification and was published to the site.',updatedAt:at(-240)},

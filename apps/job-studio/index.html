@@ -18,6 +18,7 @@
       <a href="#overview" data-view="overview">Overview</a>
       <a href="#jobs" data-view="jobs">Jobs</a>
       <a href="#dreams" data-view="dreams">Dreams</a>
+      <a href="#memories" data-view="memories">Memories</a>
     </nav>
     <div class="connection" id="connection"><span class="dot"></span><span id="connection-label">Connecting</span></div>
   </header>
@@ -30,6 +31,18 @@
       <textarea id="direction" rows="5" maxlength="1000"></textarea>
       <p id="control-error" class="error" role="alert" hidden></p>
       <div class="dialog-actions"><button class="button" id="cancel-control" type="button">Cancel</button><button class="button primary" id="submit-control" type="submit"></button></div>
+    </form>
+  </dialog>
+  <dialog id="memory-dialog" class="control-dialog memory-dialog" aria-labelledby="memory-dialog-title">
+    <form id="memory-form">
+      <div class="dialog-heading"><h2 id="memory-dialog-title"></h2><button class="icon-button" id="close-memory" type="button" aria-label="Close">×</button></div>
+      <p id="memory-caption"></p>
+      <label id="memory-name-label" for="memory-name">File name</label>
+      <input id="memory-name" class="memory-input" type="text" maxlength="63" autocomplete="off" spellcheck="false" placeholder="topic.md">
+      <label id="memory-body-label" for="memory-body">Content</label>
+      <textarea id="memory-body" rows="8" spellcheck="false"></textarea>
+      <p id="memory-error" class="error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button" id="cancel-memory" type="button">Cancel</button><button class="button primary" id="submit-memory" type="submit"></button></div>
     </form>
   </dialog>
   <div id="notice" class="notice" role="status" hidden></div>

@@ -218,6 +218,29 @@ a { color: var(--accent); }
 @media (max-width: 760px) {
   .dash-grid, .dreams-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.memory-layout { display: grid; grid-template-columns: minmax(210px, .62fr) minmax(0, 1.55fr); gap: 14px; align-items: start; }
+.memory-editor { display: grid; gap: 14px; }
+.memory-list { display: grid; max-height: min(58dvh, 560px); overflow: auto; }
+.memory-link { width: 100%; display: block; text-align: left; border: 0; border-left: 2px solid transparent; background: transparent; color: var(--muted); padding: 10px 13px; }
+.memory-link + .memory-link { border-top: 1px solid var(--quiet-stroke); }
+.memory-link:hover { background: var(--surface-raised); color: var(--ink); }
+.memory-link[aria-current='true'] { background: var(--accent-bg); border-left-color: var(--inference); color: var(--ink); }
+.memory-link-title { display: block; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.memory-meta { display: block; margin-top: 4px; color: var(--low); font: 10px var(--mono); overflow-wrap: anywhere; }
+.memory-editor-body { padding: 13px 14px; }
+.memory-file-meta { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 9px; color: var(--muted); font: 11px var(--mono); }
+.memory-file-meta code { color: var(--ink); }
+.memory-bytes.over { color: var(--red); }
+.memory-textarea { display: block; width: 100%; min-height: 240px; resize: vertical; color: var(--ink); background: var(--canvas); border: 1px solid var(--stroke); border-radius: 6px; padding: 10px; font: 12px/1.6 var(--mono); }
+.memory-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.memory-limit { color: var(--low); font-size: 11px; }
+.memory-index { margin: 0; padding: 13px 14px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font: 11px/1.55 var(--mono); }
+.memory-input { display: block; width: 100%; color: var(--ink); background: var(--canvas); border: 1px solid var(--stroke); border-radius: 6px; padding: 9px; margin-bottom: 12px; font: 12px var(--mono); }
+.memory-dialog { width: min(520px, calc(100vw - 30px)); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 760px) {
+  .memory-layout { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 630px) {
   .topbar:has(.sections:not([hidden])) { height: auto; display: grid; grid-template-columns: 1fr auto; padding-top: 10px; }
   .topbar .connection { grid-column: 2; grid-row: 1; }

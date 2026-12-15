@@ -15,6 +15,18 @@ export interface MemoryFile { name: string; text: string }
 export interface MemoryWrite { name: string; body: string }
 export interface MemoryPlan { write: MemoryWrite[]; remove: string[] }
 export interface MemoryReceipt { written: string[]; removed: string[]; files: number; revision: string }
+export interface MemoryAdminState {
+  index: string
+  files: MemoryFile[]
+  limits: { fileLimit: number; maxFiles: number }
+  revision: string
+}
+export type MemoryManageRequest =
+  | { action: 'list' }
+  | { action: 'create' | 'update'; name: string; text: string }
+  | { action: 'rename'; name: string; nextName: string }
+  | { action: 'delete'; name: string }
+export type MemoryManageResult = ({ ok: true; result?: string } & MemoryAdminState) | { ok: false; error: string }
 
 function pathToPersona() {
   return resolve(process.env.CLUNGUS_PERSONA_FILE || join(process.env.CLUNGUS_STATE_DIR || '.clungus', 'persona.md'))
@@ -145,4 +157,70 @@ export function applyMemoryPlan(value: unknown): MemoryReceipt {
   const names = readMemoryNames()
   const index = syncMemoryIndex(names, true)
   return { written: plan.write.map(entry => entry.name), removed, files: names.length, revision: digest(index) }
+}
+
+function memoryAdminState(): MemoryAdminState {
+  const snapshot = readMemoryIndex()
+  return {
+    index: snapshot.text,
+    files: readMemoryFiles(),
+    limits: { fileLimit: memoryFileLimit, maxFiles: memoryFileMax },
+    revision: snapshot.revision,
+  }
+}
+
+// Dashboard edits use the same file limits, atomic writes and generated index as dream updates.
+// Expected validation and conflict failures return ok:false so the dashboard can show them.
+export function manageMemories(value: unknown): MemoryManageResult {
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'Invalid memory request.' }
+    const input = value as Record<string, unknown>
+    const action = input.action
+    const directory = pathToMemoryDir()
+    if (action === 'list') return { ok: true, ...memoryAdminState() }
+    const existing = readMemoryNames()
+    if (action === 'create' || action === 'update') {
+      const name = typeof input.name === 'string' ? input.name : ''
+      if (!fileName.test(name))
+        return { ok: false, error: 'Choose a memory name like topic.md using lowercase letters, digits and hyphens.' }
+      const plan = validateMemoryPlan({ write: [{ name, body: input.text }], remove: [] })
+      const body = plan.write[0]!.body
+      if (action === 'create') {
+        if (existing.includes(name)) return { ok: false, error: 'A memory file with that name already exists.' }
+        if (existing.length >= memoryFileMax) return { ok: false, error: `At most ${memoryFileMax} memory files are allowed.` }
+      } else if (!existing.includes(name)) return { ok: false, error: 'That memory file does not exist.' }
+      atomicWrite(join(directory, name), body + '\n')
+      syncMemoryIndex(readMemoryNames(), true)
+      return { ok: true, result: `${action === 'create' ? 'Created' : 'Saved'} ${name}.`, ...memoryAdminState() }
+    }
+    if (action === 'rename') {
+      const name = typeof input.name === 'string' ? input.name : ''
+      const nextName = typeof input.nextName === 'string' ? input.nextName : ''
+      if (!fileName.test(name) || !fileName.test(nextName))
+        return { ok: false, error: 'Choose a memory name like topic.md using lowercase letters, digits and hyphens.' }
+      if (name === nextName) return { ok: false, error: 'Choose a different name.' }
+      if (!existing.includes(name)) return { ok: false, error: 'That memory file does not exist.' }
+      if (existing.includes(nextName)) return { ok: false, error: 'A memory file with that name already exists.' }
+      const text = readFileSync(join(directory, name), 'utf8')
+      atomicWrite(join(directory, nextName), text.endsWith('\n') ? text : text + '\n')
+      try { unlinkSync(join(directory, name)) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      syncMemoryIndex(readMemoryNames(), true)
+      return { ok: true, result: `Renamed ${name} to ${nextName}.`, ...memoryAdminState() }
+    }
+    if (action === 'delete') {
+      const name = typeof input.name === 'string' ? input.name : ''
+      if (!fileName.test(name)) return { ok: false, error: 'Choose a memory file to delete.' }
+      if (!existing.includes(name)) return { ok: false, error: 'That memory file does not exist.' }
+      try { unlinkSync(join(directory, name)) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      syncMemoryIndex(readMemoryNames(), true)
+      return { ok: true, result: `Deleted ${name}.`, ...memoryAdminState() }
+    }
+    return { ok: false, error: 'Choose a memory action.' }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Could not update memory files.' }
+  }
 }

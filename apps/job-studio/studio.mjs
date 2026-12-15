@@ -5,6 +5,7 @@ const app=byId('app')
 const params=new URLSearchParams(location.search)
 const sample=params.get('preview')==='1'
 let selectedId, trace, selectedStep, control, noticeTimer, section
+let memories, selectedMemory, memoryDialog
 let jobs=[], filter='all', search='', older=false, reading=false, changingJob=false, refreshing=false
 const jobStates={running:'Running',waiting:'Waiting',completed:'Completed',failed:'Failed',cancelled:'Cancelled',needs_attention:'Needs attention'}
 const filters=[['all','All steps'],['tool','Tools'],['inference','Inference'],['failed','Errors']]
@@ -291,7 +292,6 @@ const unitLabels={
   'clungus-postgres.service':'Postgres','clungus-temporal.service':'Temporal',
   'clungus-tailscale.service':'Tailscale','clungus-relaypool.service':'RelayPool',
   'clungus-app-router.service':'App router','clungus-app-tunnel.service':'App tunnel',
-  'clungus-ranker.service':'Feedback ranker','clungus-voice.timer':'Voice training schedule',
 }
 
 function panel(title,content) {
@@ -350,6 +350,137 @@ function dreams(data) {
     </div></div>`
 }
 
+function memoryTitle(file) {
+  const heading=/^#\s+(.+)$/m.exec(file.text)
+  return heading ? heading[1].trim() : file.name.replace(/\.md$/,'').replace(/-/g,' ')
+}
+const memoryBytes=text=>new TextEncoder().encode(text).length
+
+function renderMemories(data) {
+  memories=data
+  const files=data?.files??[]
+  if (!selectedMemory || !files.some(file=>file.name===selectedMemory)) selectedMemory=files[0]?.name
+  const selected=files.find(file=>file.name===selectedMemory)
+  const limit=data?.limits?.fileLimit??1200
+  app.innerHTML=`<div class="dashboard"><div class="page-heading"><h1>Memories</h1>
+    <button class="button primary" data-memory-action="new">New memory</button></div>
+    <div class="memory-layout">
+      <section class="panel" aria-labelledby="memory-list-title">
+        <div class="panel-heading"><h2 id="memory-list-title">Memory files</h2><span class="count">${files.length} / ${data?.limits?.maxFiles??24}</span></div>
+        ${files.length?`<nav class="memory-list" aria-label="Memory files">${files.map(file=>`<button class="memory-link" data-memory="${esc(file.name)}" aria-current="${file.name===selectedMemory}">
+          <span class="memory-link-title">${esc(memoryTitle(file))}</span>
+          <span class="memory-meta">${esc(file.name)} · ${esc(bytes(memoryBytes(file.text.trim())))}</span></button>`).join('')}</nav>`
+        :'<p class="empty">No memory files yet.</p>'}
+      </section>
+      <div class="memory-editor">
+        <section class="panel" aria-labelledby="memory-editor-title">
+          <div class="panel-heading"><h2 id="memory-editor-title">${selected?esc(memoryTitle(selected)):'Edit memory'}</h2>
+            ${selected?`<div class="buttons"><button class="button" data-memory-action="rename">Rename</button>
+              <button class="button danger" data-memory-action="delete">Delete</button></div>`:''}
+          </div>
+          ${selected?`<div class="memory-editor-body">
+            <p class="memory-file-meta"><code>${esc(selected.name)}</code><span id="memory-bytes"></span></p>
+            <label class="visually-hidden" for="memory-text">Memory content</label>
+            <textarea id="memory-text" class="memory-textarea" rows="18" spellcheck="false"></textarea>
+            <div class="memory-actions"><span class="memory-limit">Max ${number.format(limit)} bytes per file. Saving updates the memory index.</span>
+              <button class="button primary" id="save-memory" data-memory-action="save" disabled>Save memory</button></div>
+          </div>`:'<p class="empty">Create a memory file to get started.</p>'}
+        </section>
+        <section class="panel" aria-labelledby="memory-index-title">
+          <div class="panel-heading"><h2 id="memory-index-title">Memory index</h2>
+            <span class="count">${esc(data?.revision?.slice(0,8)??'')}</span></div>
+          <pre class="memory-index" id="memory-index">${esc(data?.index??'')}</pre>
+        </section>
+      </div>
+    </div></div>`
+  const textarea=byId('memory-text')
+  if (textarea && selected) {
+    textarea.value=selected.text
+    updateMemoryCounter()
+  }
+}
+
+function updateMemoryCounter() {
+  const textarea=byId('memory-text')
+  if (!textarea || !memories) return
+  const limit=memories.limits?.fileLimit??1200
+  const selected=memories.files.find(file=>file.name===selectedMemory)
+  const trimmed=textarea.value.trim()
+  const count=memoryBytes(trimmed)
+  const label=byId('memory-bytes')
+  if (label) {
+    label.textContent=number.format(count)+' / '+number.format(limit)+' bytes'
+    label.className=count>limit?'memory-bytes over':'memory-bytes'
+  }
+  const save=byId('save-memory')
+  if (save) save.disabled=!trimmed || count>limit || (selected && textarea.value===selected.text)
+}
+
+function openMemoryDialog(mode) {
+  const selected=memories?.files.find(file=>file.name===selectedMemory)
+  if (mode!=='create' && !selected) return
+  memoryDialog={mode, name:selected?.name}
+  const create=mode==='create', rename=mode==='rename'
+  byId('memory-dialog-title').textContent=create?'New memory':rename?'Rename memory':'Delete memory?'
+  byId('memory-caption').textContent=create?'Create a file in the durable memory directory. The index updates automatically.':
+    rename?`Rename ${selected.name}. The file content stays the same.`:
+    `Delete ${selected.name}? This removes the file from the memory directory and the index.`
+  byId('memory-name-label').hidden=byId('memory-name').hidden=!create&&!rename
+  byId('memory-name').required=create||rename
+  byId('memory-name').value=rename?selected.name:''
+  byId('memory-body-label').hidden=byId('memory-body').hidden=!create
+  byId('memory-body').required=create
+  byId('memory-body').value=''
+  byId('memory-error').hidden=true
+  byId('submit-memory').textContent=create?'Create memory':rename?'Rename':'Delete memory'
+  byId('submit-memory').className='button primary'+(create||rename?'':' danger')
+  byId('memory-dialog').showModal()
+  if (create||rename) { byId('memory-name').focus(); if (rename) byId('memory-name').select() }
+  else byId('cancel-memory').focus()
+}
+
+async function saveMemory() {
+  const textarea=byId('memory-text')
+  if (!textarea || !selectedMemory) return
+  if (sample) {showNotice('Sample memories only.');return}
+  const button=byId('save-memory')
+  button.disabled=true
+  try {
+    const data=await api('memories',{action:'update',name:selectedMemory,text:textarea.value})
+    lastSectionData=JSON.stringify(data)
+    renderMemories(data)
+    showNotice(data.result)
+  } catch (error) {showNotice(error.message);updateMemoryCounter()}
+}
+
+for (const id of ['cancel-memory','close-memory']) byId(id).addEventListener('click',()=>byId('memory-dialog').close())
+byId('memory-form').addEventListener('submit',async event=>{
+  event.preventDefault()
+  if (!memoryDialog) return
+  const mode=memoryDialog.mode
+  const button=byId('submit-memory')
+  button.disabled=true
+  try {
+    if (sample) {byId('memory-dialog').close();showNotice('Sample memories only.');return}
+    const name=byId('memory-name').value.trim()
+    const text=byId('memory-body').value
+    let payload, next
+    if (mode==='create') {payload={action:'create',name,text};next=name}
+    else if (mode==='rename') {payload={action:'rename',name:memoryDialog.name,nextName:name};next=name}
+    else {payload={action:'delete',name:memoryDialog.name};next=undefined}
+    const data=await api('memories',payload)
+    lastSectionData=JSON.stringify(data)
+    selectedMemory=next
+    byId('memory-dialog').close()
+    renderMemories(data)
+    showNotice(data.result)
+  } catch (error) {
+    const failure=byId('memory-error')
+    failure.textContent=error.message
+    failure.hidden=false
+  } finally {button.disabled=false}
+})
+
 let lastSectionData
 let sectionRequest
 async function refresh() {
@@ -359,15 +490,22 @@ async function refresh() {
   const view=section
   try {
     if (view==='jobs') await refreshJobs()
-    else {
+    else if (view==='memories' && lastSectionData!==undefined) {
+      // Keep unsaved editor text stable between explicit memory edits.
+    } else {
       const data=sample?preview[view]:await api(view)
       if (request!==sectionRequest) return
       const serialized=JSON.stringify(data)
       if (lastSectionData!==serialized) {
-        const focused=app.contains(document.activeElement)?document.activeElement.dataset.dream:undefined
-        app.innerHTML=view==='overview'?overview(data):dreams(data)
-        lastSectionData=serialized
-        if (focused) app.querySelector('[data-dream]')?.focus({preventScroll:true})
+        if (view==='memories') {
+          lastSectionData=serialized
+          renderMemories(data)
+        } else {
+          const focused=app.contains(document.activeElement)?document.activeElement.dataset.dream:undefined
+          app.innerHTML=view==='overview'?overview(data):dreams(data)
+          lastSectionData=serialized
+          if (focused) app.querySelector('[data-dream]')?.focus({preventScroll:true})
+        }
       }
     }
     if (request===sectionRequest) status(sample?'preview':'live',sample?'Sample data':'Connected')
@@ -396,9 +534,22 @@ app.addEventListener('click',async event=>{
   finally {button.disabled=false}
 })
 
+app.addEventListener('click',event=>{
+  const link=event.target.closest('[data-memory]')
+  if (link) {selectedMemory=link.dataset.memory;renderMemories(memories);return}
+  const button=event.target.closest('[data-memory-action]')
+  if (!button) return
+  const action=button.dataset.memoryAction
+  if (action==='new') openMemoryDialog('create')
+  else if (action==='rename') openMemoryDialog('rename')
+  else if (action==='delete') openMemoryDialog('delete')
+  else if (action==='save') void saveMemory()
+})
+app.addEventListener('input',event=>{if (event.target.id==='memory-text') updateMemoryCounter()})
+
 function navigate() {
   const hash=location.hash.slice(1)
-  const view=['overview','jobs','dreams'].includes(hash)?hash:'overview'
+  const view=['overview','jobs','dreams','memories'].includes(hash)?hash:'overview'
   if (section===view) return
   section=view
   sectionRequest={}

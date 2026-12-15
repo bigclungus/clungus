@@ -1,6 +1,6 @@
 # Clungus Dashboard
 
-The dashboard shows system services, the Discord queue, inference routes, operator holds, jobs across Discord rooms, and the dream schedule and observations. Job traces retain the existing step filters, timing breakdown, token counts, exit codes, and older receipts. The operator can steer or stop a job and pause or resume future dream runs. Discord job cards continue to show status and offer the same in-channel controls.
+The dashboard shows system services, the Discord queue, inference routes, operator holds, jobs across Discord rooms, the dream schedule and observations, and the durable memory files. Job traces retain the existing step filters, timing breakdown, token counts, exit codes, and older receipts. The operator can steer or stop a job and pause or resume future dream runs. The Memories tab lists the memory files and generated index, and can create, edit, rename or delete memory files with the same size limits, atomic writes and index updates used by dream maintenance. Because the gateway has no identity access, memory reads and writes run through the `ManageMemories` workflow and its `manageMemories` activity on the `clungus-jobs` worker. Discord job cards continue to show status and offer the same in-channel controls.
 
 The public app router still reserves `/job-studio/`. It serves a landing page and a sample dashboard at `/job-studio/?preview=1`. The live dashboard can run at `https://dashboard.clung.us/` through Cloudflare Access. Tailscale Serve also provides private access at `/dashboard/`.
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { lstat, open, readFile, unlink } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { WorkflowNotFoundError, type Client } from '@temporalio/client'
@@ -8,9 +9,11 @@ import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import { jobCardHistory } from './job-history.js'
 import { dashboardAccess, type DashboardAccessConfig } from './dashboard-access.js'
+import type { ManageMemories } from './memory-manage-workflow.js'
+import type { MemoryManageRequest, MemoryManageResult } from './memory.js'
 
 type Job = { id: string; room: string; route: Route; objective: string; status: string; detail: string; updatedAt: Date; stopping: boolean }
-type DashboardOptions = { db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string }; webAccess?: DashboardAccessConfig }
+type DashboardOptions = { db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string }; webAccess?: DashboardAccessConfig; memories?: (request: MemoryManageRequest) => Promise<MemoryManageResult> }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const snowflake = /^[1-9]\d{16,19}$/
@@ -89,12 +92,19 @@ function listen(server: Server, address: string | number) {
   })
 }
 
-export async function startDashboard({db, temporal, privateAccess, webAccess}: DashboardOptions, port = 18781) {
+export async function startDashboard({db, temporal, privateAccess, webAccess, memories}: DashboardOptions, port = 18781) {
   if (privateAccess && (URL.parse(privateAccess.origin)?.origin !== privateAccess.origin ||
       !privateAccess.origin.startsWith('https://') || !privateAccess.owner.trim())) {
     throw new Error('Set the Clungus dashboard HTTPS origin and Tailscale owner login.')
   }
   const web = webAccess && dashboardAccess(webAccess)
+  const manageMemories = memories ?? (async (request: MemoryManageRequest) => {
+    const handle = await temporal.workflow.start<typeof ManageMemories>('ManageMemories', {
+      workflowId: 'memory-manage/' + randomUUID(), taskQueue: 'clungus-jobs',
+      workflowExecutionTimeout: '45 seconds', args: [request],
+    })
+    return handle.result()
+  })
   const schedule = temporal.schedule.getHandle('clungus-dreams')
   const liveTrace = new Map<string, {until: number; result: ReturnType<typeof jobCardHistory>}>()
   let serviceSnapshot: {until: number; result: ReturnType<typeof services>} | undefined
@@ -171,6 +181,29 @@ export async function startDashboard({db, temporal, privateAccess, webAccess}: D
       await temporal.withDeadline(Date.now() + 5000, () => action === 'pause'
         ? schedule.pause('Paused from Clungus Dashboard') : schedule.unpause('Resumed from Clungus Dashboard'))
       json(res, 200, {result: action === 'pause' ? 'Dream schedule paused.' : 'Dream schedule resumed.'})
+      return
+    }
+    if (req.method === 'GET' && path === '/api/memories') {
+      const result = await manageMemories({action: 'list'})
+      if (!result.ok) throw new DashboardError(400, result.error)
+      const {ok, ...data} = result
+      json(res, 200, data)
+      return
+    }
+    if (req.method === 'POST' && path === '/api/memories') {
+      const {action, name, nextName, text} = await body(req)
+      let request: MemoryManageRequest
+      if (action === 'create' || action === 'update')
+        request = {action, name: typeof name === 'string' ? name : '', text: typeof text === 'string' ? text : ''}
+      else if (action === 'rename')
+        request = {action, name: typeof name === 'string' ? name : '', nextName: typeof nextName === 'string' ? nextName : ''}
+      else if (action === 'delete')
+        request = {action, name: typeof name === 'string' ? name : ''}
+      else throw new DashboardError(400, 'Choose a memory action.')
+      const result = await manageMemories(request)
+      if (!result.ok) throw new DashboardError(400, result.error)
+      const {ok, ...data} = result
+      json(res, 200, data)
       return
     }
     if (!((req.method === 'GET' && path === '/api/trace') || (req.method === 'POST' && path === '/api/control')))

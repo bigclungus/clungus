@@ -5,3 +5,4 @@ export { DreamWorkflow, DreamRoomWorkflow } from '../../dreaming/src/workflow.js
 export { CompactConversations } from './compaction-workflow.js'
 export { RuntimeCanary } from './canary-workflow.js'
 export { InviteDashboardUser } from './dashboard-invite-workflow.js'
+export { ManageMemories } from './memory-manage-workflow.js'
