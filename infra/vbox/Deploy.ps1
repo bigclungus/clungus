@@ -284,7 +284,7 @@ $stageFiles = [ordered]@{
     'runtime.tar.gz' = Path-FromRepo $cfg.releaseFile
 }
 if (-not $RuntimeOnly) {
-    foreach ($file in 'clungus-app','router.mjs','install-apps.sh') {
+    foreach ($file in 'clungus-app','router.mjs','install-apps.sh','install-pocket-id.sh') {
         $stageFiles[$file] = Join-Path $repo "infra/apps/$file"
     }
     $stageFiles['worker.env'] = Path-FromRepo $cfg.workerEnv

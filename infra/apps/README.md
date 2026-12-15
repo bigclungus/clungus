@@ -35,6 +35,12 @@ The Clungus homepage lives in `infra/apps/clungus-site`. Publish it with `clungu
 
 ## Operating the VM
 
-Flatcar provisioning runs `infra/apps/install-apps.sh` as root. To update the platform on a running guest, copy that script, `router.mjs` and `clungus-app` from the same revision to one directory and run the installer there. The router listens on loopback port 18780. App snapshots, route pointers and data live under `/var/lib/clungus/apps`. User systemd units live in the Clungus home on the same work volume.
+Flatcar provisioning runs `infra/apps/install-apps.sh` as root. To update the platform on a running guest, copy that script, `router.mjs`, `clungus-app`, and `install-pocket-id.sh` from the same revision to one directory and run the installer there. The router listens on loopback port 18780. App snapshots, route pointers and data live under `/var/lib/clungus/apps`. User systemd units live in the Clungus home on the same work volume.
 
 For a fresh work volume, provision a dedicated Cloudflare Tunnel for `apps.clung.us`, point its DNS route at that tunnel, install a verified Linux `cloudflared` binary at `/var/lib/clungus/platform/apps/cloudflared`, and place the tunnel's JSON credential at `/var/lib/clungus/private/apps-tunnel/credentials.json` (root-owned, directory mode 0700, file mode 0600). Run the installer to start the connector. A replacement VM using the same work volume reuses the tunnel and enabled apps. Inspect `clungus-app-router.service` and `clungus-app-tunnel.service` for routing or connector failures.
+
+## Pocket ID
+
+Pocket ID runs under `clungus-pocket-id.service` at `https://id.clung.us`. The installer pins the upstream binary and checks its SHA-256 digest. The Cloudflare tunnel uses a Unix socket accessible to the Pocket ID service and tunnel group. The SQLite data lives in `/var/lib/clungus/pocket-id`. Back it up together with `/var/lib/clungus/private/pocket-id/encryption-key` to restore users and signing keys.
+
+For initial enrollment, protect `id.clung.us` with an owner-only Cloudflare Access application. Put `TEAM` and `AUDIENCE` for that application in the root-owned `pocket-id-bootstrap.env` under `/var/lib/clungus/private/apps-tunnel/`. The tunnel then requires a valid Access token for that audience. After the first admin has registered a passkey, verify setup has closed before replacing the bootstrap gate with the normal Pocket ID sign-in. If the host is rebuilt with the same work volume, the installer reads the existing key and retained Pocket ID state.
