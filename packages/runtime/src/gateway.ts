@@ -3,6 +3,7 @@ import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@tempo
 import { Context } from '@temporalio/activity'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import type { DiscordActionActivities } from '../../discord/src/actions.js'
+import { renderEmojiSpriteActivity } from '../../discord/src/emoji-sprite.js'
 import { attachmentActivity } from './attachment.js'
 import { startDiscord } from '../../discord/src/index.js'
 import { assertAllowed } from '../../operator/src/control.js'
@@ -99,7 +100,8 @@ async function main() {
     }
     actionConnection = await NativeConnection.connect({ address })
     const actionWorker = await Worker.create({ connection: actionConnection, namespace, taskQueue: 'clungus-discord',
-      activities: {...actions, ...(invite && {deliverDashboardInvite: dashboardInviteActivity(invite, token,
+      activities: {...actions, renderEmojiSprite: renderEmojiSpriteActivity(token),
+        ...(invite && {deliverDashboardInvite: dashboardInviteActivity(invite, token,
         {prepare: discord.prepareDashboardInvite}, roomId => assertAllowed(services.control, roomId))})} })
     const check = (roomId: string) => assertAllowed(services.control, roomId)
     async function drain(kind: 'wake' | 'send') {

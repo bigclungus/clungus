@@ -12,6 +12,7 @@ import { assertAllowed } from '../../operator/src/control.js'
 import { workerDeployment } from '../../operator/src/deployment.js'
 import { runCommand, type CommandRequest } from '../../platform/src/commands.js'
 import { manageMemories, type MemoryManageRequest } from './memory.js'
+import { emojiSpriteActivities } from './emoji-sprite.js'
 import { activitiesFor } from './activities.js'
 import { archiveJobRuns } from './job-history.js'
 import { runRetention } from './retention.js'
@@ -61,6 +62,7 @@ async function main() {
         ...haikuActivities(services.control,schedule),
         ...createCompactionActivities(services.store, schedule),
         ...dreamActivities(services.control, ids('CLUNGUS_DISCORD_CHANNEL_IDS'), schedule),
+        ...emojiSpriteActivities(),
         manageMemories: async (request: MemoryManageRequest) => manageMemories(request),
         runCommand: async (request: CommandRequest) => {
           await assertAllowed(services.control, 'scheduled')
