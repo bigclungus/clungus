@@ -70,6 +70,16 @@ impl Implement {
         Color::srgb((c.to_srgba().red * 0.75).max(0.0), (c.to_srgba().green * 0.75).max(0.0), (c.to_srgba().blue * 0.75).max(0.0))
     }
 
+    fn card_color(self, pressed: bool, hovered: bool) -> Color {
+        let c = self.base_color().to_srgba();
+        let k = if pressed { 0.52 } else if hovered { 0.36 } else { 0.22 };
+        Color::srgb(c.red * k + 0.045, c.green * k + 0.045, c.blue * k + 0.045)
+    }
+
+    fn text_color(self) -> Color {
+        lighten(self.base_color(), 0.24)
+    }
+
     fn reading(self, roll: u32) -> String {
         let (check, lines) = match self {
             Implement::Pebble => (
@@ -132,6 +142,168 @@ struct OracleText;
 #[derive(Component)]
 struct ImplementButton;
 
+fn lighten(color: Color, by: f32) -> Color {
+    let c = color.to_srgba();
+    Color::srgb((c.red + by).min(1.0), (c.green + by).min(1.0), (c.blue + by).min(1.0))
+}
+
+fn darken(color: Color, by: f32) -> Color {
+    let c = color.to_srgba();
+    Color::srgb((c.red - by).max(0.0), (c.green - by).max(0.0), (c.blue - by).max(0.0))
+}
+
+fn piece(
+    parent: &mut ChildSpawnerCommands,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    radius: Val,
+    rotation: f32,
+) {
+    parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(x),
+            top: Val::Px(y),
+            width: Val::Px(w),
+            height: Val::Px(h),
+            border_radius: BorderRadius::all(radius),
+            ..default()
+        },
+        BackgroundColor(color),
+        UiTransform { rotation: Rot2::degrees(rotation), ..default() },
+    ));
+}
+
+fn oval(
+    parent: &mut ChildSpawnerCommands,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    rotation: f32,
+) {
+    parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(x),
+            top: Val::Px(y),
+            width: Val::Px(w),
+            height: Val::Px(h),
+            border_radius: BorderRadius::MAX_ELLIPTICAL,
+            ..default()
+        },
+        BackgroundColor(color),
+        UiTransform { rotation: Rot2::degrees(rotation), ..default() },
+    ));
+}
+
+fn capsule(
+    parent: &mut ChildSpawnerCommands,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    rotation: f32,
+) {
+    piece(parent, x, y, w, h, color, Val::Px(h.min(w) * 0.5), rotation);
+}
+
+fn dome(
+    parent: &mut ChildSpawnerCommands,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    top: f32,
+    bottom: f32,
+) {
+    parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(x),
+            top: Val::Px(y),
+            width: Val::Px(w),
+            height: Val::Px(h),
+            border_radius: BorderRadius::new(Val::Px(top), Val::Px(top), Val::Px(bottom), Val::Px(bottom)),
+            ..default()
+        },
+        BackgroundColor(color),
+    ));
+}
+
+fn spawn_implement_visual(parent: &mut ChildSpawnerCommands, implement: Implement) {
+    let base = implement.base_color();
+    parent
+        .spawn(Node {
+            width: Val::Px(126.0),
+            height: Val::Px(68.0),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|stage| match implement {
+            Implement::Pebble => {
+                oval(stage, 31.0, 17.0, 64.0, 42.0, darken(base, 0.18), -9.0);
+                oval(stage, 29.0, 12.0, 66.0, 44.0, base, -8.0);
+                oval(stage, 42.0, 20.0, 24.0, 12.0, lighten(base, 0.16), -14.0);
+                oval(stage, 75.0, 39.0, 8.0, 6.0, darken(base, 0.30), 22.0);
+                oval(stage, 56.0, 44.0, 6.0, 4.0, darken(base, 0.24), 10.0);
+            }
+            Implement::Cord => {
+                capsule(stage, 18.0, 17.0, 68.0, 9.0, darken(base, 0.08), -22.0);
+                capsule(stage, 34.0, 31.0, 68.0, 9.0, base, 26.0);
+                capsule(stage, 24.0, 47.0, 62.0, 8.0, darken(base, 0.12), -16.0);
+                oval(stage, 39.0, 22.0, 19.0, 19.0, lighten(base, 0.14), 0.0);
+                oval(stage, 82.0, 33.0, 18.0, 18.0, lighten(base, 0.08), 0.0);
+                oval(stage, 22.0, 46.0, 10.0, 10.0, base, 0.0);
+                oval(stage, 93.0, 44.0, 9.0, 9.0, darken(base, 0.05), 0.0);
+            }
+            Implement::Stick => {
+                capsule(stage, 56.0, 28.0, 13.0, 38.0, base, 4.0);
+                capsule(stage, 39.0, 8.0, 11.0, 42.0, darken(base, 0.04), -33.0);
+                capsule(stage, 68.0, 6.0, 11.0, 42.0, base, 32.0);
+                capsule(stage, 34.0, 26.0, 7.0, 22.0, darken(base, 0.12), -62.0);
+                oval(stage, 55.0, 36.0, 15.0, 15.0, lighten(base, 0.08), 0.0);
+                oval(stage, 30.0, 13.0, 8.0, 8.0, lighten(base, 0.05), 0.0);
+                oval(stage, 80.0, 11.0, 9.0, 9.0, lighten(base, 0.04), 0.0);
+            }
+            Implement::Shell => {
+                dome(stage, 30.0, 11.0, 66.0, 43.0, base, 33.0, 9.0);
+                capsule(stage, 47.0, 16.0, 4.0, 34.0, lighten(base, 0.14), -24.0);
+                capsule(stage, 61.0, 12.0, 4.0, 38.0, lighten(base, 0.20), 0.0);
+                capsule(stage, 75.0, 16.0, 4.0, 34.0, lighten(base, 0.14), 24.0);
+                capsule(stage, 45.0, 48.0, 36.0, 12.0, darken(base, 0.20), 0.0);
+                oval(stage, 46.0, 47.0, 10.0, 8.0, darken(base, 0.12), 0.0);
+                oval(stage, 70.0, 47.0, 10.0, 8.0, darken(base, 0.12), 0.0);
+            }
+            Implement::Clod => {
+                piece(stage, 44.0, 40.0, 36.0, 22.0, darken(base, 0.14), Val::Px(10.0), -4.0);
+                piece(stage, 31.0, 22.0, 60.0, 34.0, base, Val::Px(15.0), -5.0);
+                oval(stage, 24.0, 12.0, 36.0, 28.0, lighten(base, 0.07), 10.0);
+                oval(stage, 64.0, 22.0, 38.0, 32.0, darken(base, 0.07), -8.0);
+                oval(stage, 94.0, 48.0, 10.0, 9.0, darken(base, 0.04), 0.0);
+                oval(stage, 46.0, 24.0, 9.0, 6.0, lighten(base, 0.15), 14.0);
+                oval(stage, 72.0, 40.0, 6.0, 5.0, darken(base, 0.22), -10.0);
+            }
+            Implement::Ember => {
+                oval(stage, 26.0, 10.0, 72.0, 48.0, Color::srgb(0.42, 0.13, 0.07), -4.0);
+                oval(stage, 38.0, 16.0, 48.0, 36.0, darken(base, 0.10), -6.0);
+                oval(stage, 46.0, 22.0, 32.0, 26.0, base, 0.0);
+                oval(stage, 54.0, 27.0, 16.0, 16.0, Color::srgb(0.97, 0.80, 0.40), 0.0);
+                oval(stage, 59.0, 31.0, 7.0, 7.0, Color::srgb(1.0, 0.96, 0.78), 0.0);
+                oval(stage, 22.0, 8.0, 8.0, 8.0, lighten(base, 0.10), 0.0);
+                oval(stage, 94.0, 12.0, 7.0, 7.0, lighten(base, 0.06), 0.0);
+                oval(stage, 88.0, 44.0, 6.0, 6.0, lighten(base, 0.10), 0.0);
+                oval(stage, 33.0, 46.0, 5.0, 5.0, darken(base, 0.12), 0.0);
+            }
+        });
+}
+
 #[derive(Resource, Default)]
 struct CastCount(u32);
 
@@ -188,38 +360,41 @@ fn setup(mut commands: Commands) {
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(10.0),
                 row_gap: Val::Px(10.0),
-                max_width: Val::Px(760.0),
+                max_width: Val::Px(500.0),
                 margin: UiRect::vertical(Val::Px(8.0)),
                 ..default()
             })
             .with_children(|row| {
                 for implement in Implement::ALL {
-                    let base = implement.base_color();
                     row.spawn((
                         ImplementButton,
                         implement,
                         Node {
-                            width: Val::Px(126.0),
-                            height: Val::Px(86.0),
+                            width: Val::Px(148.0),
+                            height: Val::Px(134.0),
                             flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::Center,
-                            row_gap: Val::Px(4.0),
+                            row_gap: Val::Px(2.0),
+                            padding: UiRect::all(Val::Px(6.0)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
                             ..default()
                         },
-                        BackgroundColor(base),
+                        BackgroundColor(implement.card_color(false, false)),
+                        Outline::new(Val::Px(1.0), Val::Px(0.0), darken(implement.base_color(), 0.08)),
                         Interaction::default(),
                     ))
                     .with_children(|b| {
+                        spawn_implement_visual(b, implement);
                         b.spawn((
                             Text::new(implement.label()),
-                            TextFont { font_size: FontSize::Px(17.0), ..default() },
-                            TextColor(Color::srgb(0.08, 0.08, 0.08)),
+                            TextFont { font_size: FontSize::Px(16.0), ..default() },
+                            TextColor(Color::srgb(0.93, 0.91, 0.86)),
                         ));
                         b.spawn((
                             Text::new(implement.type_name()),
-                            TextFont { font_size: FontSize::Px(15.0), ..default() },
-                            TextColor(Color::srgb(0.18, 0.18, 0.18)),
+                            TextFont { font_size: FontSize::Px(13.0), ..default() },
+                            TextColor(implement.text_color()),
                         ));
                     });
                 }
@@ -278,11 +453,11 @@ fn button_visuals(
     for (interaction, implement, mut background) in &mut buttons {
         match *interaction {
             Interaction::Pressed => {
-                background.0 = implement.pressed_color();
+                background.0 = implement.card_color(true, false);
                 cast(&mut oracle, &mut count, *implement);
             }
-            Interaction::Hovered => background.0 = implement.hover_color(),
-            Interaction::None => background.0 = implement.base_color(),
+            Interaction::Hovered => background.0 = implement.card_color(false, true),
+            Interaction::None => background.0 = implement.card_color(false, false),
         }
     }
 }
