@@ -13,6 +13,7 @@ import { startDashboard } from './job-studio.js'
 import { address, ids, namespace, openServices } from './services.js'
 import { dashboardInviteWorkflowId } from '../../core/src/dashboard-invite.js'
 import { dashboardInviteActivity, inviteConfig, signDashboardInvite } from './dashboard-invite.js'
+import { craftConsoleConfig } from './clungcraft-console.js'
 import type { InviteDashboardUser } from './dashboard-invite-workflow.js'
 
 async function main() {
@@ -49,6 +50,7 @@ async function main() {
       ? {secret, url: watchUrl, channelIds: viewers}
       : undefined
     discord = await startDiscord({ token, channelIds, recovery: services.store, watchChannels: spectator?.channelIds,
+      craftConsole: craftConsoleConfig(process.env, room => assertAllowed(services.control, room)),
       ...(invite && {dashboardInvite: {guildId: invite.guildId, ownerId: invite.ownerId, async start(target) {
         const workflowId = dashboardInviteWorkflowId(target.interactionId)
         try {

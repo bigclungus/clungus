@@ -90,7 +90,9 @@ check_craft_env() {
     value=${line#*=}
     case "$role:$key" in
       gateway:CLUNGCRAFT_WATCH_URL) [[ $value == http://127.0.0.1:8766 ]] ;;
-      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
+      gateway:CLUNGCRAFT_CONSOLE_OWNER|gateway:CLUNGCRAFT_CONSOLE_GUILD)
+        [[ $value =~ ^[1-9][0-9]{14,19}$ ]] ;;
+      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|gateway:CLUNGCRAFT_CONSOLE_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
         [[ $value =~ ^[1-9][0-9]{14,19}(,[1-9][0-9]{14,19})*$ ]] ;;
       worker:CLUNGCRAFT_RELAY_URL) [[ $value =~ ^http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/v1$ ]] && (( BASH_REMATCH[1] <= 65535 )) ;;
       worker:CLUNGCRAFT_RELAY_POOL) [[ $value =~ ^[A-Za-z0-9_-]{1,96}$ && $value != auto ]] ;;
@@ -101,9 +103,18 @@ check_craft_env() {
     seen+="$key "
   done <"$file"
   if [[ $role == gateway ]]; then
+    if [[ $seen == *' CLUNGCRAFT_CONSOLE_'* ]]; then
+      [[ $seen == *' CLUNGCRAFT_CONSOLE_CHANNEL_IDS '* && $seen == *' CLUNGCRAFT_CONSOLE_OWNER '* &&
+         $seen == *' CLUNGCRAFT_CONSOLE_GUILD '* ]] || die "Incomplete Minecraft console settings"
+      if [[ $seen != *' CLUNGCRAFT_WATCH_'* ]]; then return 0; fi
+    fi
     [[ $seen == *' CLUNGCRAFT_WATCH_URL '* && $seen == *' CLUNGCRAFT_WATCH_CHANNEL_IDS '* ]] ||
       die "Clungcraft watch requires both a loopback origin and an explicit channel list"
   fi
+}
+
+craft_console_enabled() {
+  [[ -f $craft_root/gateway.env ]] && grep -q '^CLUNGCRAFT_CONSOLE_OWNER=' "$craft_root/gateway.env"
 }
 
 prepare_craft() {
@@ -118,6 +129,13 @@ prepare_craft() {
   check_craft_env worker
   check_craft_env gateway
   check_craft_env chat
+  if craft_console_enabled; then
+    grep -Fxq "RootImage=$image" "$craft_root/clungus-camera.service" &&
+      grep -Fxq 'BindReadOnlyPaths=-/var/lib/clungus/camera/watch.py:/opt/clungcraft/camera/watch.py' "$craft_root/clungus-camera.service" &&
+      [[ -f $data/camera/watch.py && ! -L $data/camera/watch.py && $(stat -c '%u:%g:%a' "$data/camera/watch.py") == 0:19054:640 ]] &&
+      grep -q 'CLUNGCRAFT_CONSOLE_SOCKET' "$data/camera/watch.py" ||
+      die "Minecraft console needs the updated camera script and image service"
+  fi
   [[ -x $data/relaypool/bin/relaypool ]] || die "Clungcraft requires the local RelayPool installation"
   [[ -x $data/tools/bin/bun && -f $data/clungcraft/agents/local/temporal.ts &&
      -f $data/craft-runtime/dist/packages/runtime/src/clungcraft.js &&
@@ -158,6 +176,13 @@ prepare_craft() {
 }
 
 craft_user() {
+  if craft_console_enabled; then
+    if ! getent group clungcraft-console >/dev/null; then
+      groupadd --system --gid 19055 clungcraft-console
+    fi
+    [[ $(getent group clungcraft-console) == clungcraft-console:*:19055: ]] ||
+      die "Unexpected Minecraft console group or members"
+  fi
   if ! getent group clungus-camera >/dev/null; then
     groupadd --system --gid 19054 clungus-camera
   fi
@@ -170,6 +195,7 @@ craft_user() {
 
 configure_craft() {
   local unit dropin=$units/clungus-gateway.service.d/clungcraft.conf
+  local console=$units/clungus-camera.service.d/console.conf
   [[ -x $release/bin/node && -f $units/clungus-temporal.service && -f $units/clungus-relaypool.service ]] ||
     die "Provision Clungus with local Temporal and RelayPool first"
   craft_input "$data/private/relaypool.env"
@@ -201,6 +227,22 @@ configure_craft() {
   else
     rm -f -- "$dropin"
   fi
+  if craft_console_enabled; then
+    # The gateway has a dynamic UID. Share only the console socket, never
+    # the camera's state directory, server files or the worker's account.
+    echo 'SupplementaryGroups=clungcraft-console' >>"$dropin"
+    install -d -m 0755 "$units/clungus-camera.service.d"
+    cat >"$console" <<'EOF'
+[Service]
+RuntimeDirectory=clungcraft-console
+RuntimeDirectoryMode=0755
+SupplementaryGroups=clungcraft-console
+Environment=CLUNGCRAFT_CONSOLE_SOCKET=/run/clungcraft-console/server.sock
+Environment=CLUNGCRAFT_CONSOLE_GID=19055
+EOF
+  else
+    rm -f -- "$console"
+  fi
   systemctl daemon-reload
   systemctl enable "${craft_units[@]}"
 }
@@ -208,6 +250,10 @@ configure_craft() {
 verify_craft() {
   local pid
   mountpoint -q "$data" || return 1
+  if craft_console_enabled; then
+    [[ -S /run/clungcraft-console/server.sock &&
+       $(stat -c '%u:%g:%a' /run/clungcraft-console/server.sock) == 19054:19055:660 ]] || return 1
+  fi
   for unit in "${craft_units[@]}"; do
     systemctl is-enabled --quiet "$unit" && systemctl is-active --quiet "$unit" || return 1
   done

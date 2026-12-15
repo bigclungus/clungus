@@ -36,7 +36,9 @@ stat() {
   local mode owner=0
   mode=$(command stat -c '%a' "$3" 2>/dev/null || command stat -f '%Lp' "$3")
   if [[ $3 == "${untrusted:-}" ]]; then owner=123; fi
-  if [[ $2 == '%u:%g:%a' ]]; then owner+=":${mock_group:-0}"; fi
+  if [[ $2 == '%u:%g:%a' ]]; then
+    if [[ $3 == "$data/camera/watch.py" ]]; then owner+=":19054"; else owner+=":${mock_group:-0}"; fi
+  fi
   echo "$owner:$mode"
 }
 docker() {
@@ -155,6 +157,30 @@ mv "$rootfs" "$work/extracted"
 prepare_craft
 configure_craft
 cmp "$camera_unit" "$units/clungus-camera.service"
+console=$units/clungus-camera.service.d/console.conf
+owner=CLUNGCRAFT_CONSOLE_OWNER=123456789012345678
+guild=CLUNGCRAFT_CONSOLE_GUILD=987654321098765432
+rooms=CLUNGCRAFT_CONSOLE_CHANNEL_IDS=123456789012345678,987654321098765432
+printf '%s\n' "$owner" "$rooms" >"$gateway"; reject 'Incomplete Minecraft console'
+printf '%s\n' "$owner" "$rooms" "$guild" >"$gateway"; reject 'updated camera'
+echo CLUNGCRAFT_CONSOLE_SOCKET >"$data/camera/watch.py"
+chmod 640 "$data/camera/watch.py"
+prepare_craft
+configure_craft
+grep -Fxq 'SupplementaryGroups=clungcraft-console' "$dropin"
+grep -Fxq 'RuntimeDirectory=clungcraft-console' "$console"
+grep -Fxq 'Environment=CLUNGCRAFT_CONSOLE_GID=19055' "$console"
+grep -Fxq 'Environment=CLUNGCRAFT_CONSOLE_SOCKET=/run/clungcraft-console/server.sock' "$console"
+printf '%s\n' "$owner" "$rooms" "$guild" "$url" "$channels" >"$gateway"
+prepare_craft
+configure_craft
+untrusted=$data/camera/watch.py reject 'updated camera'
+printf '%s\n' "$owner,123456789012345678" "$rooms" "$guild" >"$gateway"; reject 'Invalid setting'
+printf '%s\n' "$url" "$channels" >"$gateway"
+prepare_craft
+configure_craft
+[[ ! -e $console ]] && ! grep -q 'SupplementaryGroups' "$dropin" || die "Console still enabled"
+rm "$gateway"
 mock_group=123 reject 'root:root camera image'
 untrusted=$image reject 'root:root camera image'
 chmod 644 "$image"; reject 'mode 0600'

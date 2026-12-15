@@ -17,11 +17,25 @@ sudo -u clungus env CLUNGCRAFT_BOT=clungus /opt/clungus/current/bin/node \
 
 Use `resume` in place of `status` to release a paused mission. For recovery on the current root, `sudo bash /opt/clungus/tools/guest.sh craft` reapplies the saved bundle and restarts the camera stack, including the managed bot.
 
-The operator can put [watch settings](../../apps/job-studio/README.md#optional-clungcraft-discord-activity) in `/var/lib/clungus/private/craft/gateway.env` and a separate `CLUNGCRAFT_CHAT_CHANNEL_IDS` list in `chat.env` there. Use root-owned files with mode 0600. The watch file accepts only `CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766` and `CLUNGCRAFT_WATCH_CHANNEL_IDS`. Keep Discord credentials and Activity enablement in the main gateway settings.
+The operator can put [watch settings](../../apps/job-studio/README.md#optional-clungcraft-discord-activity) in `/var/lib/clungus/private/craft/gateway.env` and a separate `CLUNGCRAFT_CHAT_CHANNEL_IDS` list in `chat.env` there. Use root-owned files with mode 0600. For viewing set both `CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766` and `CLUNGCRAFT_WATCH_CHANNEL_IDS`. Keep Discord credentials and Activity enablement in the main gateway settings.
 
 Use comma-separated exact channel IDs already allowed by `CLUNGUS_DISCORD_CHANNEL_IDS`. To add Clungcraft chat controls to one public thread of an enabled channel, include both IDs in `chat.env` as `CLUNGCRAFT_CHAT_CHANNEL_IDS=PARENT_ID,THREAD_ID`. The worker verifies the stored public parent on each use. The Activity list and sibling threads stay unchanged.
 
 Run `guest.sh craft` to install the service files. After changing an existing list, restart the affected role with `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch or `clungus-worker.service` for chat.
+
+### Optional owner console
+
+With the updated camera script and SquashFS service installed, add all three settings below to the private craft `gateway.env`. Replace the placeholders with numeric Discord IDs. Include a public thread only together with its allowed parent. The gateway checks the interaction author, guild, permissions, room admission and operator holds before dispatch.
+
+```text
+CLUNGCRAFT_CONSOLE_GUILD=GUILD_ID
+CLUNGCRAFT_CONSOLE_OWNER=OWNER_USER_ID
+CLUNGCRAFT_CONSOLE_CHANNEL_IDS=PARENT_ID,THREAD_ID
+```
+
+In Discord, choose `/mc` and enter `time query daytime` in the command field. The owner can run any single Minecraft console command, including destructive commands. The console has no player location. For player-relative commands use `execute as Clungus at @s run ...`. The response is ephemeral. Other users can still see world effects and any in-game broadcasts. Commands can appear in the server logs. Check the world before repeating an uncertain request.
+
+Provisioning grants the gateway access through group 19055 to a local socket under `/run/clungcraft-console`. The worker, Activity and Qwen have no console interface. Neither RCON nor a Minecraft operator account is needed. To revoke access remove all three settings, reapply the craft services and restart the gateway. A cached slash command can remain visible without a handler.
 
 ## Runtime layout
 

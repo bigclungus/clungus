@@ -8,6 +8,7 @@ import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
 import { discordJobCards, type CardHandler } from './job-cards.js';
 import { clungcraftLauncher } from './clungcraft-launch.js';
+import { clungcraftConsole, type CraftConsole } from './clungcraft-console.js';
 import { dashboardInvites, prepareDashboardInvite } from './dashboard-invite.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
@@ -19,6 +20,7 @@ export interface DiscordOptions {
   recovery?: RecoveryStore;
   onCard?: CardHandler;
   watchChannels?: string[];
+  craftConsole?: CraftConsole;
   dashboardInvite?: Parameters<typeof dashboardInvites>[1];
 }
 
@@ -123,7 +125,7 @@ export function incoming(message: Message, allowed: Set<string>, botId: string |
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, dashboardInvite, watchChannels }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, dashboardInvite, watchChannels, craftConsole }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -258,6 +260,11 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   client.on(Events.MessageCreate, receive);
   const cards = discordJobCards(client,verifyRoute,onCard);
   const closeLauncher = clungcraftLauncher(client, allowed, watchChannels ?? []);
+  const minecraft = craftConsole && clungcraftConsole(client, allowed, craftConsole);
+  const onMinecraft = (interaction: Parameters<NonNullable<typeof minecraft>['interact']>[0]) => {
+    void minecraft?.interact(interaction).catch(() => console.warn('Discord Minecraft interaction failed'));
+  };
+  if (minecraft) client.on(Events.InteractionCreate, onMinecraft);
   const invites = dashboardInvite && dashboardInvites(client, dashboardInvite);
   const onInvite = (interaction: Parameters<NonNullable<typeof invites>['interact']>[0]) => {
     void invites?.interact(interaction).catch(() => console.warn('Discord dashboard invite interaction failed'));
@@ -271,6 +278,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     }
   }
   const register = () => {
+    if (minecraft) void registerCommand('mc', minecraft.register);
     if (invites) void registerCommand('clungus-invite', invites.register);
   };
   client.once(Events.ClientReady,register);
@@ -393,6 +401,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
       closeLauncher?.();
       cards.close();
       client.off(Events.ClientReady,register);
+      if (minecraft) client.off(Events.InteractionCreate,onMinecraft);
       if (invites) client.off(Events.InteractionCreate,onInvite);
       client.off(Events.MessageCreate, receive);
       clearInterval(timer);
