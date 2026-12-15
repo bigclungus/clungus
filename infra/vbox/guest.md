@@ -103,6 +103,8 @@ CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766
 CLUNGCRAFT_WATCH_CHANNEL_IDS=123456789012345678
 ```
 
+With the `clungcraft-live-activity` gateway, additional channels can view the stream without enabling chat. Add `CLUNGCRAFT_WATCH_ONLY_CHANNEL_IDS` with exact comma-separated channel IDs. Check the existing role files with `sudo bash /var/lib/clungus/private/craft/guest.sh craft-validate` before restarting the gateway.
+
 To allow direct game requests in an approved Discord channel, put the following line in `chat.env`. Use a main worker release supporting Clungcraft chat and set its `CLUNGUS_DISCORD_CHANNEL_IDS` to include the exact channel. Viewing and controlling the game have independent allowlists.
 
 ```dotenv

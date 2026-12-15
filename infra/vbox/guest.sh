@@ -90,7 +90,7 @@ check_craft_env() {
     value=${line#*=}
     case "$role:$key" in
       gateway:CLUNGCRAFT_WATCH_URL) [[ $value == http://127.0.0.1:8766 ]] ;;
-      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
+      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|gateway:CLUNGCRAFT_WATCH_ONLY_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
         [[ $value =~ ^[1-9][0-9]{14,19}(,[1-9][0-9]{14,19})*$ ]] ;;
       worker:CLUNGCRAFT_RELAY_URL) [[ $value =~ ^http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/v1$ ]] && (( BASH_REMATCH[1] <= 65535 )) ;;
       worker:CLUNGCRAFT_RELAY_POOL) [[ $value =~ ^[A-Za-z0-9_-]{1,96}$ && $value != auto ]] ;;
@@ -101,7 +101,8 @@ check_craft_env() {
     seen+="$key "
   done <"$file"
   if [[ $role == gateway ]]; then
-    [[ $seen == *' CLUNGCRAFT_WATCH_URL '* && $seen == *' CLUNGCRAFT_WATCH_CHANNEL_IDS '* ]] ||
+    [[ $seen == *' CLUNGCRAFT_WATCH_URL '* &&
+       ( $seen == *' CLUNGCRAFT_WATCH_CHANNEL_IDS '* || $seen == *' CLUNGCRAFT_WATCH_ONLY_CHANNEL_IDS '* ) ]] ||
       die "Clungcraft watch requires both a loopback origin and an explicit channel list"
   fi
 }
@@ -423,6 +424,14 @@ case ${1:-} in
   relaypool) configure_relaypool; exit ;;
   craft-user) craft_user; exit ;;
   craft-check) verify_craft; exit ;;
+  craft-validate)
+    [[ $EUID == 0 ]] || die "Run guest.sh craft-validate as root in the guest"
+    mountpoint -q "$data" && [[ -d $craft_root ]] || die "Clungcraft work disk unavailable"
+    check_craft_env gateway
+    check_craft_env chat
+    check_craft_env worker
+    echo "Clungcraft environment verified"
+    exit ;;
   craft)
     [[ $EUID == 0 ]] || die "Run guest.sh craft as root in the guest"
     exec 9>/run/clungus-provision.lock
