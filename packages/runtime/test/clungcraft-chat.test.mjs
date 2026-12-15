@@ -7,6 +7,7 @@ import { clungcraftTool } from '../../../dist/packages/workflows/src/tools.js'
 const channel = '100000000000000004'
 const other = '100000000000000005'
 const roomId = 'discord:' + channel
+const root = {guildId: '100000000000000001', channelId: channel, parentId: null, visibility: 'public'}
 const sourceSeq = 32
 
 function worker(t, options = {}) {
@@ -36,21 +37,29 @@ function worker(t, options = {}) {
       }
     }},
   }
+  const room = options.roomId ?? roomId
   const control = {async query(sql, params) {
     if (sql.includes('FROM clungus_control')) {
-      assert.deepEqual(params, [['global', 'room:' + roomId]])
+      assert.deepEqual(params, [['global', 'room:' + room]])
       return {rows: options.hold ? [{state: 'stopped', scope: 'global'}] : []}
+    }
+    assert.match(sql, /LEFT JOIN clungus_rooms p ON p.room_id='discord:'/)
+    const routes = {route: options.route ?? root, parent: options.parent ?? null}
+    if (params.length === 1) {
+      assert.deepEqual(params, [room])
+      return {rows: [routes]}
     }
     assert.match(sql, /e.seq>r.cursor AND e.kind='inbound'/)
     assert.match(sql, /recoveryBatch/)
     assert.match(sql, /recoveredFromDiscord/)
-    assert.deepEqual(params, [roomId, sourceSeq])
-    return {rows: options.source ? [options.source] : []}
+    assert.deepEqual(params, [room, sourceSeq])
+    return {rows: options.source ? [{...routes, ...options.source}] : []}
   }}
-  const store = {loadRoom: async () => ({isGuild: options.guild ?? true})}
+  const store = {loadRoom: async () => ({isGuild: options.guild ?? true,
+    events: [{kind: 'inbound', metadata: options.metadata}]})}
   const chat = activitiesFor('chat', store, control, {}, [], client)
   const job = activitiesFor('job', store, control, {}, [], client)
-  const input = {roomId, name: 'clungcraft', operationId: 'test', args: {sourceSeq, action: 'status'}}
+  const input = {roomId: room, name: 'clungcraft', operationId: 'test', args: {sourceSeq, action: 'status'}}
   const call = args => chat.toolStep({...input, args: {sourceSeq, ...args}})
   return {log, call, chat, job, input}
 }
@@ -72,6 +81,48 @@ test('the live game is opt-in per exact admitted guild channel and never availab
   assert.deepEqual(log, [])
   assert.deepEqual(clungcraftTool.parameters.properties.action.enum, ['status','steer','pause','resume'])
   assert.equal(clungcraftTool.parameters.additionalProperties, false)
+})
+
+test('only explicitly selected public threads under a matching admitted root can steer', async t => {
+  const roomId = 'discord:' + other
+  const route = {...root, channelId: other, parentId: channel}
+  const options = {roomId, route, parent: root, source: {content: 'Clungus, build a house'}}
+  const {chat, job, input, call, log} = worker(t, options)
+  const game = () => chat.loadRoom(roomId).then(room => room.craftChat)
+  const denied = async () => {
+    assert.equal(await game(), undefined)
+    assert.match(await call({action: 'pause'}), /unavailable/)
+  }
+  await denied() // An admitted parent never opts in a sibling.
+  process.env.CLUNGCRAFT_CHAT_CHANNEL_IDS = channel + ',' + other
+  assert.equal(await game(), true)
+  assert.equal((await job.loadRoom(roomId)).craftChat, undefined)
+  assert.match(await job.toolStep(input), /unavailable/)
+  options.metadata = {recoveredFromDiscord: true, recoveryBatch: 'old'}
+  assert.equal(await game(), undefined)
+  delete options.metadata
+  assert.match(await call({action: 'steer', goal: 'build a house'}), /Goal sent/)
+  assert.deepEqual(log.splice(0), ['clungcraft-clungus', ['craftSteer', {goal: 'build a house', requestId: roomId + '/craft/' + sourceSeq}]])
+  assert.equal(await game(), true)
+  for (const change of [{visibility: 'private'}, {guildId: null}, {guildId: 'wrong'}, {channelId: channel}, {parentId: other}]) {
+    options.route = {...route, ...change}
+    await denied()
+  }
+  options.route = route
+  for (const parent of [null, {...root, visibility: 'private'}, {...root, channelId: other}]) {
+    options.parent = parent
+    await denied()
+  }
+  options.parent = root
+  process.env.CLUNGCRAFT_CHAT_CHANNEL_IDS = other
+  await denied()
+  process.env.CLUNGCRAFT_CHAT_CHANNEL_IDS = channel + ',' + other
+  process.env.CLUNGUS_DISCORD_CHANNEL_IDS = other
+  await denied()
+  process.env.CLUNGUS_DISCORD_CHANNEL_IDS = channel + ',' + other
+  options.route = {...route, visibility: 'private'}
+  await denied()
+  assert.deepEqual(log, [])
 })
 
 test('status returns bounded first-person evidence, excluding private data', async t => {

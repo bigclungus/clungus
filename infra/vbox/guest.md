@@ -17,7 +17,11 @@ sudo -u clungus env CLUNGCRAFT_BOT=clungus /opt/clungus/current/bin/node \
 
 Use `resume` in place of `status` to release a paused mission. For recovery on the current root, `sudo bash /opt/clungus/tools/guest.sh craft` reapplies the saved bundle and restarts the camera stack, including the managed bot.
 
-The operator can put [watch settings](../../apps/job-studio/README.md#optional-clungcraft-discord-activity) in `/var/lib/clungus/private/craft/gateway.env` and a separate `CLUNGCRAFT_CHAT_CHANNEL_IDS` list in `chat.env` there. Use root-owned files with mode 0600. The watch file accepts only `CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766` and `CLUNGCRAFT_WATCH_CHANNEL_IDS`. Both lists require comma-separated exact IDs already allowed by `CLUNGUS_DISCORD_CHANNEL_IDS`. Keep Discord credentials and Activity enablement in the main gateway settings. After applying changes with `guest.sh craft`, restart the affected role with `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch or `clungus-worker.service` for chat.
+The operator can put [watch settings](../../apps/job-studio/README.md#optional-clungcraft-discord-activity) in `/var/lib/clungus/private/craft/gateway.env` and a separate `CLUNGCRAFT_CHAT_CHANNEL_IDS` list in `chat.env` there. Use root-owned files with mode 0600. The watch file accepts only `CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766` and `CLUNGCRAFT_WATCH_CHANNEL_IDS`. Keep Discord credentials and Activity enablement in the main gateway settings.
+
+Use comma-separated exact channel IDs already allowed by `CLUNGUS_DISCORD_CHANNEL_IDS`. To add Clungcraft chat controls to one public thread of an enabled channel, include both IDs in `chat.env` as `CLUNGCRAFT_CHAT_CHANNEL_IDS=PARENT_ID,THREAD_ID`. The worker verifies the stored public parent on each use. The Activity list and sibling threads stay unchanged.
+
+Run `guest.sh craft` to install the service files. After changing an existing list, restart the affected role with `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch or `clungus-worker.service` for chat.
 
 ## Runtime layout
 

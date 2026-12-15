@@ -18,7 +18,7 @@ import { editPersona, PersonaInputError, personaMessages, readPersona } from './
 import { readMemoryIndex } from './memory.js'
 import { summarizeJobContext } from './job-compaction.js'
 import { inspectTemporal } from './temporal-inspection.js'
-import { craftChatEnabled, craftChatStep } from './clungcraft-chat.js'
+import { craftChatAvailable, craftChatStep } from './clungcraft-chat.js'
 
 function recentImages(messages: HarnessMessage[]) {
   const seen = new Set<string>()
@@ -134,7 +134,12 @@ export function activitiesFor(
     },
     async loadRoom(roomId) {
       const room=await store.loadRoom(roomId)
-      return kind==='chat' && client && room.isGuild && craftChatEnabled(roomId)
+      if (kind!=='chat' || !client || !room.isGuild) return room
+      const live = room.events.some(event => {
+        const meta = event.metadata as Record<string, unknown> | undefined
+        return event.kind==='inbound' && !meta?.recoveredFromDiscord && !meta?.recoveryBatch && !meta?.recoveryContextOnly
+      })
+      return live && await craftChatAvailable(control, roomId)
         ? {...room,craftChat:true} : room
     },
     finishTurn: input => store.finishTurn(input),

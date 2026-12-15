@@ -1,21 +1,44 @@
 import type { Client } from '@temporalio/client'
 import type { Pool } from 'pg'
+import type { Route } from '../../core/src/types.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { ids } from './services.js'
 import { craftAgenda } from './clungcraft-agenda.js'
 
-// Neither an admitted parent channel nor a shared memory group grants access.
-export function craftChatEnabled(roomId: string): boolean {
+function optedIn(roomId: string): boolean {
   const channel = /^discord:([1-9]\d{14,19})$/.exec(roomId)?.[1]
-  return !!channel && ids('CLUNGCRAFT_CHAT_CHANNEL_IDS').includes(channel) &&
-    ids('CLUNGUS_DISCORD_CHANNEL_IDS').includes(channel)
+  return !!channel && ids('CLUNGCRAFT_CHAT_CHANNEL_IDS').includes(channel)
 }
 
-interface Source { content: string; addressed: boolean }
-const sourceQuery = `SELECT e.content, (e.metadata->>'addressedToClungus' = 'true' OR EXISTS (
+export function craftChatEnabled(roomId: string): boolean {
+  return optedIn(roomId) && ids('CLUNGUS_DISCORD_CHANNEL_IDS').includes(roomId.slice(8))
+}
+
+// A thread must be opted in separately. Re-read the recorded routes at
+// dispatch so changed visibility or channel admission revokes an offered tool.
+interface Routes { route: Route; parent: Route | null }
+const parentJoin = `LEFT JOIN clungus_rooms p ON p.room_id='discord:' || (r.route->>'parentId')`
+function permitted(roomId: string, {route, parent}: Routes): boolean {
+  if (!route?.guildId || roomId !== 'discord:' + route.channelId || !optedIn(roomId)) return false
+  if (route.parentId === null) return route.visibility !== 'private' && craftChatEnabled(roomId)
+  return route.visibility === 'public' && !!parent && parent.visibility === 'public' &&
+    parent.guildId === route.guildId && parent.channelId === route.parentId && parent.parentId === null &&
+    craftChatEnabled('discord:' + parent.channelId)
+}
+
+export async function craftChatAvailable(control: Pool, roomId: string): Promise<boolean> {
+  if (!optedIn(roomId)) return false
+  const row = (await control.query<Routes>(`SELECT r.route, p.route AS parent FROM clungus_rooms r
+    ${parentJoin} WHERE r.room_id=$1`, [roomId])).rows[0]
+  return !!row && permitted(roomId, row)
+}
+
+interface Source extends Routes { content: string; addressed: boolean }
+const sourceQuery = `SELECT r.route, p.route AS parent, e.content, (e.metadata->>'addressedToClungus' = 'true' OR EXISTS (
     SELECT 1 FROM clungus_events prior WHERE prior.room_id=e.room_id AND prior.kind='delivered'
     AND prior.metadata->>'messageId'=e.metadata->>'replyToId')) AS addressed
   FROM clungus_events e JOIN clungus_rooms r USING(room_id)
+  ${parentJoin}
   WHERE e.room_id=$1 AND e.seq=$2 AND e.seq>r.cursor AND e.kind='inbound'
     AND e.room_id='discord:' || (r.route->>'channelId') AND NULLIF(r.route->>'guildId','') IS NOT NULL
     AND e.metadata->>'authorId' IS NOT NULL AND e.metadata->>'recoveryBatch' IS NULL
@@ -72,7 +95,7 @@ function status(view: Fields) {
 }
 
 export async function craftChatStep(client: Client, control: Pool, roomId: string, args: Fields): Promise<string> {
-  if (!craftChatEnabled(roomId)) return 'Clungcraft is unavailable in this room.'
+  if (!optedIn(roomId)) return 'Clungcraft is unavailable in this room.'
   const { action, sourceSeq } = args
   if (typeof sourceSeq !== 'number' || !Number.isInteger(sourceSeq) || sourceSeq < 1 || sourceSeq > 2147483647 ||
       (action !== 'status' && action !== 'pause' && action !== 'resume' && action !== 'steer') ||
@@ -85,6 +108,7 @@ export async function craftChatStep(client: Client, control: Pool, roomId: strin
   let sending = false
   try {
     const source = (await control.query<Source>(sourceQuery, [roomId, sourceSeq])).rows[0]
+    if (source && !permitted(roomId, source)) return 'Clungcraft is unavailable in this room.'
     if (!source || (action !== 'status' && !requestedChange(source, action, goal)))
       return 'Nothing was dispatched. Ask for a direct, plain request such as “Clungus, build a shelter” or “Clungus, pause Minecraft”.'
     await assertAllowed(control, roomId)
