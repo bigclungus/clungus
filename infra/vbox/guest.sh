@@ -191,9 +191,6 @@ install_runtime_tools() {
   chmod 0440 "$policy"
   visudo -cf "$policy" >/dev/null
   mv -Tf "$policy" /etc/sudoers.d/clungus-logs
-  if [[ -f $src/install-host-controls.sh ]]; then
-    bash "$src/install-host-controls.sh"
-  fi
   bash "$src/install-checkout.sh"
   # Directory-only .gitignore rules do not cover the managed dependency symlink.
   runuser -u clungus -- bash -ec '
