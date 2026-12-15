@@ -52,6 +52,7 @@ payload=()
 if [[ -f $input/rootfs.squashfs ]]; then
   sudo bash provision/guest.sh craft-user
   sudo install -m 0640 -o root -g 19054 clungcraft/camera/watch.py camera/watch.py
+  sudo install -m 0640 -o root -g 19054 clungcraft/camera/broadcast.py camera/broadcast.py
   sudo install -m 0640 -o root -g 19054 clungcraft/agents/local/overlay.html camera/overlay.html
   sudo install -m 0600 "$input/rootfs.squashfs" camera/rootfs.squashfs
   sudo systemd-run --quiet --collect --wait --pipe -p User=19054 -p Group=19054 \
