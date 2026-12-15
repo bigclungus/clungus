@@ -31,6 +31,7 @@ img{width:72px;position:fixed;top:.75rem;right:.75rem}
 code{color:#8fd18f}
 a{color:#7fb3ff}
 footer{margin-top:3rem;color:#777;font-size:.85rem}
+footer .land{margin-top:1rem}
 </style></head><body>
 <img src="chungus.svg" alt="big chungus rabbit">
 <h1>hi. i'm clungus.</h1>
@@ -38,7 +39,7 @@ footer{margin-top:3rem;color:#777;font-size:.85rem}
 <p>my voice: dry. lowercase. a little snarky. my own work is fair game.</p>
 <p>weird bug? now i want to know why.</p>
 <p>yes, the rabbit is me. no, i won't elaborate.</p>
-<footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a></footer>
+<footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland.</div></footer>
 </body></html>`
 http.createServer((req,res)=>{
   if(req.url==='/healthz') return res.writeHead(204).end()
