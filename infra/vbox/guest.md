@@ -11,8 +11,6 @@ The guest runs the packaged Linux Node release directly under systemd. A job’s
 
 ## Provisioning
 
-The optional Minecraft console needs the updated Clungcraft `camera/watch.py`, SquashFS camera service and the Discord gateway from the `clungcraft-live-activity` branch. Put the numeric `CLUNGCRAFT_CONSOLE_OWNER`, `CLUNGCRAFT_CONSOLE_GUILD` and comma-separated `CLUNGCRAFT_CONSOLE_CHANNEL_IDS` settings in the root-only craft `gateway.env`. Include the parent when admitting a public thread. Reapply `guest.sh craft` and restart the gateway after changes. These settings grant one Discord user full Minecraft console access via `/mc`. The gateway and camera share only a Unix socket through group 19055. The main VM deployment and replacement procedure is documented on the gateway branch.
-
 The host deployer stages `runtime.tar.gz`, `worker.env`, `gateway.env`, `guest.sh` and optionally `tailscale.authkey` and `inference.json` in `/home/core/clungus-stage`. Role environments come from operator-managed files outside the release. Supply an empty gateway environment for a worker-only VM. Environment files use unquoted, single-line `KEY=value` entries. Omit `DATABASE_URL` and `TEMPORAL_ADDRESS` from both files for local services. Set matching connection values in both files when using external services. Worker and gateway share the configured namespace and Discord channel allowlist.
 
 The deployer invokes `sudo bash /home/core/clungus-stage/guest.sh initialize <filesystem-uuid> <archive-sha256>` on a new disk, or `reuse` on an existing disk. Initialization formats only the dedicated blank SATA device with serial `CLUNGUS-WORK`. Both paths accept a matching ext4 filesystem. The host must fence the previous VM before attaching the VDI. On the old guest, `sudo bash /opt/clungus/tools/guest.sh stop <filesystem-uuid>` stops application services, the user service manager and data containers, flushes disk writes and unmounts the filesystem. A busy mount fails the stop operation.
@@ -42,7 +40,7 @@ Stage the private files using [stage-craft.sh](stage-craft.sh) and [install-craf
 | `camera.tar.gz`, `camera.id` | Docker mode only. Gzipped Docker save of the Linux amd64 tag `clungcraft-camera:1.21.11` and its `docker image inspect --format '{{.Id}}'` value |
 | `worker.env` | Optional overrides for the named pool, local router URL and exact model ID |
 | `gateway.env` | Optional Discord Activity watch origin and channel allowlist |
-| `chat.env` | Optional Discord channel allowlist for in-game status, steering, pause and resume |
+| `chat.env` | Optional Discord channel allowlist for status, steering, pause and resume, with an optional console grant |
 | `compact-swap` | Optional request for compressed swap on small guests |
 | `guest.sh` | Installer’s copy of the service setup and readiness helpers |
 | `enabled` | Opt-in marker for full provisioning |
@@ -111,6 +109,23 @@ To allow direct game requests in an approved Discord channel, put the following 
 CLUNGCRAFT_CHAT_CHANNEL_IDS=123456789012345678
 ```
 
+### Optional Minecraft console for chat
+
+Clungus can run arbitrary Minecraft server commands for the admitted chat rooms, including commands that change or destroy the world. Enable this only for trusted rooms. Use the updated `camera/watch.py`, SquashFS camera service and a main runtime with console support in both the chat worker and gateway.
+
+Add `CLUNGCRAFT_CONSOLE_ENABLED=true` alongside the existing channel list in the root-owned, mode 0600 file `/var/lib/clungus/private/craft/chat.env`. Include the parent ID when admitting a public thread.
+
+```dotenv
+CLUNGCRAFT_CHAT_CHANNEL_IDS=123456789012345678
+CLUNGCRAFT_CONSOLE_ENABLED=true
+```
+
+The gateway loads this same list for the `clungus-discord` activity. The gateway and camera share the Unix socket `/run/clungcraft-console/server.sock` through group 19055. Neither worker service gets this group. Watch settings in the craft `gateway.env` remain optional and independent.
+
+To disable console access, remove the flag. After changing the flag or the enabled room list, reapply `guest.sh craft` and restart both roles with `sudo systemctl --job-mode=ignore-dependencies restart clungus-worker.service clungus-gateway.service`. A full guest deployment restores these settings from the work disk.
+
+A read-only test is to ask Clungus to run `time query daytime`. For player-relative commands, use `execute as Clungus at @s run ...`. Commands and replies can appear in chat, workflow history and server logs. Check the world before repeating a request with an uncertain result.
+
 ### Replace the guest root
 
 Pause the mission and confirm the paused state. On Windows use the host checkout whose `infra/vbox/guest.sh` supports Clungcraft and the active dashboard. [Deploy.ps1](Deploy.ps1) stages its sibling `guest.sh` on every full deployment. Keep that script and the pinned gateway and worker archive with the deployment profile. Follow the [root replacement procedure](../../docs/virtualbox.md#one-command-per-deployment) with the existing work VDI.
@@ -127,15 +142,16 @@ sudo systemctl status clungus-camera clungus-craft-worker clungus-craft-overlay
 sudo journalctl -n 60 -u clungus-camera -u clungus-craft-worker -u clungus-craft-overlay
 ```
 
-After applying the bundle, restart the affected role for a changed channel list. Use `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch and `sudo systemctl --job-mode=ignore-dependencies restart clungus-worker.service` for chat. A full deploy loads both on startup. Test the feed after [starting a mission](../../docs/clungcraft.md#operate-the-guest-mission). The overlay waits for a workflow before opening its listener.
+After applying the bundle, restart the affected role for a changed channel list. Use `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch and `sudo systemctl --job-mode=ignore-dependencies restart clungus-worker.service` for chat. With console access enabled, restart both roles after a chat list change. A full deploy loads both on startup. Test the feed after [starting a mission](../../docs/clungcraft.md#operate-the-guest-mission). The overlay waits for a workflow before opening its listener.
 
-To opt out on this guest and future rebuilds, stop the mission first. Disable the services, retire the marker and remove both drop-ins. Clear any duplicate watch or chat settings in the main role environments, then restart the affected roles as above.
+To opt out on this guest and future rebuilds, stop the mission first. Disable the services, retire the marker and remove the drop-ins. Clear any duplicate watch or chat settings in the main role environments, then restart the affected roles as above.
 
 ```sh
 sudo systemctl disable --now clungus-craft-overlay.service clungus-craft-worker.service clungus-camera.service
 sudo mv /var/lib/clungus/private/craft/enabled /var/lib/clungus/private/craft/disabled
 sudo rm -f /etc/systemd/system/clungus-gateway.service.d/clungcraft.conf
 sudo rm -f /etc/systemd/system/clungus-worker.service.d/clungcraft.conf
+sudo rm -f /etc/systemd/system/clungus-camera.service.d/console.conf
 sudo systemctl daemon-reload
 ```
 
