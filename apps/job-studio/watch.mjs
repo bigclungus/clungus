@@ -3,7 +3,7 @@ import Hls from 'hls.js/light'
 const template=`
   <div class="broadcast">
     <div class="scene">
-      <video muted playsinline autoplay disablepictureinpicture aria-label="Clungus's first-person Minecraft view"></video>
+      <video muted playsinline autoplay aria-label="Clungus's first-person Minecraft view"></video>
       <div class="video-alert" role="status"><span></span><button class="button" hidden>Play video</button></div>
       <aside class="hud" id="hud" aria-label="Mission and actions">
         <header><span id="mission-status"></span><span id="turn"></span></header>
@@ -64,7 +64,7 @@ function render(root,state) {
   get('telemetry').textContent=inference ? inference.input+' in · '+(inference.output??'–')+' out · '+inference.elapsedMs+' ms' : ''
 }
 
-export function mountWatch(root,{token,status,denied}) {
+export function mountWatch(root,{token,status,denied,presentation}) {
   root.innerHTML=template
   const find=selector=>root.querySelector(selector)
   const broadcast=find('.broadcast'), video=find('video')
@@ -74,11 +74,14 @@ export function mountWatch(root,{token,status,denied}) {
   const headers={Authorization:'Bearer '+token}
   const lifetime=new AbortController()
   const listen=(target,event,fn)=>target.addEventListener(event,fn,{signal:lifetime.signal})
-  listen(toggle,'click',()=>{
-    const hide=broadcast.classList.toggle('clean')
+  function overlay(hide) {
+    presentation.hideHud=hide
+    broadcast.classList.toggle('clean',hide)
     toggle.textContent=hide?'Show overlay':'Hide overlay'
     toggle.setAttribute('aria-expanded',String(!hide))
-  })
+  }
+  overlay(!!presentation.hideHud)
+  listen(toggle,'click',()=>overlay(!presentation.hideHud))
   expand.hidden=!document.fullscreenEnabled
   listen(expand,'click',async()=>{
     try {
@@ -126,6 +129,7 @@ export function mountWatch(root,{token,status,denied}) {
     const old=hls
     hls=undefined
     old?.destroy()
+    broadcast.classList.remove('on-air')
     video.removeAttribute('src')
     video.load()
   }
@@ -150,7 +154,11 @@ export function mountWatch(root,{token,status,denied}) {
     player.loadSource(live.href+'index.m3u8')
     player.attachMedia(video)
     startTime=performance.now()
+    let lastTime=video.currentTime
     watchdog=setInterval(()=>{
+      // Backgrounded webviews can throttle timeupdate while PiP keeps playing.
+      if (video.currentTime!==lastTime) startTime=performance.now()
+      lastTime=video.currentTime
       if (play.hidden && performance.now()-startTime>12000) retryVideo()
     },1500)
   }
@@ -186,25 +194,59 @@ export function mountWatch(root,{token,status,denied}) {
       find('#telemetry').textContent='Waiting for mission'
       pending=[];shown=undefined
     }
-    poll=setTimeout(()=>void update(signal),shown ? 500 : 2000)
+    poll=setTimeout(()=>void update(signal),shown && !presentation.hot ? 500 : 2000)
   }
-  function stop() {
+  function stopHud() {
     controller?.abort()
     controller=undefined
     clearTimeout(poll)
-    disconnect()
     pending=[];shown=undefined
-  }
-  function start() {
-    if (document.hidden || controller) return
     broadcast.classList.add('unavailable')
-    controller=new AbortController()
-    connect()
-    void update(controller.signal)
   }
-  listen(document,'visibilitychange',()=>document.hidden ? stop() : start())
-  listen(window,'pagehide',stop)
-  listen(window,'pageshow',start)
-  start()
+
+  // Keep the HLS decoder attached across layout changes. Discord can hide the
+  // document just before announcing PiP, so allow the host a short transition.
+  let active=false,away=false,suspend
+  function stop() {
+    clearTimeout(suspend)
+    suspend=undefined
+    active=false
+    stopHud()
+    disconnect()
+  }
+  function layout() {
+    if (away) return
+    const {innerWidth:w,innerHeight:h}=window
+    const small=w>0 && h>0 && h<=560
+    const gameOnly=presentation.pip || small
+    const nativePip=document.pictureInPictureElement===video
+    broadcast.classList.toggle('game-only',gameOnly)
+    // A focused Activity should pause in the background even on a small phone.
+    // Fall back to viewport size only until the SDK reports a layout mode.
+    if (document.hidden && !(presentation.pip ?? small) && !nativePip) {
+      suspend??=setTimeout(stop,750)
+      return
+    }
+    clearTimeout(suspend)
+    suspend=undefined
+    if (!active) {
+      active=true
+      connect()
+    } else if (video.paused && video.readyState>=2 && play.hidden) tryPlay()
+    if (gameOnly || nativePip) {
+      if (controller) stopHud()
+    } else if (!controller) {
+      controller=new AbortController()
+      void update(controller.signal)
+    }
+  }
+  listen(presentation,'change',layout)
+  listen(window,'resize',layout)
+  listen(document,'visibilitychange',layout)
+  listen(video,'enterpictureinpicture',layout)
+  listen(video,'leavepictureinpicture',layout)
+  listen(window,'pagehide',()=>{away=true;stop()})
+  listen(window,'pageshow',()=>{away=false;layout()})
+  layout()
   return ()=>{lifetime.abort();stop()}
 }

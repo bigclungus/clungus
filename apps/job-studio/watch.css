@@ -80,18 +80,18 @@ a { color: var(--accent); }
 #telemetry { margin-right: 6px; color: #bec5d6; font: 11px var(--mono); }
 .broadcast:fullscreen { border: 0; border-radius: 0; max-width: none; display: flex; flex-direction: column; justify-content: center; }
 .broadcast:fullscreen .scene { width: min(100%, calc((100dvh - 54px) * 16 / 9)); margin: 0 auto; }
-@media (max-width: 730px), (max-height: 580px) {
+@media (max-width: 730px) {
   .broadcast { max-width: 100%; }
   .watch-controls { flex-wrap: wrap; gap: 6px; padding: 8px; }
   .watch-controls .button { font-size: 11px; padding-inline: 8px; }
   #telemetry { flex-basis: 100%; order: 5; }
   .video-alert { width: max-content; max-width: 80%; font-size: 12px; }
 }
-@media (max-width: 650px) and (orientation: portrait) {
+@media (max-width: 730px) and (orientation: portrait) {
   .scene { display: grid; }
   .hud { position: static; width: 100%; max-height: none; border: 0; border-radius: 0; }
-  .scene video, .scene .vitals, .scene .video-alert { grid-area: 1 / 1; }
-  .vitals { position: relative; bottom: auto; right: auto; justify-self: end; align-self: end; margin: 7px; font-size: 10px; }
+  .scene video, .scene .video-alert { grid-area: 1 / 1; }
+  .vitals { grid-area: 2 / 1; position: static; border: 0; border-radius: 0; font-size: 10px; background: #191a23; }
   .video-alert { position: static; place-self: center; transform: none; }
   .broadcast:fullscreen { display: block; overflow: auto; }
 }
@@ -100,3 +100,12 @@ a { color: var(--accent); }
   .topbar { height: 52px; padding: 0 12px; }
   .brand-product, .brand-divider { display: none; }
 }
+
+/* Keep the complete frame visible at any Discord PiP aspect ratio. */
+body:has(.broadcast.game-only) { overflow: hidden; }
+body:has(.broadcast.game-only) .topbar,
+.broadcast.game-only :is(.hud, .vitals, .watch-controls) { display: none; }
+.broadcast.game-only { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; border: 0; border-radius: 0; overflow: hidden; }
+.broadcast.game-only .scene, .broadcast.game-only video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.broadcast.game-only .video-alert { position: absolute; transform: translate(-50%, -50%); max-width: 95%; font-size: 11px; padding: 6px; }
+.broadcast.game-only .video-alert:has(button:not([hidden])) span { display: none; }

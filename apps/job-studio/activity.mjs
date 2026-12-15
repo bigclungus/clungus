@@ -1,9 +1,28 @@
-import {DiscordSDK} from '@discord/embedded-app-sdk'
+import {Common,DiscordSDK,Events} from '@discord/embedded-app-sdk'
 import {mountWatch} from './watch.mjs'
 
 const watch=document.getElementById('watch')
 const applicationId=document.body.dataset.applicationId
-let sdk,closePlayer,lastRenewal=0
+let sdk,closePlayer,presentation,lastRenewal=0
+
+// One subscription per Activity, including across OAuth session renewals.
+// Some Discord clients only report the iframe resize. Never wait for an
+// optional host command before starting playback.
+function observePresentation() {
+  const view=new EventTarget()
+  const refresh=()=>view.dispatchEvent(new Event('change'))
+  const subscribe=(event,handler)=>void sdk.subscribe(event,handler).catch(()=>{})
+  subscribe(Events.ACTIVITY_LAYOUT_MODE_UPDATE,({layout_mode})=>{
+    view.pip=layout_mode===Common.LayoutModeTypeObject.PIP
+    refresh()
+  })
+  subscribe(Events.ORIENTATION_UPDATE,refresh)
+  subscribe(Events.THERMAL_STATE_UPDATE,({thermal_state})=>{
+    view.hot=thermal_state>=Common.ThermalStateTypeObject.SERIOUS
+  })
+  void sdk.commands.setConfig({use_interactive_pip:true}).catch(()=>{})
+  return view
+}
 
 function status(kind,label) {
   document.getElementById('connection').className='connection '+kind
@@ -28,7 +47,8 @@ async function authorize() {
   if (!response.ok) throw new Error()
   const {accessToken,session}=await response.json()
   await sdk.commands.authenticate({access_token:accessToken})
-  closePlayer=mountWatch(watch,{token:session,status,denied})
+  presentation??=observePresentation()
+  closePlayer=mountWatch(watch,{token:session,status,denied,presentation})
 }
 
 async function denied(code) {
