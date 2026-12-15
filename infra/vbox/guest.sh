@@ -67,6 +67,183 @@ EOF
   systemctl enable clungus-relaypool.service
 }
 
+# Only the operator can opt in or supply the root service definitions. Never
+# install units from a checkout or the worker's writable home directory.
+craft_root=$data/private/craft
+craft_units=(clungus-camera.service clungus-craft-worker.service clungus-craft-overlay.service)
+craft_input() {
+  local mode
+  [[ -f $1 && ! -L $1 ]] || die "Missing or unsafe Clungcraft file $1"
+  mode=$(stat -c '%u:%a' "$1")
+  [[ $mode == 0:600 || $mode == 0:400 || ( $mode == 0:644 && ${2:-} == public ) ]] ||
+    die "Expected root-owned Clungcraft file with restricted permissions at $1"
+}
+
+check_craft_env() {
+  local LC_ALL=C role=$1 file=$craft_root/$1.env line key value seen=' '
+  [[ -e $file || -L $file ]] || return 0
+  craft_input "$file"
+  tr -d '\000' <"$file" | cmp -s - "$file" || die "Binary data in $file"
+  # Limit each service to its own assignments. Never source these files.
+  while IFS= read -r line || [[ -n $line ]]; do
+    key=${line%%=*}
+    value=${line#*=}
+    case "$role:$key" in
+      gateway:CLUNGCRAFT_WATCH_URL) [[ $value == http://127.0.0.1:8766 ]] ;;
+      gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
+        [[ $value =~ ^[1-9][0-9]{14,19}(,[1-9][0-9]{14,19})*$ ]] ;;
+      worker:CLUNGCRAFT_RELAY_URL) [[ $value =~ ^http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/v1$ ]] && (( BASH_REMATCH[1] <= 65535 )) ;;
+      worker:CLUNGCRAFT_RELAY_POOL) [[ $value =~ ^[A-Za-z0-9_-]{1,96}$ && $value != auto ]] ;;
+      worker:CLUNGCRAFT_MODEL) [[ $value =~ ^[A-Za-z0-9_./:+-]{1,160}$ && $value != auto && $value != pool:* ]] ;;
+      *) die "Unexpected setting in $file" ;;
+    esac || die "Invalid setting in $file"
+    [[ $line == *=* && $seen != *" $key "* ]] || die "Invalid or duplicate assignment in $file"
+    seen+="$key "
+  done <"$file"
+  if [[ $role == gateway ]]; then
+    [[ $seen == *' CLUNGCRAFT_WATCH_URL '* && $seen == *' CLUNGCRAFT_WATCH_CHANNEL_IDS '* ]] ||
+      die "Clungcraft watch requires both a loopback origin and an explicit channel list"
+  fi
+}
+
+prepare_craft() {
+  local dir file id tag=clungcraft-camera:1.21.11
+  local rootfs=$data/camera/rootfs image=$data/camera/rootfs.squashfs camera_root
+  mountpoint -q "$data" || die "Clungcraft needs the working disk"
+  [[ ! -L $data && $(stat -c '%u:%a' "$data") =~ ^0:7[05][05]$ ]] || die "Unsafe working disk root"
+  for dir in "$data/private" "$craft_root"; do
+    [[ -d $dir && ! -L $dir && $(stat -c '%u:%a' "$dir") == 0:700 ]] || die "Expected a root-only directory at $dir"
+  done
+  for file in enabled "${craft_units[@]}"; do craft_input "$craft_root/$file" public; done
+  check_craft_env worker
+  check_craft_env gateway
+  check_craft_env chat
+  [[ -x $data/relaypool/bin/relaypool ]] || die "Clungcraft requires the local RelayPool installation"
+  [[ -x $data/tools/bin/bun && -f $data/clungcraft/agents/local/temporal.ts &&
+     -f $data/craft-runtime/dist/packages/runtime/src/clungcraft.js &&
+     -f $data/craft-runtime/dist/packages/workflows/src/clungcraft-workflow.js &&
+     -d $data/craft-runtime/node_modules ]] || die "Missing Clungcraft runtime, dependencies, adapter or Bun"
+  [[ -s $data/camera/server.jar && -d $data/camera/game/assets && -d $data/camera/game/libraries &&
+     -s $data/camera/game/versions/1.21.11/1.21.11.jar && -s $data/camera/game/versions/1.21.11/1.21.11.json &&
+     -f $data/camera/state/server/eula.txt ]] && grep -qx 'eula=true' "$data/camera/state/server/eula.txt" ||
+    die "Missing camera inputs or operator EULA decision"
+  # Prefer the private camera filesystem on the VDI. A broken filesystem
+  # or mismatched unit must not trigger a Docker load on a small guest root.
+  camera_root=$(sed -E -n '/^\[Service\]$/,/^\[/ { /^[[:space:]]*Root(Directory|Image)[[:space:]]*=/p; }' "$craft_root/clungus-camera.service")
+  if [[ -e $image || -L $image || -e $rootfs || -L $rootfs ]]; then
+    [[ ! -L $data/camera && $(stat -c '%u:%a' "$data/camera") =~ ^0:7[05][05]$ ]] || die "Unsafe camera directory"
+    if [[ -e $image || -L $image ]]; then
+      [[ -f $image && ! -L $image && $(stat -c '%u:%g:%a' "$image") == 0:0:600 ]] ||
+        die "Expected a root:root camera image with mode 0600"
+      [[ $(head -c 4 "$image") == hsqs ]] || die "Invalid camera SquashFS header"
+      [[ $camera_root == "RootImage=$image" ]] || die "Expected RootImage=$image in the camera service"
+      return 0
+    fi
+    [[ -d $rootfs && ! -L $rootfs && $(stat -c '%u:%a' "$rootfs") == 0:755 ]] ||
+      die "Unsafe camera rootfs. Expected a root-owned directory with mode 0755."
+    [[ -f $rootfs/bin/bash && -x $rootfs/bin/bash && -f $rootfs/opt/clungcraft/camera/watch.py ]] ||
+      die "Incomplete camera rootfs"
+    [[ $camera_root == "RootDirectory=$rootfs" ]] || die "Expected RootDirectory=$rootfs in the camera service"
+    return 0
+  fi
+  [[ -z $camera_root ]] || die "Missing camera filesystem for the systemd service"
+  craft_input "$craft_root/camera.id" public
+  craft_input "$craft_root/camera.tar.gz" public
+  id=$(<"$craft_root/camera.id")
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "Invalid camera image ID"
+  if [[ $(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null) != "$id" ]]; then
+    docker image load --input "$craft_root/camera.tar.gz"
+    [[ $(docker image inspect --format '{{.Id}}' "$tag") == "$id" ]] || die "Camera image ID mismatch"
+  fi
+}
+
+craft_user() {
+  if ! getent group clungus-camera >/dev/null; then
+    groupadd --system --gid 19054 clungus-camera
+  fi
+  if ! id clungus-camera >/dev/null 2>&1; then
+    useradd --system --uid 19054 --gid clungus-camera --home-dir /tmp/camera --no-create-home --shell /sbin/nologin clungus-camera
+  fi
+  [[ $(id -u clungus-camera) == 19054 && $(id -g clungus-camera) == 19054 ]] ||
+    die "Clungcraft camera service account mismatch"
+}
+
+configure_craft() {
+  local unit dropin=$units/clungus-gateway.service.d/clungcraft.conf
+  [[ -x $release/bin/node && -f $units/clungus-temporal.service && -f $units/clungus-relaypool.service ]] ||
+    die "Provision Clungus with local Temporal and RelayPool first"
+  craft_input "$data/private/relaypool.env"
+  # Small guests share memory with Discord and Temporal. Keep cold pages in
+  # compressed RAM without writing swap to either the VDI or the OS disk.
+  local zram=/etc/systemd/zram-generator.conf.d/90-clungcraft.conf
+  if [[ -e $craft_root/compact-swap && -x /usr/lib/systemd/system-generators/zram-generator ]] &&
+     (( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) < 5242880 )) &&
+     [[ ! -f /etc/systemd/zram-generator.conf && ! -e /dev/zram0 && $(wc -l </proc/swaps) == 1 ]]; then
+    craft_input "$craft_root/compact-swap"
+    install -d -m 0755 /etc/systemd/zram-generator.conf.d
+    printf '[zram0]\nzram-size = min(ram / 2, 1536)\n' > "$zram"
+    systemctl daemon-reload
+    systemctl start dev-zram0.swap
+  fi
+  [[ $(<"$data/private/relaypool.env") =~ ^RELAYPOOL_API_KEY=[^[:space:]]+$ ]] || die "Expected only a RelayPool key"
+  for unit in "${craft_units[@]}"; do
+    install -m 0644 "$craft_root/$unit" "$units/$unit"
+  done
+  if [[ -f $craft_root/chat.env ]]; then
+    install -d -m 0755 "$units/clungus-worker.service.d"
+    printf '[Service]\nEnvironmentFile=-%s/chat.env\n' "$craft_root" >"$units/clungus-worker.service.d/clungcraft.conf"
+  else
+    rm -f -- "$units/clungus-worker.service.d/clungcraft.conf"
+  fi
+  if [[ -f $craft_root/gateway.env ]]; then
+    install -d -m 0755 "$units/clungus-gateway.service.d"
+    printf '[Service]\nEnvironmentFile=-%s/gateway.env\n' "$craft_root" >"$dropin"
+  else
+    rm -f -- "$dropin"
+  fi
+  systemctl daemon-reload
+  systemctl enable "${craft_units[@]}"
+}
+
+verify_craft() {
+  local pid
+  mountpoint -q "$data" || return 1
+  for unit in "${craft_units[@]}"; do
+    systemctl is-enabled --quiet "$unit" && systemctl is-active --quiet "$unit" || return 1
+  done
+  pid=$(systemctl show clungus-craft-worker.service -p MainPID --value)
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  # A paused mission can have no connected bot. Require the private game
+  # server and this worker's pollers without starting a mission or waking a model.
+  (
+    cd "$data/craft-runtime" || exit 1
+    runuser -u clungus -- env MAINPID="$pid" "$release/bin/node" --input-type=module -e '
+      import {Connection} from "@temporalio/client";
+      import {hostname} from "node:os";
+      const state=await (await fetch("http://127.0.0.1:8766/health", {signal:AbortSignal.timeout(3000)})).json();
+      if (!state.ready || state.bot !== "Clungus") throw Error("Minecraft is still starting");
+      const conn=await Connection.connect({address:"127.0.0.1:7233", connectTimeout:"10s"});
+      try {
+        for (const taskQueueType of [1,2]) {
+          const {pollers}=await conn.withDeadline(Date.now()+10000,()=>conn.workflowService.describeTaskQueue({
+            namespace:"default", taskQueue:{name:"clungcraft-clungus"}, taskQueueType
+          }));
+          if (!pollers?.some(p=>p.identity===process.env.MAINPID+"@"+hostname())) throw Error("Craft queue has no current poller");
+        }
+        console.log("Clungcraft worker and Minecraft ready. Camera:",state.status);
+      } finally {await conn.close()}
+    '
+  )
+}
+
+wait_craft() {
+  for ((i=0; i<90; i++)); do
+    if verify_craft >/dev/null 2>&1; then echo "Clungcraft worker and Minecraft ready"; return; fi
+    sleep 2
+  done
+  verify_craft || die "Clungcraft readiness failed. Inspect the three service journals."
+}
+
 # systemd invokes these branches directly. Each container has one owner.
 start_container() {
   mountpoint -q "$data" || die "Working disk unavailable"
@@ -240,8 +417,23 @@ promote_runtime() {
   fi
 }
 
+# Allow the offline tests to exercise provisioning helpers with temporary paths.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case ${1:-} in
   relaypool) configure_relaypool; exit ;;
+  craft-user) craft_user; exit ;;
+  craft-check) verify_craft; exit ;;
+  craft)
+    [[ $EUID == 0 ]] || die "Run guest.sh craft as root in the guest"
+    exec 9>/run/clungus-provision.lock
+    flock -n 9 || die "Another provisioning operation is active"
+    prepare_craft
+    craft_user
+    configure_craft
+    systemctl restart "${craft_units[@]}"
+    wait_craft
+    echo "Clungcraft configured. Restart the gateway and chat worker separately for changed channel settings."
+    exit ;;
   container) start_container "$2" ;;
   probe) wait_ready "$2"; exit ;;
   dns)
@@ -282,7 +474,7 @@ disk=$(readlink -f "$device")
 stop_stack() {
   if [[ -e $units/clungus.target ]]; then systemctl stop clungus.target; fi
   # Initial enrollment can leave a container running before the target starts.
-  for role in gateway worker dns temporal postgres tailscale; do
+  for role in craft-overlay craft-worker camera gateway worker dns temporal postgres tailscale; do
     if [[ -e $units/clungus-$role.service ]]; then systemctl stop "clungus-$role.service"; fi
   done
   # Stop deployed user services too. System shutdown will also stop this manager.
@@ -349,6 +541,12 @@ systemctl start docker.service
 cache_image "$temporal_image"
 cache_image "$ts_image"
 if ! has_setting DATABASE_URL "$stage/worker.env"; then cache_image "$pg_image"; fi
+craft_enabled=0
+if [[ -e $craft_root/enabled ]]; then
+  if has_setting TEMPORAL_ADDRESS "$stage/worker.env"; then die "Clungcraft requires the guest's local Temporal"; fi
+  prepare_craft
+  craft_enabled=1
+fi
 stop_stack
 install -D -m 0755 "$0" "$helper"
 install -m 0600 "$stage/worker.env" "$cfg/worker.env"
@@ -525,11 +723,13 @@ ts_running || die "Tailscale is offline. Check its status and rerun deployment."
 "$ts" set --ssh
 systemctl start clungus-dns.service
 if [[ -x $data/relaypool/bin/relaypool ]]; then configure_relaypool; fi
+if (( craft_enabled )); then craft_user; configure_craft; fi
 loginctl enable-linger clungus
 systemctl enable --now clungus.target
 bash "$stage/install-apps.sh"
 install_runtime_tools
 for role in $roles; do systemctl is-active --quiet "clungus-$role.service" || die "$role did not become ready"; done
+if (( craft_enabled )); then wait_craft; fi
 if [[ -f $data/ranker/owner.env && -f $data/ranker/app/install.sh ]]; then bash "$data/ranker/app/install.sh"; fi
 echo "Clungus ready ($roles) on working disk $uuid with release $sha"
 if ! (

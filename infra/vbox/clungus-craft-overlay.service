@@ -9,7 +9,7 @@ ConditionPathIsMountPoint=/var/lib/clungus
 [Service]
 User=clungus
 Group=clungus
-WorkingDirectory=/opt/clungus/current
+WorkingDirectory=/var/lib/clungus/craft-runtime
 Environment=TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
 Environment=CLUNGCRAFT_DIR=/var/lib/clungus/clungcraft CLUNGCRAFT_BOT=clungus
 UnsetEnvironment=RELAYPOOL_API_KEY DISCORD_TOKEN DISCORD_ACTIVITY_CLIENT_SECRET DATABASE_URL

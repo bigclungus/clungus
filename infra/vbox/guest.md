@@ -24,3 +24,117 @@ Provisioning checks a PostgreSQL query, the default local Temporal namespace and
 The initial inference routes come from staged `inference.json` or the release’s `config/inference.example.json`. Edit `/var/lib/clungus/config/inference.json` atomically as an operator to change routes. Provisioning and replacement preserve that file. Update worker or gateway credentials in their operator-managed inputs and redeploy. A normal bootstrap exit removes guest-staged copies of the credentials.
 
 An optional RelayPool router listens at `http://127.0.0.1:11458/v1`. Store the verified Linux executable at `/var/lib/clungus/relaypool/bin/relaypool` and run `sudo /opt/clungus/tools/guest.sh relaypool` to configure its service. Enroll the device as `clungus-relay` with `RELAYPOOL_HOME=/var/lib/clungus/relaypool/state`, then start `clungus-relaypool.service`. The worker reads its local API key from the root-owned file `/var/lib/clungus/private/relaypool.env` on startup. The executable, enrollment and private resource definitions survive root replacement on the working disk. The inference profile requests `qwen4-35b-a3b` for chat and jobs through any eligible RelayPool backend advertising that model. [Inference profile](../../config/inference.relaypool.json) · [RelayPool enrollment and routing](https://github.com/jhead/relaypool/blob/v0.2.6/agent/README.md)
+
+## Optional Clungcraft services
+
+The camera, Temporal worker and overlay use the existing work VDI and local Temporal service. The MacBook Pro only supplies inference through the guest’s RelayPool router. Set up a dedicated pool containing the Mac’s model and leave `TEMPORAL_ADDRESS` unset in the main worker environment. See [Clungcraft operations](../../docs/clungcraft.md#flatcar-guest-services) for mission commands and service paths.
+
+Provisioning opts in when `/var/lib/clungus/private/craft/enabled` exists. On a full deployment or replacement root, `guest.sh` checks the bundle before stopping the current stack, installs the three services and enables them under `clungus.target`. The regular `runtime` promotion leaves these services running. The craft runtime has its own compiled code and Linux dependencies on the VDI. Keep the main release’s Node binary compatible with them.
+
+Stage the private files using [stage-craft.sh](stage-craft.sh) and [install-craft.sh](install-craft.sh). The persistent bundle belongs to root. Both `private` and `private/craft` use mode 0700. Supply regular files with mode 0600 and publish `enabled` last. The service definitions can also use mode 0644. Keep this bundle separate from the bot’s writable workspace.
+
+| File in `/var/lib/clungus/private/craft` | Contents |
+| --- | --- |
+| `clungus-camera.service` | Trusted unit matching the selected camera filesystem |
+| [`clungus-craft-worker.service`](clungus-craft-worker.service), [`clungus-craft-overlay.service`](clungus-craft-overlay.service) | Native guest services |
+| `camera.tar.gz`, `camera.id` | Docker mode only. Gzipped Docker save of the Linux amd64 tag `clungcraft-camera:1.21.11` and its `docker image inspect --format '{{.Id}}'` value |
+| `worker.env` | Optional overrides for the named pool, local router URL and exact model ID |
+| `gateway.env` | Optional Discord Activity watch origin and channel allowlist |
+| `chat.env` | Optional Discord channel allowlist for in-game status, steering, pause and resume |
+| `compact-swap` | Optional request for compressed swap on small guests |
+| `guest.sh` | Installer’s copy of the service setup and readiness helpers |
+| `enabled` | Opt-in marker for full provisioning |
+
+### First installation
+
+Use the Clungus checkout containing the craft worker. Build on a Mac or Linux machine with Git, Python 3, Node, pnpm, Bun and Docker Buildx. Start from the intended committed revisions of both projects. The staging script archives each checkout’s `HEAD` and copies the provisioning files from the working tree. Run the following from the Clungus root.
+
+```bash
+export CLUNGCRAFT_DIR="$HOME/dev/clungcraft"
+pnpm install --frozen-lockfile
+(cd "$CLUNGCRAFT_DIR" && bun install --frozen-lockfile)
+bundle=$(mktemp -d "$HOME/clungcraft-transfer.XXXXXXXX")
+bash infra/vbox/build-craft-root.sh "$bundle"
+```
+
+Place any [service settings](#service-settings) in `$bundle` before staging. The builder uses the local vanilla 1.21.11 installation, `$CLUNGCRAFT_DIR/data/minecraft_server.1.21.11.jar` and your previously accepted `data/eula.txt`. It checks the launcher data, downloads missing Linux native libraries and verifies the pinned Bun archive. If you have already run Clungcraft’s `camera/linux/prepare.py`, pass its verified output directory as the second argument to `stage-craft.sh`.
+
+```bash
+bash infra/vbox/stage-craft.sh "$bundle"
+(cd "$bundle" && shasum -a 256 -c SHA256SUMS)
+```
+
+Transfer the resulting files and `SHA256SUMS` privately to a new directory owned by `core` with mode 0700. Use the work VDI for staging if the root disk is small. The guest needs package registry access for the Linux dependencies, a Clungus release with Node and pnpm, and an enrolled RelayPool service. As `core` in the transfer directory, run
+
+```sh
+bash install-craft.sh
+```
+
+For a small VM, set `CLUNGCRAFT_ZRAM=1` on that command to persist the `compact-swap` marker. On guests below 5 GiB with zram-generator and no active swap, provisioning can enable a compressed swap device capped at 1536 MiB. The installer checks the transfer, smoke-tests the renderer, installs the bundles on the work VDI and runs the readiness probe. It refuses to overwrite an existing installation.
+
+### Camera storage
+
+The [image builder](build-craft-root.sh) packages the Linux amd64 camera filesystem as read-only SquashFS. The [image unit](clungus-camera-image.service) runs compact mode at 640 × 360 and 8 fps. It mounts the private game files and writable world from the VDI. The installer copies `camera/watch.py` and `agents/local/overlay.html` into `/var/lib/clungus/camera/` as read-only overrides for the image. For Docker mode, skip the image builder and optionally put a gzipped `docker save` of the tagged image in `$bundle/camera.tar.gz` before staging. Without either image the installer builds inside the guest. An existing extracted root directory also works with a matching custom unit.
+
+The guest checks these layouts in order. Keep the parent `/var/lib/clungus/camera` owned by root and writable only by root. Supply the corresponding service setting in `[Service]` exactly once.
+
+| Priority | Camera storage | Required service setting |
+| --- | --- | --- |
+| 1 | `camera/rootfs.squashfs` as a regular SquashFS file owned by root:root with mode 0600 | `RootImage=/var/lib/clungus/camera/rootfs.squashfs` |
+| 2 | `camera/rootfs/` owned by root with mode 0755, containing executable `bin/bash` and `opt/clungcraft/camera/watch.py` | `RootDirectory=/var/lib/clungus/camera/rootfs` |
+| 3 | Saved image and ID in the private bundle | Docker camera unit with neither filesystem directive |
+
+The guest rejects a malformed filesystem, symlink or mismatched unit before starting the camera. In Docker mode it reloads the archive only when the local image ID differs. Keep the game assets, server jar and writable `camera/state` outside the exported filesystem so that replacing the camera preserves the world.
+
+### Service settings
+
+Each override file uses one unquoted assignment per line. The worker accepts only these three settings. The defaults are shown below.
+
+```dotenv
+CLUNGCRAFT_RELAY_POOL=clungcraft
+CLUNGCRAFT_RELAY_URL=http://127.0.0.1:11458/v1
+CLUNGCRAFT_MODEL=Qwen4-35B-A3B
+```
+
+The local router key stays in `/var/lib/clungus/private/relaypool.env`. The camera, overlay and watch gateway never load it. Leave out the craft `gateway.env` for local viewing. To enable watch, supply both lines below with the intended Discord channel IDs, separated by commas. Keep the Discord credentials and Activity enablement in the ordinary gateway environment. The active gateway release must include the watch feature.
+
+```dotenv
+CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766
+CLUNGCRAFT_WATCH_CHANNEL_IDS=123456789012345678
+```
+
+To allow direct game requests in an approved Discord channel, put the following line in `chat.env`. Use a main worker release supporting Clungcraft chat and set its `CLUNGUS_DISCORD_CHANNEL_IDS` to include the exact channel. Viewing and controlling the game have independent allowlists.
+
+```dotenv
+CLUNGCRAFT_CHAT_CHANNEL_IDS=123456789012345678
+```
+
+### Replace the guest root
+
+Pause the mission and confirm the paused state. On Windows use the host checkout whose `infra/vbox/guest.sh` supports Clungcraft and the active dashboard. [Deploy.ps1](Deploy.ps1) stages its sibling `guest.sh` on every full deployment. Keep that script and the pinned gateway and worker archive with the deployment profile. Follow the [root replacement procedure](../../docs/virtualbox.md#one-command-per-deployment) with the existing work VDI.
+
+The replacement checks `private/craft/enabled`, restores UID and GID 19054, installs the three saved units and any channel overrides, then starts `clungus.target`. It waits for Minecraft and the current Temporal worker’s activity and workflow pollers. Check `sudo bash /opt/clungus/tools/guest.sh craft-check` on the guest, then confirm the mission and resume it. A previously active mission can continue automatically once the worker starts. Recovery of a lost VDI requires a [backup of the stopped work disk](../../docs/vm-recovery.md#capture-a-consistent-recovery-point).
+
+### Apply and verify
+
+On a running VM, the installer can invoke the staged `guest.sh` directly. To reapply the bundle manually, pause any active mission and run the following from a directory containing the current trusted `guest.sh`. This restarts the camera stack and disconnects the bot. It leaves the main worker and gateway running.
+
+```sh
+sudo bash ./guest.sh craft
+sudo systemctl status clungus-camera clungus-craft-worker clungus-craft-overlay
+sudo journalctl -n 60 -u clungus-camera -u clungus-craft-worker -u clungus-craft-overlay
+```
+
+After applying the bundle, restart the affected role for a changed channel list. Use `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch and `sudo systemctl --job-mode=ignore-dependencies restart clungus-worker.service` for chat. A full deploy loads both on startup. Test the feed after [starting a mission](../../docs/clungcraft.md#operate-the-guest-mission). The overlay waits for a workflow before opening its listener.
+
+To opt out on this guest and future rebuilds, stop the mission first. Disable the services, retire the marker and remove both drop-ins. Clear any duplicate watch or chat settings in the main role environments, then restart the affected roles as above.
+
+```sh
+sudo systemctl disable --now clungus-craft-overlay.service clungus-craft-worker.service clungus-camera.service
+sudo mv /var/lib/clungus/private/craft/enabled /var/lib/clungus/private/craft/disabled
+sudo rm -f /etc/systemd/system/clungus-gateway.service.d/clungcraft.conf
+sudo rm -f /etc/systemd/system/clungus-worker.service.d/clungcraft.conf
+sudo systemctl daemon-reload
+```
+
+From a development checkout, `bash infra/vbox/guest-craft.test.sh` checks filesystem selection, permissions and service configuration using temporary VDI fixtures, a mock Docker image cache and simulated systemd.

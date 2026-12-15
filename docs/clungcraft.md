@@ -71,66 +71,31 @@ Shared routes use one standard Chat Completions request per decision. They lack 
 
 ## Flatcar guest services
 
-Use the [craft worker](../infra/vbox/clungus-craft-worker.service) and [overlay](../infra/vbox/clungus-craft-overlay.service) alongside `clungus-camera.service` from the Clungcraft checkout. The examples assume the guest's local Temporal at `127.0.0.1:7233` in namespace `default`. Deploy a Clungus release containing the craft CLI and worker workflow. Follow Clungcraft's `camera/linux/README.md` to install the camera container and its private server on the same guest. Provision the dedicated RelayPool pool described above before starting a mission.
+For a new work disk, follow the [first installation guide](../infra/vbox/guest.md#first-installation). For an existing work disk, follow [Replace the guest root](../infra/vbox/guest.md#replace-the-guest-root) to keep the world and mission history. The [craft worker](../infra/vbox/clungus-craft-worker.service) uses a 2,048-token context. It and the [overlay](../infra/vbox/clungus-craft-overlay.service) use the guest’s local Temporal service at `127.0.0.1:7233` in namespace `default`. The [SquashFS camera](../infra/vbox/clungus-camera-image.service) runs the private server and spectator in compact mode at 640 × 360 and 8 fps. Set up the dedicated RelayPool pool described above before starting a mission.
 
 | Guest path | Purpose |
 | --- | --- |
-| `/opt/clungus/current` | Packaged Node executable, compiled Clungus and Linux dependencies |
-| `/var/lib/clungus/clungcraft` | Private Clungcraft source checkout with Linux dependencies |
-| `/var/lib/clungus/tools/bin/bun` | Linux amd64 Bun for the managed Mineflayer daemon |
-| `/var/lib/clungus/private/relaypool.env` | Root-owned guest file containing only `RELAYPOOL_API_KEY`. Only the craft worker needs this file for the camera stack. |
-| `/var/lib/clungus/temporal` and `/var/lib/clungus/camera/state` | Persistent mission history and private Minecraft world on the work VDI |
-| `/run/clungus-craft/bot.sock` | Ephemeral Unix socket owned by the worker's service account |
+| `/opt/clungus/current/bin/node` | Node executable from the normal Clungus release |
+| `/var/lib/clungus/craft-runtime` | Compiled craft CLI, Temporal workflows and Linux dependencies |
+| `/var/lib/clungus/clungcraft` | Private Clungcraft adapter and managed Mineflayer daemon |
+| `/var/lib/clungus/tools/bin/bun` | Linux amd64 Bun for the daemon |
+| `/var/lib/clungus/private/craft` | Operator-owned service definitions, camera image and optional overrides |
+| `/var/lib/clungus/private/relaypool.env` | Local router credential. Only the craft worker needs this file in the camera stack. |
+| `/var/lib/clungus/temporal` and `/var/lib/clungus/camera/state` | Persistent mission history and the private Minecraft world |
+| `/run/clungus-craft/bot.sock` | Ephemeral Unix socket owned by the worker’s service account |
 
-### Stage the Linux files
-
-Use a Linux amd64 builder with a verified [Bun release](https://github.com/oven-sh/bun/releases) (tested CLI version 1.3.5). Choose a compatible Linux x64 build for the guest CPU, such as the baseline build when VirtualBox hides AVX2. From a trusted Clungcraft revision, stage its tracked files and install its locked dependencies. The camera handles rendering, so this setup skips the optional native screenshot build.
-
-```sh
-stage=$(mktemp -d)
-mkdir "$stage/clungcraft"
-git archive HEAD | tar -x -C "$stage/clungcraft"
-(
-  cd "$stage/clungcraft"
-  bun install --frozen-lockfile --ignore-scripts
-  bun run check
-)
-install -m 0755 "$(command -v bun)" "$stage/bun"
-tar -C "$stage" -czf "$stage/clungcraft-linux.tar.gz" bun clungcraft
-```
-
-Transfer this private archive and both `clungus-craft-*.service` files from Clungus to the guest. On first installation, run the following in that staging directory. The guest uses its existing `clungus` user and its release's Node. No global package manager installation is needed. For upgrades, first stop both supplemental services and replace the entire staged checkout to avoid mixing revisions.
-
-```sh
-set -e
-root=/var/lib/clungus
-findmnt --mountpoint "$root"
-test -f /opt/clungus/current/dist/packages/runtime/src/clungcraft.js
-test ! -e "$root/clungcraft"
-stage=$(mktemp -d)
-tar -xzf clungcraft-linux.tar.gz -C "$stage"
-sudo install -d -m 0755 "$root/tools/bin"
-sudo install -m 0755 "$stage/bun" "$root/tools/bin/bun"
-sudo cp -R "$stage/clungcraft" "$root/clungcraft"
-sudo chown -R root:clungus "$root/clungcraft"
-sudo chmod -R u=rwX,g=rX,o= "$root/clungcraft"
-sudo -u clungus "$root/tools/bin/bun" --version
-sudo install -m 0644 clungus-craft-worker.service clungus-craft-overlay.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemd-analyze verify clungus-craft-worker.service clungus-craft-overlay.service
-sudo systemctl enable --now clungus-craft-worker.service clungus-craft-overlay.service
-```
-
-The worker connects `Clungus` on demand to `127.0.0.1:25565`. It reads only the router's dedicated environment file and clears the bearer from the child environment before spawning Bun. Keep the general gateway and worker environment files out of these services. The overlay waits for a mission, then serves its state on loopback port 8765. The Linux camera consumes that feed and serves the composite on loopback port 8766. Configure the authenticated Activity gateway to use that local origin.
+The worker connects `Clungus` on demand to `127.0.0.1:25565`. It clears the router credential from the child environment before spawning Bun. The overlay waits for a mission, then serves its state on loopback port 8765. The camera serves video and state on loopback port 8766. Configure the authenticated Activity gateway separately to share this feed in designated Discord channels.
 
 ### Operate the guest mission
+
+After a full deployment, run `sudo bash /opt/clungus/tools/guest.sh craft-check` to verify Minecraft and the Temporal pollers. After installing on an older root, use `sudo bash /var/lib/clungus/private/craft/guest.sh craft-check` if the installed bootstrap lacks that command.
 
 The example queue and workflow ID are both `clungcraft-clungus`. Define this shell function in the guest operator session to target that workflow.
 
 ```sh
 craft_mission() {
   sudo -u clungus env CLUNGCRAFT_BOT=clungus TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default \
-    /opt/clungus/current/bin/node /opt/clungus/current/dist/packages/runtime/src/clungcraft.js "$@"
+    /opt/clungus/current/bin/node /var/lib/clungus/craft-runtime/dist/packages/runtime/src/clungcraft.js "$@"
 }
 craft_mission start --goal "Make a stone pickaxe from scratch." --until stone_pickaxe=1
 craft_mission status
@@ -139,14 +104,14 @@ curl --fail http://127.0.0.1:8766/live/index.m3u8
 sudo journalctl -u clungus-craft-worker -u clungus-craft-overlay -u clungus-camera -n 60
 ```
 
-Use `craft_mission pause`, `craft_mission resume` or `craft_mission stop` at a mission boundary. Wait for `craft_mission status` to confirm the pause or stop before maintenance. To take the entire spectator stack down and bring it back, run
+Use `craft_mission steer --goal "Build a shelter near @home"` to change direction between batches. Steering clears the previous completion condition. Use `craft_mission pause`, `craft_mission resume` or `craft_mission stop` to control the mission. Wait for `craft_mission status` to confirm the pause or stop before maintenance. To take the entire spectator stack down and bring it back, run
 
 ```sh
 sudo systemctl stop clungus-craft-overlay.service clungus-craft-worker.service clungus-camera.service
 sudo systemctl start clungus-camera.service clungus-craft-worker.service clungus-craft-overlay.service
 ```
 
-Stopping the worker also stops the managed daemon, which breaks a continuous survival attempt. Paused missions retain their checkpoint. Restart these supplemental units after switching the native release. The units follow `clungus.target` on shutdown. After a root replacement reinstall the three unit files and camera image, then re-enable the services. The checkout, Bun binary, game data and Temporal history remain on the work VDI.
+Stopping the worker also stops the managed daemon, which breaks a continuous survival attempt. Paused missions retain their checkpoint. The units stop with `clungus.target`. The guest bootstrap restores them and the camera image from the work VDI after a root replacement. Deploy craft runtime changes separately from normal worker and gateway promotions.
 
 ## Workflow and overlay contract
 
