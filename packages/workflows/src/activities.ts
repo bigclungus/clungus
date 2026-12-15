@@ -15,6 +15,7 @@ export interface Activities {
     context: string;
     memory?: RoomMemory;
     isGuild?: boolean;
+    craftChat?: boolean;
     priorReplies?: {throughSeq:number; state:string; text:string}[];
     recentJobs?: string;
   }>;

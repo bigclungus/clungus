@@ -10,6 +10,7 @@ The displayed memory carries original room IDs and event sequences. Its `missing
 
 | Contract | Behavior |
 | --- | --- |
+| `clungcraft({action,sourceSeq,goal?})` | Chat can check `status` on the live `clungcraft-clungus` workflow and request `steer`, `pause` or `resume`. Enable it with comma-separated `CLUNGCRAFT_CHAT_CHANNEL_IDS` on the chat worker. Each exact guild channel must also be in `CLUNGUS_DISCORD_CHANNEL_IDS`. Threads, background jobs and recovered messages have no access. |
 | `room:<roomId>` | One serialized conversation. Separate rooms can run concurrently. |
 | `job:<jobId>` | One `JobWorkflow({roomId, jobId, objective})` on `clungus-jobs`. New tasks use a stable room, source message and deliverable ID. Existing task IDs remain valid. |
 | `start_job({objective,sourceSeq,deliverable?,retryOf?})` | Identifies work by human message and deliverable position (default 1), returns existing work on repeated calls, and links explicitly requested retries to their prior result. The child continues independently when its parent rotates. |

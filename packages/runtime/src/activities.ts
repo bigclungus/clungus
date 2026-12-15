@@ -18,6 +18,7 @@ import { editPersona, PersonaInputError, personaMessages, readPersona } from './
 import { readMemoryIndex } from './memory.js'
 import { summarizeJobContext } from './job-compaction.js'
 import { inspectTemporal } from './temporal-inspection.js'
+import { craftChatEnabled, craftChatStep } from './clungcraft-chat.js'
 
 function recentImages(messages: HarnessMessage[]) {
   const seen = new Set<string>()
@@ -131,7 +132,11 @@ export function activitiesFor(
         return await summarizeJobContext(input,schedule,ctx.cancellationSignal)
       } finally {clearInterval(heartbeat)}
     },
-    loadRoom: roomId => store.loadRoom(roomId),
+    async loadRoom(roomId) {
+      const room=await store.loadRoom(roomId)
+      return kind==='chat' && client && room.isGuild && craftChatEnabled(roomId)
+        ? {...room,craftChat:true} : room
+    },
     finishTurn: input => store.finishTurn(input),
     resolveReplyTarget: (roomId, target) => store.resolveReplyTarget(roomId, target),
     jobState: input => store.jobState(input),
@@ -197,6 +202,10 @@ export function activitiesFor(
       }
     },
     async toolStep({ roomId, jobId, operationId, name, args }) {
+      if (name==='clungcraft') {
+        if (kind!=='chat' || jobId!==undefined || !client) return 'Tool unavailable in this context.'
+        return craftChatStep(client,control,roomId,args)
+      }
       if (name==='inspect_temporal' && kind==='job' && jobId && client) {
         const restriction=await shellRestriction(roomId)
         if (restriction) return restriction

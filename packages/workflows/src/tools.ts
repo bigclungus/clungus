@@ -14,6 +14,15 @@ function tool(
 }
 
 const text = { type: "string" };
+export const clungcraftTool = {
+  name: "clungcraft",
+  description: "Your live Minecraft game. For a direct request, steer with the person's complete in-game goal copied verbatim (1–300 UTF-8 bytes), or pause/resume planning. Use that current human message's sourceSeq. Steering keeps pause state. Use status for current goals, actions, location and vitals. Call alone, before other tools. Status ends tool use.",
+  parameters: { type: "object", properties: {
+    action: { type: "string", enum: ["status", "steer", "pause", "resume"] },
+    sourceSeq: { type: "integer", minimum: 1 },
+    goal: { type: "string", description: "Only for steer. Copy the goal verbatim from the current human message." },
+  }, required: ["action","sourceSeq"], additionalProperties: false }
+};
 export const shellTool = tool("shell", "Run Bash in the shared workspace. Inspect command output and exit status.", { command: text, cwd: text }, ["command"]);
 export const stopJobTool = tool("stop_job",
   "Cancel the specific running or waiting job a person asks you to stop. Resolve the exact job ID from the room or its linked thread. Ask if the target is ambiguous. A stop request is acknowledged immediately and the final status is delivered to the job's room.",
