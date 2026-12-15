@@ -30,6 +30,30 @@ export function validateImageBytes(mimeType: ImageMime, data: Buffer): void {
   if (mimeType === 'image/png') {
     if (data.byteLength < 8 || head.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
       throw new Error('File content is not a PNG image.')
+    let offset = 8;
+    let sawHeader = false, sawImage = false, sawEnd = false;
+    while (offset + 12 <= data.byteLength) {
+      const length = data.readUInt32BE(offset);
+      if (length > 0x7fffffff || offset + 12 + length > data.byteLength)
+        throw new Error('PNG image has a truncated chunk.');
+      const type = data.subarray(offset + 4, offset + 8).toString('latin1');
+      if (!sawHeader && (type !== 'IHDR' || length !== 13))
+        throw new Error('PNG image is missing a valid header.');
+      if (type === 'IHDR') {
+        const width = data.readUInt32BE(offset + 8);
+        const height = data.readUInt32BE(offset + 12);
+        if (!width || !height) throw new Error('PNG image has invalid dimensions.');
+        sawHeader = true;
+      }
+      if (type === 'IDAT') sawImage = true;
+      offset += 12 + length;
+      if (type === 'IEND') {
+        if (length !== 0 || offset !== data.byteLength) throw new Error('PNG image has trailing or invalid end data.');
+        sawEnd = true;
+        break;
+      }
+    }
+    if (!sawHeader || !sawImage || !sawEnd) throw new Error('PNG image is incomplete.');
     return
   }
   if (mimeType === 'image/jpeg') {
