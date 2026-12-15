@@ -1,6 +1,6 @@
 # type shamans
 
-A small Bevy 0.16 app compiled to wasm and hosted at `https://apps.clung.us/clungus/shaman/`. Six clickable implements (pebble, knotted cord, forked stick, shell, clod of dirt, ember) each check a type (`i32`, `String`, `Option<T>`, `Result<T, E>`, `&str`, `u8`) and print a Grug-voice divination. Space casts at a random implement.
+A small Bevy 0.20 app compiled to wasm and hosted at `https://apps.clung.us/clungus/shaman/`. Six clickable implements (pebble, knotted cord, forked stick, shell, clod of dirt, ember) each check a type (`i32`, `String`, `Option<T>`, `Result<T, E>`, `&str`, `u8`) and print a Grug-voice divination. Space casts at a random implement.
 
 The theme is a playful, abstract type-shaman toy inspired by Grug's type shamans and made on unceded Lisjan Ohlone land. It does not reproduce or represent Ohlone ceremony, regalia, or language.
 

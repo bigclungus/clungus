@@ -129,6 +129,9 @@ impl Implement {
 #[derive(Component)]
 struct OracleText;
 
+#[derive(Component)]
+struct ImplementButton;
+
 #[derive(Resource, Default)]
 struct CastCount(u32);
 
@@ -168,12 +171,12 @@ fn setup(mut commands: Commands) {
         .with_children(|root| {
             root.spawn((
                 Text::new("type shamans"),
-                TextFont { font_size: 38.0, ..default() },
+                TextFont { font_size: FontSize::Px(38.0), ..default() },
                 TextColor(Color::srgb(0.95, 0.95, 0.95)),
             ));
             root.spawn((
                 Text::new("grug keep implements. click one. shaman check type, oracle maybe right."),
-                TextFont { font_size: 16.0, ..default() },
+                TextFont { font_size: FontSize::Px(16.0), ..default() },
                 TextColor(Color::srgb(0.62, 0.62, 0.62)),
             ));
 
@@ -193,7 +196,7 @@ fn setup(mut commands: Commands) {
                 for implement in Implement::ALL {
                     let base = implement.base_color();
                     row.spawn((
-                        Button,
+                        ImplementButton,
                         implement,
                         Node {
                             width: Val::Px(126.0),
@@ -210,12 +213,12 @@ fn setup(mut commands: Commands) {
                     .with_children(|b| {
                         b.spawn((
                             Text::new(implement.label()),
-                            TextFont { font_size: 17.0, ..default() },
+                            TextFont { font_size: FontSize::Px(17.0), ..default() },
                             TextColor(Color::srgb(0.08, 0.08, 0.08)),
                         ));
                         b.spawn((
                             Text::new(implement.type_name()),
-                            TextFont { font_size: 15.0, ..default() },
+                            TextFont { font_size: FontSize::Px(15.0), ..default() },
                             TextColor(Color::srgb(0.18, 0.18, 0.18)),
                         ));
                     });
@@ -238,7 +241,7 @@ fn setup(mut commands: Commands) {
                 panel.spawn((
                     OracleText,
                     Text::new("touch implement. shaman look. shaman speak.\n\nspace: cast at random implement."),
-                    TextFont { font_size: 18.0, ..default() },
+                    TextFont { font_size: FontSize::Px(18.0), ..default() },
                     TextColor(Color::srgb(0.56, 0.82, 0.56)),
                     Node { max_width: Val::Percent(100.0), ..default() },
                 ));
@@ -246,7 +249,7 @@ fn setup(mut commands: Commands) {
 
             root.spawn((
                 Text::new("made up toy, not Ohlone ceremony. grug and shaman live on unceded Lisjan Ohlone land."),
-                TextFont { font_size: 13.0, ..default() },
+                TextFont { font_size: FontSize::Px(13.0), ..default() },
                 TextColor(Color::srgb(0.5, 0.5, 0.5)),
             ));
         });
@@ -268,7 +271,7 @@ fn cast(oracle: &mut Query<(&mut Text, &mut TextColor), With<OracleText>>, count
 }
 
 fn button_visuals(
-    mut buttons: Query<(&Interaction, &Implement, &mut BackgroundColor), (Changed<Interaction>, With<Button>)>,
+    mut buttons: Query<(&Interaction, &Implement, &mut BackgroundColor), (Changed<Interaction>, With<ImplementButton>)>,
     mut oracle: Query<(&mut Text, &mut TextColor), With<OracleText>>,
     mut count: ResMut<CastCount>,
 ) {
