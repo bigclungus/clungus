@@ -6,9 +6,10 @@ import type { Pool } from 'pg'
 import type { Route } from '../../core/src/types.js'
 import type { CardHandler } from '../../discord/src/job-cards.js'
 import { jobCardHistory } from './job-history.js'
+import { watchFeed, type WatchConfig } from './clungcraft-watch.js'
 
 type Access = { writable:boolean; guildName:string; channelName:string }
-type Session = {userId:string; route:Route; access:Access; checked:number; until:number}
+type Session = {userId:string; route:Route; access:Access; checked:number; until:number; watchOnly:boolean}
 type Job = {id:string; cardId:string|null; messageId:string|null; objective:string; status:string; detail:string; updatedAt:Date}
 const id=/^[1-9]\d{16,19}$/
 const runId=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
@@ -17,6 +18,7 @@ const staticTypes=new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/studio.css',['studio.css','text/css; charset=utf-8']],
   ['/studio.js',['studio.js','text/javascript; charset=utf-8']],
+  ['/watch.js',['watch.js','text/javascript; charset=utf-8']],
 ])
 const permissionError='You need access to this Clungus channel in Discord.'
 
@@ -49,12 +51,14 @@ interface StudioOptions {
   temporal:Client
   applicationId:string
   secret?:string
+  watch?:WatchConfig
   access:(route:Route,user:string)=>Promise<Access|undefined>
   interact:CardHandler
 }
 
 export async function startJobStudio(options:StudioOptions,port=18781) {
   const {db,temporal,applicationId,secret}=options
+  const watch=watchFeed(options.watch)
   const sessions=new Map<string,Session>()
   const liveTrace=new Map<string,{until:number; result:ReturnType<typeof jobCardHistory>}>()
   const allowedOrigin='https://'+applicationId+'.discordsays.com'
@@ -79,8 +83,12 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
     if (typeof code!=='string' || !/^[\w.-]{1,512}$/.test(code) ||
         typeof channelId!=='string' || !id.test(channelId) || typeof guildId!=='string' || !id.test(guildId))
       throw new StudioError(400,'Launch Job Status from a Clungus server channel or a job thread.')
-    const route=(await db.query<{route:Route}>('SELECT route FROM clungus_rooms WHERE room_id=$1',['discord:'+channelId])).rows[0]?.route
-    if (!route || route.guildId!==guildId) throw new StudioError(403,permissionError)
+    const recorded=(await db.query<{route:Route}>('SELECT route FROM clungus_rooms WHERE room_id=$1',['discord:'+channelId])).rows[0]?.route
+    const canWatch=!!watch?.allows(channelId)
+    // A voice channel may have no messages. Verify the actual channel, guild
+    // and member through Discord and limit that session to the spectator.
+    const route=recorded ?? (canWatch ? {channelId,guildId,parentId:null} : undefined)
+    if (!route || route.guildId!==guildId || route.channelId!==channelId) throw new StudioError(403,permissionError)
     const token=await fetch('https://discord.com/api/v10/oauth2/token',{
       method:'POST',body:new URLSearchParams({client_id:applicationId,client_secret:secret,grant_type:'authorization_code',code}),
       redirect:'error',signal:AbortSignal.timeout(6000),
@@ -99,8 +107,8 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
     for (const [key,value] of sessions) if (value.until<=now) sessions.delete(key)
     const session=randomBytes(32).toString('base64url')
     const lifespan=Math.min(60*60_000,Number(credentials.expires_in ?? 3600)*1000)
-    sessions.set(session,{userId:user.id,route,access:roomAccess,checked:now,until:now+lifespan})
-    respond(res,200,{accessToken:credentials.access_token,session,user:user.global_name??user.username,room:roomAccess})
+    sessions.set(session,{userId:user.id,route,access:roomAccess,checked:now,until:now+lifespan,watchOnly:!recorded})
+    respond(res,200,{accessToken:credentials.access_token,session,user:user.global_name??user.username,room:roomAccess,canWatch,watchOnly:!recorded})
   }
 
   async function request(req:IncomingMessage,res:ServerResponse) {
@@ -112,7 +120,7 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
     if (req.method==='GET' && file) {
       const content=await readFile(new URL(file[0]!,directory))
       res.writeHead(200,{'content-type':file[1]!, 'cache-control':'no-cache',
-        'content-security-policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'self' https://discord.com https://*.discord.com https://discordapp.com https://*.discordapp.com https://*.discordsays.com"}).end(content)
+        'content-security-policy':"default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'self' https://discord.com https://*.discord.com https://discordapp.com https://*.discordapp.com https://*.discordsays.com"}).end(content)
       return
     }
     if (req.method==='GET' && url.pathname==='/api/config') {respond(res,200,{applicationId,enabled:!!secret});return}
@@ -130,6 +138,15 @@ export async function startJobStudio(options:StudioOptions,port=18781) {
       session.access=await access(session.route,session.userId)
       session.checked=now
     }
+    if (url.pathname.startsWith('/api/watch/')) {
+      res.setHeader('cache-control','private, no-store')
+      if (!watch?.allows(session.route.channelId)) throw new StudioError(403,permissionError)
+      if (req.method!=='GET') throw new StudioError(405,'Read only.')
+      if (url.search) throw new StudioError(400,'Unexpected query.')
+      await watch.serve(url.pathname.slice('/api/watch'.length),res)
+      return
+    }
+    if (session.watchOnly) throw new StudioError(403,permissionError)
     const room='discord:'+session.route.channelId
     if (req.method==='GET' && url.pathname==='/api/jobs') {
       const jobs=await db.query<Job>(jobsSql+" ORDER BY (j.status IN ('running','waiting')) DESC,j.updated_at DESC LIMIT 40",[room])

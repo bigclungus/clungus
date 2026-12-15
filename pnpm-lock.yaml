@@ -45,6 +45,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      hls.js:
+        specifier: 1.7.5
+        version: 1.7.5
       typescript:
         specifier: ~5.9.3
         version: 5.9.3
@@ -995,6 +998,9 @@ packages:
   heap-js@2.7.3:
     resolution: {integrity: sha512-vSeC58QEzdcmDijzh+YIqE7wdBW1N8nvIhu8sRqc6y4RHu6fooNSu1vQZBn3m0oauhEC50n/dsExYusahhjtbA==}
     engines: {node: '>=10.0.0'}
+
+  hls.js@1.7.5:
+    resolution: {integrity: sha512-QeE7+eC4fQ5LoeUbfg86tf6M5Nr9LMPMtRCRN42SsKM7AAKGjNULFFlWfKlNZDtBbFBmwQ8VM/pKIcx7TvNE5g==}
 
   http-proxy-agent@9.1.0:
     resolution: {integrity: sha512-2NxoveTT58mjYT4n3RPTEfCZGLMbidoO8XEieXfpSYxu+PQJ1qpx4ypwH6N+uF9twBPIvRRgvkvW5HUTYWENig==}
@@ -2517,6 +2523,8 @@ snapshots:
   has-flag@4.0.0: {}
 
   heap-js@2.7.3: {}
+
+  hls.js@1.7.5: {}
 
   http-proxy-agent@9.1.0(supports-color@8.1.1):
     dependencies:

@@ -4,17 +4,18 @@ import { pathToFileURL } from 'node:url'
 import { activityInfo, cancellationSignal, heartbeat } from '@temporalio/activity'
 import type { Client } from '@temporalio/client'
 import { ApplicationFailure } from '@temporalio/common'
-import { createLocalInference, type LocalInferenceOptions } from '../../harness/src/index.js'
+import { createLocalInference, type LocalInferenceConfig, type LocalInferenceOptions } from '../../harness/src/index.js'
+import { InferenceConfigError } from '../../harness/src/backends.js'
 import { craftProgress, type CraftActivities, type CraftState, type CraftSnapshot, type Mission } from '../../workflows/src/clungcraft.js'
 
 export interface BotConnection { host: string; port: number; username: string }
-type ModelConfig = { url: string; model: string; context: number; portable: boolean }
 interface CraftAdapter {
   protocol: 1
+  supportsRelayPool?: boolean
   ConfigurationError: new (message: string) => Error
   readWorld(state: CraftState | undefined, mission: Mission, previous: CraftSnapshot, model: string,
     connect: BotConnection | undefined, signal: AbortSignal): Promise<CraftState>
-  planTurn(state: CraftState, config: ModelConfig, signal: AbortSignal): Promise<CraftState>
+  planTurn(state: CraftState, config: LocalInferenceConfig, signal: AbortSignal): Promise<CraftState>
   runBatch(state: CraftState, signal: AbortSignal, publish: (event: CraftSnapshot) => void): Promise<CraftState>
   startOverlay(port: number, initial: CraftSnapshot): Promise<{
     url: string; publish(event: CraftSnapshot): void; close(): Promise<void>
@@ -35,6 +36,9 @@ export async function loadCraftAdapter(): Promise<CraftAdapter> {
 export function craftActivities(
   client: Client, adapter: CraftAdapter, local: LocalInferenceOptions, connect?: BotConnection,
 ): CraftActivities {
+  if (local.relayPool !== undefined && !adapter.supportsRelayPool) {
+    throw new Error('Update the Clungcraft worker adapter for RelayPool support')
+  }
   const scheduler = createLocalInference(local)
   async function perform(fn: (signal: AbortSignal) => Promise<CraftState>) {
     const signal = cancellationSignal()
@@ -43,7 +47,7 @@ export function craftActivities(
     try {
       return await fn(signal)
     } catch (error) {
-      if (error instanceof adapter.ConfigurationError) {
+      if (error instanceof adapter.ConfigurationError || error instanceof InferenceConfigError) {
         throw ApplicationFailure.nonRetryable(error.message, 'ClungcraftConfiguration')
       }
       throw error

@@ -1,5 +1,5 @@
 import { InferenceConfigError, localJobBackend, readLivePools, type Backend, type Kind, type LivePools, type LocalInferenceOptions } from "./backends.js";
-import { InferenceCapacityError } from "./provider-limits.js";
+import { InferenceCapacityError, providerLimit } from "./provider-limits.js";
 
 interface Request {
   signal: AbortSignal;
@@ -13,19 +13,66 @@ interface Request {
 type Priority = Kind | "maintenance";
 export class MaintenanceDeferred extends Error {}
 
+export interface LocalInferenceConfig {
+  url: string;
+  model: string;
+  context: number;
+  portable: boolean;
+  complete?: (request: {
+    messages: { role: "system" | "user"; content: string }[];
+    max_tokens: number;
+    temperature: number;
+  }, signal: AbortSignal) => Promise<unknown>;
+}
+
+// The worker owns the route and bearer. Neither is supplied by a workflow or a model.
+// Shared RP resources only support standard chat options, without llama.cpp extensions.
+function relayCompletion(endpoint: Backend): LocalInferenceConfig["complete"] {
+  if (!endpoint.relayPool) return;
+  const key = process.env.RELAYPOOL_API_KEY;
+  if (!key || !/^[!-~]+$/.test(key)) throw new InferenceConfigError("Set RELAYPOOL_API_KEY for the local router");
+  const url = endpoint.model.baseUrl + "/chat/completions";
+  const model = `pool:${endpoint.relayPool}:${endpoint.model.id}`;
+  return async ({ messages, max_tokens, temperature }, signal) => {
+    // On Qwen4's llama.cpp template reasoning_effort alone keeps thinking on.
+    // A nonempty assistant prefill starts content after the closed thinking block.
+    const wire = /\bqwen4\b/i.test(endpoint.model.id)
+      ? [...messages, { role: "assistant", content: "\n" }] : messages;
+    const response = await fetch(url, {
+      method: "POST", signal, redirect: "error",
+      headers: { "content-type": "application/json", authorization: "Bearer " + key },
+      body: JSON.stringify({ model, messages: wire, max_tokens, temperature, stream: false, reasoning_effort: "none" }),
+    });
+    // Never copy upstream bodies into Temporal failure messages or overlay state.
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      const status = response.status;
+      const limit = providerLimit({ status, headers: Object.fromEntries(response.headers.entries()) }, "");
+      if (limit instanceof InferenceCapacityError) throw limit;
+      const message = "RelayPool Chat Completions HTTP " + status;
+      // A cold router may have no peer catalog yet. Never broaden the selection.
+      if (status === 404) throw new Error(message + ". Check the named pool, model ID and contributor availability.");
+      if (status < 500 && status !== 408) throw new InferenceConfigError(message);
+      throw new Error(message);
+    }
+    try { return await response.json(); }
+    catch { signal.throwIfAborted(); throw new Error("RelayPool returned invalid JSON"); }
+  };
+}
+
 /** Share one instance across the worker's jobs so all use the same slot budget. */
 export function createLocalInference(options: LocalInferenceOptions) {
   const endpoint = localJobBackend(options);
+  const complete = relayCompletion(endpoint);
   const schedule = scheduler({ chat: [], job: [endpoint], vision: [], maintenance: [] });
   return {
-    run<T>(signal: AbortSignal, request: (config: {
-      url: string; model: string; context: number; portable: boolean;
-    }, signal: AbortSignal) => Promise<T>): Promise<T> {
+    run<T>(signal: AbortSignal, request: (config: LocalInferenceConfig, signal: AbortSignal) => Promise<T>): Promise<T> {
       return schedule("job", signal, (backend, admitted) => request({
         url: backend.model.baseUrl!,
         model: backend.model.id,
         context: backend.model.contextWindow,
-        portable: false,
+        portable: !!complete,
+        ...(complete && { complete }),
       }, admitted));
     },
   };

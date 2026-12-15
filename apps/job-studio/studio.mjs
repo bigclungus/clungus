@@ -6,6 +6,8 @@ const params=new URLSearchParams(location.search)
 const sample=params.get('preview')==='1'
 const embedded=params.has('frame_id')
 let sdk, token, room, selectedId, trace, selectedStep, control, updateTimer, noticeTimer
+const watch=byId('watch'), switchView=byId('watch-switch')
+let watching=false,watchOnly=false,closePlayer,lastRenewal=0
 let jobs=[], filter='all', search='', older=false, reading=false, changingJob=false, limit=0
 const jobStates={running:'Running',waiting:'Waiting',completed:'Completed',failed:'Failed',cancelled:'Cancelled',needs_attention:'Needs attention'}
 const filters=[['all','All steps'],['tool','Tools'],['inference','Inference'],['failed','Errors']]
@@ -50,9 +52,78 @@ function showNotice(message) {
 }
 
 function landing(title,message,previewLink=true) {
+  clearInterval(updateTimer)
+  showJobs()
+  switchView.hidden=true
   app.removeAttribute('aria-busy')
   app.innerHTML=`<div class="state"><h1>${esc(title)}</h1><p>${esc(message)}</p>
     ${previewLink?'<a class="button primary" href="?preview=1">Open sample jobs</a>':''}</div>`
+}
+
+function showJobs() {
+  unmountWatch()
+  watching=false
+  watch.hidden=true
+  app.hidden=false
+  switchView.setAttribute('aria-expanded','false')
+  switchView.textContent='Watch Clungcraft'
+  document.querySelector('.brand-product').textContent='Job Status'
+}
+
+function unmountWatch() {
+  closePlayer?.()
+  closePlayer=undefined
+  watch.replaceChildren()
+}
+
+async function openWatch() {
+  watching=true
+  app.hidden=true
+  watch.hidden=false
+  switchView.setAttribute('aria-expanded','true')
+  switchView.textContent='Job status'
+  document.querySelector('.brand-product').textContent='Clungcraft'
+  status('','Connecting')
+  try {
+    const {mountWatch}=await import(new URL('watch.js',document.baseURI).href)
+    if (watching && !closePlayer) closePlayer=mountWatch(watch,{token,status,denied:watchDenied})
+  } catch {
+    status('offline','Unavailable')
+    watch.textContent='Unable to load the video player. Reopen this Activity to try again.'
+  }
+}
+
+switchView.addEventListener('click',()=>{
+  if (watching) {showJobs();void refresh()}
+  else void openWatch()
+})
+
+async function authorize(applicationId) {
+  const {code}=await sdk.commands.authorize({client_id:applicationId,response_type:'code',state:crypto.randomUUID(),prompt:'none',scope:['identify']})
+  const data=await api('session',{code,channelId:sdk.channelId,guildId:sdk.guildId})
+  await sdk.commands.authenticate({access_token:data.accessToken})
+  token=data.session;room=data.room;watchOnly ||= data.watchOnly
+  switchView.hidden=!data.canWatch || watchOnly
+  return data.canWatch
+}
+
+async function watchDenied(code) {
+  if (!watching || !token) return
+  token=undefined
+  unmountWatch()
+  status('offline','Reconnecting')
+  switchView.hidden=true
+  // The gateway session expires after at most an hour. Renew through Discord,
+  // never by storing a reusable credential in the browser.
+  if (code===401 && Date.now()-lastRenewal>30_000) {
+    lastRenewal=Date.now()
+    try {
+      const {applicationId}=await api('config')
+      if (await authorize(applicationId)) return openWatch()
+    } catch {}
+  }
+  status('offline','Disconnected')
+  landing('Disconnected','Reopen the Activity in an allowed Discord channel to reconnect.',false)
 }
 
 async function api(path, payload) {
@@ -219,11 +290,12 @@ async function page(action) {
 }
 
 async function refresh() {
-  if (reading || changingJob || document.visibilityState==='hidden') return
+  if (watching || reading || changingJob || document.visibilityState==='hidden') return
   reading=true
   const job=selectedId
   try {
     const data=await api('jobs')
+    if (watching) return
     const changed=JSON.stringify(data.jobs)!==JSON.stringify(jobs)
     jobs=data.jobs;room=data.room
     if (changed) {
@@ -238,8 +310,9 @@ async function refresh() {
         if (JSON.stringify(data)!==JSON.stringify(trace)) {trace=data;renderTrace()}
       }
     }
-    status('live','Live')
+    if (!watching) status('live','Live')
   } catch (error) {
+    if (watching) return
     if (error.status===401||error.status===403) {
       clearInterval(updateTimer)
       token=undefined
@@ -311,10 +384,8 @@ async function main() {
     const {DiscordSDK}=await import('@discord/embedded-app-sdk')
     sdk=new DiscordSDK(config.applicationId,{disableConsoleLogOverride:true})
     await sdk.ready()
-    const {code}=await sdk.commands.authorize({client_id:config.applicationId,response_type:'code',state:crypto.randomUUID(),prompt:'none',scope:['identify']})
-    const data=await api('session',{code,channelId:sdk.channelId,guildId:sdk.guildId})
-    await sdk.commands.authenticate({access_token:data.accessToken})
-    token=data.session;room=data.room
+    await authorize(config.applicationId)
+    if (watchOnly) return openWatch()
     const response=await api('jobs')
     jobs=response.jobs;room=response.room
     status('live','Live')
@@ -324,6 +395,7 @@ async function main() {
   if (pick) await selectJob(pick.id)
   else {renderList();renderJob()}
   if (!sample) updateTimer=setInterval(()=>void refresh(),4000)
+  if (!switchView.hidden && !jobs.length) await openWatch()
 }
 
 main().catch(error=>{status('offline','Disconnected');landing('Couldn’t load job status',error.message)})

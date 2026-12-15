@@ -10,13 +10,15 @@ import {
 import { craftActivities, loadCraftAdapter } from './clungcraft-activities.js'
 import { address, namespace } from './temporal-config.js'
 
-const help = `pnpm craft worker [--host HOST --username BOT --port 25565] [--context 1024] [--url URL --model ID]
+const help = `pnpm craft worker [--host HOST --username BOT --port 25565] [--context 1024] [--url URL --model ID] [--relay-pool NAME]
 pnpm craft start --goal "Make a stone pickaxe" [--until stone_pickaxe=1 | --until dawn] [--turns N] [--wait]
 pnpm craft status | pause | resume | stop
 pnpm craft overlay [--port 8765]
 
 Use TEMPORAL_ADDRESS and TEMPORAL_NAMESPACE for Temporal. CLUNGCRAFT_BOT selects one
-workflow and task queue per daemon. CLUNGCRAFT_DIR defaults to ~/dev/clungcraft.`
+workflow and task queue per daemon. CLUNGCRAFT_DIR defaults to ~/dev/clungcraft.
+--relay-pool or CLUNGCRAFT_RELAY_POOL selects a named pool on the local RelayPool
+router. Supply RELAYPOOL_API_KEY in the worker environment.`
 
 function integer(value: string, name: string, max: number, min = 1) {
   const n = Number(value)
@@ -83,10 +85,11 @@ async function main() {
   const { values: v } = parseArgs({ args, options: {
     host: { type: 'string' }, username: { type: 'string' }, port: { type: 'string' },
     context: { type: 'string' }, url: { type: 'string' }, model: { type: 'string' },
+    'relay-pool': { type: 'string' },
     goal: { type: 'string' }, until: { type: 'string' }, turns: { type: 'string' }, wait: { type: 'boolean' },
   } })
   const flags: Record<string, string[]> = {
-    worker: ['host', 'username', 'port', 'context', 'url', 'model'],
+    worker: ['host', 'username', 'port', 'context', 'url', 'model', 'relay-pool'],
     start: ['goal', 'turns', 'until', 'wait'], overlay: ['port'], status: [], pause: [], resume: [], stop: [],
   }
   if (!Object.hasOwn(flags, command) || Object.keys(v).some(key => !flags[command].includes(key))) throw new Error(help)
@@ -100,13 +103,20 @@ async function main() {
     if (command === 'worker') {
       if (!!v.host !== !!v.username || (v.port && !v.host)) throw new Error('Use --host and --username together')
       if (bot !== 'default') process.env.CLUNGCRAFT_SOCKET ||= '/tmp/' + workflowId + '.sock'
+      const relayPool = v['relay-pool'] ?? process.env.CLUNGCRAFT_RELAY_POOL
+      const relay = relayPool !== undefined
       const activities = craftActivities(client, await loadCraftAdapter(), {
+        relayPool,
         model: v.model ?? process.env.CLUNGCRAFT_MODEL ?? 'Qwen4-35B-A3B',
-        url: v.url ?? process.env.CLUNGCRAFT_URL ?? 'http://127.0.0.1:18082/v1',
+        // An existing direct llama.cpp URL must never inherit the router bearer.
+        url: v.url ?? (relay ? process.env.CLUNGCRAFT_RELAY_URL ?? 'http://127.0.0.1:11458/v1'
+          : process.env.CLUNGCRAFT_URL ?? 'http://127.0.0.1:18082/v1'),
         context: integer(v.context ?? '1024', '--context', 8192, 1024),
       }, v.host && v.username ? {
         host: v.host, username: v.username, port: integer(v.port ?? '25565', '--port', 65535),
       } : undefined)
+      // The dedicated worker captured the bearer. Do not pass it to the bot daemon.
+      delete process.env.RELAYPOOL_API_KEY
       const native = await NativeConnection.connect({ address })
       try {
         const worker = await Worker.create({

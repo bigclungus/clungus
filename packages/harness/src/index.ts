@@ -21,7 +21,7 @@ import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
 import { reportedContextWindow } from "./context-window.js";
 
-export { createLocalInference } from "./inference.js";
+export { createLocalInference, type LocalInferenceConfig } from "./inference.js";
 export type { LocalInferenceOptions } from "./backends.js";
 
 export type HarnessMessage =

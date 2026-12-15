@@ -277,6 +277,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
       const member=await channel.guild.members.fetch({user:userId,force:true,cache:false});
       const permissions=channel.permissionsFor(member);
       if (!permissions?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) return;
+      if (channel.isVoiceBased() && !permissions.has(PermissionFlagsBits.Connect)) return;
       if (channel.type===ChannelType.PrivateThread && !permissions.has(PermissionFlagsBits.ManageThreads))
         await channel.members.fetch({member:userId,force:true,cache:false});
       const writable=channel.isThread() ? !channel.archived && !channel.locked &&

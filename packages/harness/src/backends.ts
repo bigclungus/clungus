@@ -103,10 +103,11 @@ export interface LocalInferenceOptions {
   model: string;
   context: number;
   slots?: number;
+  relayPool?: string;
 }
 
 export function localJobBackend(options: LocalInferenceOptions): Backend {
-  const config = object(options, "local inference", ["url", "model", "context", "slots"]);
+  const config = object(options, "local inference", ["url", "model", "context", "slots", "relayPool"]);
   const endpoint = backend("local-job", {
     provider: "openai-compatible",
     tokenizer: "llama.cpp",
@@ -118,6 +119,17 @@ export function localJobBackend(options: LocalInferenceOptions): Backend {
   const url = new URL(endpoint.model.baseUrl!);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || /[?#]/.test(url.href))
     throw new InferenceConfigError("Expected a loopback HTTP(S) API root for local inference");
+  if (config.relayPool !== undefined) {
+    const pool = string(config.relayPool, "relayPool");
+    if (!/^[A-Za-z0-9_-]{1,96}$/.test(pool) || pool === "auto")
+      throw new InferenceConfigError("Specify a named RelayPool pool");
+    if (!/^[\w./:+-]{1,160}$/.test(endpoint.model.id) || endpoint.model.id === "auto" || endpoint.model.id.startsWith("pool:"))
+      throw new InferenceConfigError("Specify an exact RelayPool model ID");
+    if (endpoint.model.baseUrl !== url.origin + "/v1")
+      throw new InferenceConfigError("Expected a loopback RelayPool /v1 root");
+    endpoint.relayPool = pool;
+    endpoint.tokenizer = undefined;
+  }
   return endpoint;
 }
 

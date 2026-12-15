@@ -11,6 +11,7 @@
     "test": "tsc -p tsconfig.json && node --test packages/*/test/*.mjs",
     "smoke": "node scripts/smoke.mjs",
     "craft": "node --env-file-if-exists=.env dist/packages/runtime/src/clungcraft.js",
+    "craft:live": "node scripts/craft-live.mjs",
     "worker": "node --env-file-if-exists=.env dist/packages/runtime/src/worker.js",
     "gateway": "node --env-file-if-exists=.env dist/packages/runtime/src/gateway.js",
     "operator": "node --env-file-if-exists=.env dist/packages/operator/src/cli.js"
@@ -30,6 +31,7 @@
     "@types/node": "^24.10.0",
     "@types/pg": "^8.15.5",
     "esbuild": "0.28.2",
+    "hls.js": "1.7.5",
     "typescript": "~5.9.3"
   }
 }

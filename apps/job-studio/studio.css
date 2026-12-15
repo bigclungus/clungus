@@ -167,3 +167,60 @@ a { color: var(--accent); }
   .step-duration { display: none; }
   .connection { padding: 5px; font-size: 9px; }
 }
+
+/* Clungcraft spectator */
+#watch { padding: clamp(8px, 2vmin, 24px); }
+.broadcast { max-width: min(1680px, calc((100dvh - 170px) * 16 / 9)); margin: auto; background: #090b10; border-radius: 12px; overflow: hidden; border: 1px solid var(--stroke); }
+.scene { position: relative; isolation: isolate; }
+.scene video { display: block; width: 100%; aspect-ratio: 16/9; background: #090b10; }
+.video-alert { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); display: flex; align-items: center; gap: 12px; border: 1px solid #fff2; padding: 12px 16px; border-radius: 10px; background: #11121bea; z-index: 1; }
+.hud, .vitals { position: absolute; border-radius: 10px; border: 1px solid #ffffff36; background: #0f141eef; box-shadow: 0 3px 18px #0003; color: #f5fbfc; }
+.hud { top: 2.6%; left: 1.6%; width: clamp(226px, 28%, 332px); padding: clamp(10px, 1.3vw, 16px); max-height: 94.8%; overflow: auto; scrollbar-color: #768195 transparent; }
+.hud header, .hud h2, .vitals, .stream-title { font: 650 11px/1.35 var(--mono); text-transform: uppercase; letter-spacing: .06em; }
+.hud header { display: flex; justify-content: space-between; align-items: center; color: var(--green); }
+.hud #turn { color: #c0c5d3; }
+.hud h1 { font-size: clamp(15px, 1.5vw, 21px); margin: 6px 0 0; letter-spacing: -.025em; line-height: 1.16; overflow-wrap: anywhere; }
+.hud h2 { margin: 0 0 5px; font-size: 10px; color: #b9c5d2; letter-spacing: .11em; }
+.hud .goal, .hud .queue, .hud .history { margin-top: 12px; }
+.hud .goal { border-left: 3px solid var(--green); padding-left: 9px; overflow-wrap: anywhere; }
+.hud .goal h2 { color: var(--green); margin-bottom: 2px; }
+.hud .goal strong { font-size: clamp(13px, 1.3vw, 16px); font-weight: 620; }
+.hud .target { display: flex; gap: 10px; align-items: center; margin-top: 9px; font: 11px var(--mono); color: var(--green); }
+.hud .target progress { flex: 1; min-width: 32px; height: 7px; accent-color: var(--green); }
+.hud .history { padding-top: 10px; border-top: 1px solid #ffffff1e; }
+.hud ol { list-style: none; margin: 0; padding: 0; }
+.hud li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 4px 6px; margin-inline: -6px; font-size: 13px; color: #dddfea; }
+.hud li span { min-width: 0; overflow-wrap: anywhere; }
+.hud li small { font: 11px var(--mono); color: #b6c3d3; }
+.hud li[data-state=running] { color: #fcffff; background: #7fe8c01e; border-radius: 4px; font-weight: 650; }
+.hud li[data-state=running] small, .hud li[data-state=succeeded] small { color: var(--green); }
+.hud li[data-state=failed] small { color: var(--red); }
+.hud li[data-state=unknown] small { color: var(--amber); }
+.vitals { bottom: 2.6%; right: 1.6%; padding: 8px 11px; white-space: pre-wrap; }
+.clean :is(.hud,.vitals), .unavailable :is(.hud,.vitals) { display: none; }
+.watch-controls { display: flex; align-items: center; gap: 9px; padding: 10px 14px; background: #191a23; }
+.stream-title { display: flex; gap: 8px; align-items: center; margin-right: auto; }
+.stream-title .dot { color: var(--amber); }
+.on-air .stream-title .dot { color: var(--green); }
+#telemetry { margin-right: 6px; color: #bec5d6; font: 11px var(--mono); }
+.broadcast:fullscreen { border: 0; border-radius: 0; max-width: none; display: flex; flex-direction: column; justify-content: center; }
+.broadcast:fullscreen .scene { width: min(100%, calc((100dvh - 54px) * 16 / 9)); margin: 0 auto; }
+@media (max-width: 730px), (max-height: 580px) {
+  .broadcast { max-width: 100%; }
+  .watch-controls { flex-wrap: wrap; gap: 6px; padding: 8px; }
+  .watch-controls .button { font-size: 11px; padding-inline: 8px; }
+  #telemetry { flex-basis: 100%; order: 5; }
+  .video-alert { width: max-content; max-width: 80%; font-size: 12px; }
+  .topbar:has(#watch-switch:not([hidden])) :is(.brand-product,.brand-divider) { display: none; }
+}
+@media (max-width: 650px) and (orientation: portrait) {
+  .scene { display: grid; }
+  .hud { position: static; width: 100%; max-height: none; border: 0; border-radius: 0; }
+  .scene video, .scene .vitals, .scene .video-alert { grid-area: 1 / 1; }
+  .vitals { position: relative; bottom: auto; right: auto; justify-self: end; align-self: end; margin: 7px; font-size: 10px; }
+  .video-alert { position: static; place-self: center; transform: none; }
+  .broadcast:fullscreen { display: block; overflow: auto; }
+}
+@media (max-width: 385px) {
+  .topbar:has(#watch-switch:not([hidden])) .connection { display: none; }
+}

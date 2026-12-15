@@ -38,6 +38,9 @@ async function main() {
       onMessage: message => services.store.ingest(message) })
     if (discord.applicationId) studio=await startJobStudio({db:services.control,temporal:client,
       applicationId:discord.applicationId,secret:activityEnabled ? studioSecret : undefined,
+      watch:activityEnabled && process.env.CLUNGCRAFT_WATCH_URL ? {
+        url:process.env.CLUNGCRAFT_WATCH_URL, channelIds:ids('CLUNGCRAFT_WATCH_CHANNEL_IDS'),
+      } : undefined,
       access:discord.studioAccess,interact:cards.interact})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
