@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, open, readFile, unlink } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { WorkflowNotFoundError, type Client } from '@temporalio/client'
@@ -23,6 +23,21 @@ const assets = new Map([
   ['/studio.css', ['studio.css', 'text/css; charset=utf-8']],
   ['/studio.js', ['studio.js', 'text/javascript; charset=utf-8']],
 ])
+const assetVersion = (content: Buffer) => createHash('sha256').update(content).digest('hex').slice(0, 12)
+// Cloudflare caches the unversioned assets for hours past a deploy. Version the references in the
+// no-cache HTML so a browser asks for fresh script and stylesheet URLs after each build.
+let versionedIndex: Promise<string> | undefined
+function dashboardIndex() {
+  versionedIndex ??= Promise.all([
+    readFile(new URL('index.html', directory), 'utf8'),
+    readFile(new URL('studio.css', directory)),
+    readFile(new URL('studio.js', directory)),
+  ]).then(([html, css, script]) => html
+    .replace('./studio.css', `./studio.css?v=${assetVersion(css)}`)
+    .replace('./studio.js', `./studio.js?v=${assetVersion(script)}`))
+    .catch(error => { versionedIndex = undefined; throw error })
+  return versionedIndex
+}
 const jobsSql = `SELECT j.job_id AS id,j.room_id AS room,r.route,j.objective,j.status,j.detail,
   j.updated_at AS "updatedAt",coalesce(c.stopping,false) AS stopping FROM clungus_jobs j
   JOIN clungus_rooms r ON r.room_id=coalesce(j.thread_room_id,j.room_id)
@@ -126,6 +141,10 @@ export async function startDashboard({db, temporal, privateAccess, webAccess, me
     if (req.method === 'GET' && isTailscale && path === '') { res.writeHead(308, {location: '/dashboard/'}).end(); return }
     const asset = assets.get(path)
     if (req.method === 'GET' && asset) {
+      if (asset[0] === 'index.html') {
+        res.writeHead(200, {'content-type': asset[1]!, 'cache-control': 'no-cache'}).end(await dashboardIndex())
+        return
+      }
       const data = await readFile(new URL(asset[0]!, directory))
       res.writeHead(200, {'content-type': asset[1]!, 'cache-control': 'no-cache'}).end(data)
       return
