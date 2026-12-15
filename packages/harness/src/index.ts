@@ -21,6 +21,9 @@ import { renderedTokenCount } from "./prompt-tokens.js";
 import { providerLimit } from "./provider-limits.js";
 import { reportedContextWindow } from "./context-window.js";
 
+export { createLocalInference } from "./inference.js";
+export type { LocalInferenceOptions } from "./backends.js";
+
 export type HarnessMessage =
   | { role: "system" | "user" | "assistant"; content: string }
   | { role: "model"; assistant: AssistantMessage }

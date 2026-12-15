@@ -10,6 +10,7 @@
     "check": "tsc --noEmit",
     "test": "tsc -p tsconfig.json && node --test packages/*/test/*.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "craft": "node --env-file-if-exists=.env dist/packages/runtime/src/clungcraft.js",
     "worker": "node --env-file-if-exists=.env dist/packages/runtime/src/worker.js",
     "gateway": "node --env-file-if-exists=.env dist/packages/runtime/src/gateway.js",
     "operator": "node --env-file-if-exists=.env dist/packages/operator/src/cli.js"

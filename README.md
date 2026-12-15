@@ -9,6 +9,7 @@ Clungus is a persistent Discord agent. Every admitted channel and thread gets it
 | [Dreaming](packages/dreaming/) | A Temporal schedule reviews the last 24 hours every six hours. Clungus can revise a memory or its voice, revisit an open question in its thread, or start a job. |
 | [Conversation and job workflows](packages/workflows/) | Each model turn and tool invocation runs as an activity. Chat can start and steer multiple jobs using ordinary messages. Completed jobs report back through their room. |
 | [Inference harness](packages/harness/) | Routes each model turn to a configured endpoint with available capacity. Chat and jobs have separately selectable pools. |
+| [Clungcraft](docs/clungcraft.md) | Runs Minecraft missions on a dedicated Temporal queue with a local llama.cpp model and a live browser overlay. |
 | [Shell and schedules](packages/platform/) | Jobs run commands on the worker VM. Apps use ordinary service managers. Temporal schedules can invoke the same shell executor. |
 | [Public apps](infra/apps/README.md) | Jobs publish and roll back HTTP services at `https://apps.clung.us/<name>/` with the `clungus-app` shell command. |
 | [Operator](packages/operator/) | An independent CLI holds new effects, stops jobs, inspects deliveries and records known-good releases. |

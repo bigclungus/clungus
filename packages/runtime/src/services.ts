@@ -7,8 +7,7 @@ export function ids(name: string): string[] {
   return (process.env[name] || '').split(',').map(value => value.trim()).filter(Boolean)
 }
 
-export const namespace = process.env.TEMPORAL_NAMESPACE || 'default'
-export const address = process.env.TEMPORAL_ADDRESS || '127.0.0.1:7233'
+export { namespace, address } from './temporal-config.js'
 
 export async function openServices(options: { preflight?: boolean } = {}) {
   const connectionString = process.env.DATABASE_URL

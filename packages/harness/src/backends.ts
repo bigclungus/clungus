@@ -98,6 +98,29 @@ function backend(id: string, value: unknown): Backend {
   return { id, provider, model, client, slots, capacityKey: group ?? baseUrl, apiKeyEnv, tokenizer: config.tokenizer };
 }
 
+export interface LocalInferenceOptions {
+  url: string;
+  model: string;
+  context: number;
+  slots?: number;
+}
+
+export function localJobBackend(options: LocalInferenceOptions): Backend {
+  const config = object(options, "local inference", ["url", "model", "context", "slots"]);
+  const endpoint = backend("local-job", {
+    provider: "openai-compatible",
+    tokenizer: "llama.cpp",
+    baseUrl: config.url,
+    model: config.model,
+    contextWindow: positive(config.context, "context"),
+    slots: config.slots === undefined ? 1 : config.slots,
+  });
+  const url = new URL(endpoint.model.baseUrl!);
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || /[?#]/.test(url.href))
+    throw new InferenceConfigError("Expected a loopback HTTP(S) API root for local inference");
+  return endpoint;
+}
+
 function localBackend(slots?: number): Backend {
   return backend("local", {
     provider: "openai-compatible",

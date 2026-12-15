@@ -1,12 +1,11 @@
-import { InferenceConfigError, readLivePools, type Backend, type Kind, type LivePools } from "./backends.js";
+import { InferenceConfigError, localJobBackend, readLivePools, type Backend, type Kind, type LivePools, type LocalInferenceOptions } from "./backends.js";
 import { InferenceCapacityError } from "./provider-limits.js";
-import type { ModelStepResult } from "./index.js";
 
 interface Request {
   signal: AbortSignal;
   images: boolean;
-  work: (backend: Backend, signal: AbortSignal) => Promise<ModelStepResult>;
-  resolve: (result: ModelStepResult) => void;
+  work: (backend: Backend, signal: AbortSignal) => Promise<void>;
+  resolve: () => void;
   reject: (reason: unknown) => void;
   stopListening: () => void;
 }
@@ -14,7 +13,29 @@ interface Request {
 type Priority = Kind | "maintenance";
 export class MaintenanceDeferred extends Error {}
 
+/** Share one instance across the worker's jobs so all use the same slot budget. */
+export function createLocalInference(options: LocalInferenceOptions) {
+  const endpoint = localJobBackend(options);
+  const schedule = scheduler({ chat: [], job: [endpoint], vision: [], maintenance: [] });
+  return {
+    run<T>(signal: AbortSignal, request: (config: {
+      url: string; model: string; context: number; portable: boolean;
+    }, signal: AbortSignal) => Promise<T>): Promise<T> {
+      return schedule("job", signal, (backend, admitted) => request({
+        url: backend.model.baseUrl!,
+        model: backend.model.id,
+        context: backend.model.contextWindow,
+        portable: false,
+      }, admitted));
+    },
+  };
+}
+
 export function createInferenceScheduler(singleEndpointSlots?: number) {
+  return scheduler(undefined, singleEndpointSlots);
+}
+
+function scheduler(fixedPools?: LivePools, singleEndpointSlots?: number) {
   const queues = { chat: new Set<Request>(), job: new Set<Request>(), maintenance: new Set<Request>() };
   const running = new Set<{backend: Backend; kind: Priority; controller?: AbortController}>();
   let groups = new Map<string, string>();
@@ -110,7 +131,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     while (queues.chat.size || queues.job.size || queues.maintenance.size) {
       let pools: LivePools;
       try {
-        pools = readLivePools(singleEndpointSlots);
+        pools = fixedPools ?? readLivePools(singleEndpointSlots);
       } catch (error) {
         rejectQueue(queues.chat, error);
         rejectQueue(queues.job, error);
@@ -160,7 +181,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       }
       if (!selection) {
         // A newly added host can release waiting work even when older calls are still running.
-        if ((pressure.size || process.env.CLUNGUS_INFERENCE_CONFIG) && (queues.chat.size || queues.job.size || queues.maintenance.size)) {
+        if (!fixedPools && (pressure.size || process.env.CLUNGUS_INFERENCE_CONFIG) && (queues.chat.size || queues.job.size || queues.maintenance.size)) {
           reload = setTimeout(drain, 1000);
         }
         return;
@@ -177,14 +198,13 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
       const signal = controller ? AbortSignal.any([request.signal, controller.signal]) : request.signal;
       void Promise.resolve().then(async () => {
         signal.throwIfAborted();
-        const result = await request.work(backend, signal);
+        await request.work(backend, signal);
         signal.throwIfAborted();
         const key = cooldownKey(backend);
         const p = pressure.get(key);
         if (p && admission > p.generation && kind !== "maintenance" && (!p.foreground || kind === "chat" || p.foreground === kind)) {
           pressure.delete(key);
         }
-        return result;
       }).then(request.resolve, error => {
         if (!signal.aborted && error instanceof InferenceCapacityError) noteCapacity(cooldownKey(backend, currentGroup(backend)), kind, error);
         request.reject(signal.aborted ? signal.reason : error);
@@ -195,7 +215,7 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
     }
   }
 
-  return function run(kind: Priority, signal: AbortSignal, work: Request["work"], images = false): Promise<ModelStepResult> {
+  return function run<T>(kind: Priority, signal: AbortSignal, work: (backend: Backend, signal: AbortSignal) => Promise<T>, images = false): Promise<T> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const queue = queues[kind];
@@ -204,7 +224,14 @@ export function createInferenceScheduler(singleEndpointSlots?: number) {
         if (!queues.chat.size && !queues.job.size && !queues.maintenance.size) clearTimeout(reload);
         reject(signal.reason);
       }
-      const request: Request = { signal, images, work, resolve, reject, stopListening: () => signal.removeEventListener("abort", cancel) };
+      // Keep each caller's result typed until the post-inference abort check passes.
+      let result: T;
+      const request: Request = {
+        signal, images, reject,
+        work: async (backend, admitted) => { result = await work(backend, admitted); },
+        resolve: () => resolve(result),
+        stopListening: () => signal.removeEventListener("abort", cancel),
+      };
       queue.add(request);
       signal.addEventListener("abort", cancel, { once: true });
       drain();
