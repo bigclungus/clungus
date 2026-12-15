@@ -47,8 +47,8 @@ test("Clungcraft recovers uncertain dispatch, pauses before new effects and cont
       observations.push(state);
       const memory = state?.memory ?? { ...goal, turn: 0, stalled: 0 };
       return {
-        memory: { ...memory, pending: undefined },
-        snapshot: snapshot(previous, "planning"),
+        memory: { ...memory, pending: undefined, agenda: { stage: 2 } },
+        snapshot: snapshot(previous, "planning", {objective:"Place a torch", checklist:[{label:"Light the path",status:"active"}]}),
         frame: { session: "fixture", seenAt: Date.now(), observation: {} },
       };
     },
@@ -128,6 +128,9 @@ test("Clungcraft recovers uncertain dispatch, pauses before new effects and cont
       assert.equal(observations[2].memory.pending, undefined);
       assert.equal(observations[2].plan, undefined);
       assert.equal(observations.at(-1).memory.turn, 64);
+      assert.equal(observations.at(-1).memory.agenda.stage, 2);
+      assert.equal(limit.objective, "Place a torch");
+      assert.equal(limit.checklist[0].status, "active");
       assert.equal(observations.at(-1).frame, undefined);
 
       // Steering a parked run must leave it paused. Replayed chat requests
@@ -142,6 +145,8 @@ test("Clungcraft recovers uncertain dispatch, pauses before new effects and cont
       assert.equal(steered.goal, "Build shelter");
       assert.equal(steered.status, "paused");
       assert.equal(steered.currentGoal, steered.goal);
+      assert.equal(steered.objective, undefined);
+      assert.equal(steered.checklist, undefined);
       assert.equal(steered.turn, 67);
 
       await handle.signal(craftControl, "stop");

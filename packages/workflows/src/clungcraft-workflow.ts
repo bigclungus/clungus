@@ -101,12 +101,14 @@ export async function ClungcraftWorkflow(request: CraftRequest, saved?: Checkpoi
         delete memory.until
         delete memory.surviveNight
         delete memory.night
+        delete memory.agenda
         Object.assign(memory, { goal: queuedGoal, step: '', stalled: 0, history: [], recent: [] })
       }
       failures = 0
       publish({ ...view, seq: view.seq + 1, at: new Date().toISOString(), event: 'steered',
         status: paused ? 'paused' : 'planning', goal: queuedGoal, currentGoal: queuedGoal, goalSource: 'mission',
-        actions: [], target: undefined, surviveNight: undefined, message: undefined })
+        actions: [], target: undefined, surviveNight: undefined, message: undefined,
+        objective: undefined, checklist: undefined })
       queuedGoal = undefined
       if (state) state.snapshot = view
     }
