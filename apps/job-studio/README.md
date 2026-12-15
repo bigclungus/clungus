@@ -2,7 +2,20 @@
 
 The dashboard shows system services, the Discord queue, inference routes, operator holds, jobs across Discord rooms, and the dream schedule and observations. Job traces retain the existing step filters, timing breakdown, token counts, exit codes, and older receipts. The operator can steer or stop a job and pause or resume future dream runs. Discord job cards continue to show status and offer the same in-channel controls.
 
-The public app router still reserves `/job-studio/`. It serves a landing page and a sample dashboard at `/job-studio/?preview=1`. Live data and controls are available through Tailscale Serve at `/dashboard/`.
+The public app router still reserves `/job-studio/`. It serves a landing page and a sample dashboard at `/job-studio/?preview=1`. The live dashboard can run at `https://dashboard.clung.us/` through Cloudflare Access. Tailscale Serve also provides private access at `/dashboard/`.
+
+## Domain access
+
+Create a Cloudflare Access self-hosted application for `dashboard.clung.us` and allow only the dashboard owner's email. Add a proxied CNAME for that hostname pointing to the existing Clungus apps tunnel. Save the following values in `/var/lib/clungus/private/apps-tunnel/dashboard-access.env` with mode `0600` and root ownership.
+
+```dotenv
+CLUNGUS_DASHBOARD_WEB_ORIGIN=https://dashboard.clung.us
+CLUNGUS_DASHBOARD_ACCESS_TEAM=https://your-team.cloudflareaccess.com
+CLUNGUS_DASHBOARD_ACCESS_AUDIENCE=your-application-audience-tag
+CLUNGUS_DASHBOARD_ACCESS_EMAIL=operator@example.com
+```
+
+The Flatcar installer adds the hostname to the apps tunnel and loads these settings in the gateway. On an existing VM, install the updated tunnel configuration and restart the connector and gateway. The gateway verifies the signed Access token and owner email on each request, including static assets, and checks the request origin on writes. The dedicated hostname isolates this session from apps published under `apps.clung.us`.
 
 ## Private access
 

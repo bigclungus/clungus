@@ -481,7 +481,8 @@ Environment=XDG_RUNTIME_DIR=/run/user/$uid_clungus"
 DynamicUser=yes
 RuntimeDirectory=clungus-dashboard
 RuntimeDirectoryMode=0700
-EnvironmentFile=-$cfg/dashboard.env"
+EnvironmentFile=-$cfg/dashboard.env
+EnvironmentFile=-$data/private/apps-tunnel/dashboard-access.env"
   fi
   cat >"$units/clungus-$role.service" <<EOF
 [Unit]

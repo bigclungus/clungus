@@ -38,8 +38,16 @@ credentials-file: $private/credentials.json
 ingress:
   - hostname: apps.clung.us
     service: http://127.0.0.1:18780
-  - service: http_status:404
 EOF
+  if [[ -f $private/dashboard-access.env ]]; then
+    cat >>"$private/config.yml" <<'EOF'
+  - hostname: dashboard.clung.us
+    service: http://127.0.0.1:18781
+    originRequest:
+      httpHostHeader: dashboard.clung.us
+EOF
+  fi
+  printf '  - service: http_status:404\n' >>"$private/config.yml"
   cat >/etc/systemd/system/clungus-app-tunnel.service <<EOF
 [Unit]
 Description=Clungus public apps tunnel

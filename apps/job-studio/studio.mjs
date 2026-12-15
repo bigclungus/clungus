@@ -51,7 +51,7 @@ function showNotice(message) {
 function landing(title,message,dashboard) {
   app.removeAttribute('aria-busy')
   app.innerHTML=`<div class="state"><h1>${esc(title)}</h1><p>${esc(message)}</p>
-    <div class="buttons">${dashboard?`<a class="button primary" href="${esc(dashboard)}">Open on Tailscale ↗</a>`:''}
+    <div class="buttons">${dashboard?`<a class="button primary" href="${esc(dashboard)}">Open live dashboard ↗</a>`:''}
     <a class="button" href="?preview=1">View sample dashboard</a></div></div>`
 }
 
@@ -421,7 +421,7 @@ async function main() {
     const config=await api('config')
     if (!config.live) {
       status('offline','Private dashboard')
-      landing('Clungus Dashboard','Connect to Tailscale to view live jobs, system health, inference routes, and dreams.',config.dashboard)
+      landing('Clungus Dashboard','Sign in to view live jobs, system health, inference routes, and dreams.',config.dashboard)
       return
     }
   }

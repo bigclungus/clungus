@@ -31,6 +31,11 @@ async function main() {
     const origin = process.env.CLUNGUS_DASHBOARD_ORIGIN
     const owner = process.env.CLUNGUS_DASHBOARD_OWNER
     if (!!origin !== !!owner) throw new Error('Configure both Clungus dashboard access settings.')
+    const webOrigin = process.env.CLUNGUS_DASHBOARD_WEB_ORIGIN
+    const team = process.env.CLUNGUS_DASHBOARD_ACCESS_TEAM
+    const audience = process.env.CLUNGUS_DASHBOARD_ACCESS_AUDIENCE
+    const email = process.env.CLUNGUS_DASHBOARD_ACCESS_EMAIL
+    if (webOrigin && (!team || !audience || !email)) throw new Error('Configure Cloudflare Access for the dashboard domain.')
     const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
@@ -38,7 +43,8 @@ async function main() {
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
     dashboard = await startDashboard({db: services.control, temporal: client,
-      privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined})
+      privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined,
+      webAccess: webOrigin && team && audience && email ? {origin: webOrigin, team, audience, email} : undefined})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
       async createDiscordThread({roomId, seq, name, jobId}) {

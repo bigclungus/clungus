@@ -7,9 +7,10 @@ import { readLivePools } from '../../harness/src/backends.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
 import { jobCardHistory } from './job-history.js'
+import { dashboardAccess, type DashboardAccessConfig } from './dashboard-access.js'
 
 type Job = { id: string; room: string; route: Route; objective: string; status: string; detail: string; updatedAt: Date; stopping: boolean }
-type DashboardOptions = { db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string } }
+type DashboardOptions = { db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string }; webAccess?: DashboardAccessConfig }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const snowflake = /^[1-9]\d{16,19}$/
@@ -88,26 +89,31 @@ function listen(server: Server, address: string | number) {
   })
 }
 
-export async function startDashboard({db, temporal, privateAccess}: DashboardOptions, port = 18781) {
+export async function startDashboard({db, temporal, privateAccess, webAccess}: DashboardOptions, port = 18781) {
   if (privateAccess && (URL.parse(privateAccess.origin)?.origin !== privateAccess.origin ||
       !privateAccess.origin.startsWith('https://') || !privateAccess.owner.trim())) {
     throw new Error('Set the Clungus dashboard HTTPS origin and Tailscale owner login.')
   }
+  const web = webAccess && dashboardAccess(webAccess)
   const schedule = temporal.schedule.getHandle('clungus-dreams')
   const liveTrace = new Map<string, {until: number; result: ReturnType<typeof jobCardHistory>}>()
   let serviceSnapshot: {until: number; result: ReturnType<typeof services>} | undefined
 
-  async function request(req: IncomingMessage, res: ServerResponse, isPrivate: boolean) {
+  async function request(req: IncomingMessage, res: ServerResponse, isTailscale: boolean) {
     const url = new URL(req.url ?? '/', 'http://localhost')
-    const path = isPrivate ? url.pathname.replace(/^\/dashboard(?=\/|$)/, '') : url.pathname
+    const path = isTailscale ? url.pathname.replace(/^\/dashboard(?=\/|$)/, '') : url.pathname
+    const isWeb = !isTailscale && web && req.headers.host === web.host
+    const live = isTailscale || Boolean(isWeb)
     res.setHeader('x-content-type-options', 'nosniff')
     res.setHeader('referrer-policy', 'no-referrer')
     res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     res.setHeader('x-frame-options', 'DENY')
-    if (isPrivate && req.headers['tailscale-user-login'] !== privateAccess?.owner)
+    if (isTailscale && req.headers['tailscale-user-login'] !== privateAccess?.owner)
       throw new DashboardError(403, 'Connect to Tailscale with the dashboard owner account.')
+    if (isWeb && !await web.allows(req.headers['cf-access-jwt-assertion']))
+      throw new DashboardError(403, 'Sign in with the dashboard owner account.')
     if (req.method === 'GET' && path === '/healthz') { res.writeHead(204).end(); return }
-    if (req.method === 'GET' && isPrivate && path === '') { res.writeHead(308, {location: '/dashboard/'}).end(); return }
+    if (req.method === 'GET' && isTailscale && path === '') { res.writeHead(308, {location: '/dashboard/'}).end(); return }
     const asset = assets.get(path)
     if (req.method === 'GET' && asset) {
       const data = await readFile(new URL(asset[0]!, directory))
@@ -115,11 +121,11 @@ export async function startDashboard({db, temporal, privateAccess}: DashboardOpt
       return
     }
     if (req.method === 'GET' && path === '/api/config') {
-      json(res, 200, {live: isPrivate, dashboard: privateAccess && privateAccess.origin + '/dashboard/'})
+      json(res, 200, {live, dashboard: web?.origin ?? (privateAccess && privateAccess.origin + '/dashboard/')})
       return
     }
-    if (!isPrivate) throw new DashboardError(404, 'Live data is available on the private dashboard.')
-    if (req.method === 'POST' && req.headers.origin !== privateAccess?.origin)
+    if (!live) throw new DashboardError(404, 'Live data is available on the private dashboard.')
+    if (req.method === 'POST' && req.headers.origin !== (isWeb ? web.origin : privateAccess?.origin))
       throw new DashboardError(403, 'Send the request from the Clungus dashboard.')
     if (req.method === 'GET' && path === '/api/overview') {
       const now = Date.now()
@@ -245,7 +251,7 @@ export async function startDashboard({db, temporal, privateAccess}: DashboardOpt
       await listen(privateServer, privateAccess.socket)
       servers.push(privateServer)
     }
-    return {close}
+    return {close, address: publicServer.address()}
   } catch (error) {
     await close()
     throw error
