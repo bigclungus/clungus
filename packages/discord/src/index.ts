@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
+import { MAX_IMAGE_UPLOAD_BYTES, imageMimeType, validateImageBytes, validImageName } from '../../core/src/image-upload.js';
 import { discoverHistoryRooms } from './discover.js';
 import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
@@ -18,6 +19,24 @@ export interface DiscordOptions {
   recovery?: RecoveryStore;
   onCard?: CardHandler;
   feedback?: {guild:string; store:FeedbackStore};
+}
+
+export interface DiscordImageAttachment {
+  name: string;
+  mimeType: string;
+  data: Buffer;
+}
+
+export function outboundMessageOptions(text: string, nonce: string, replyToId?: string,
+  attachment?: DiscordImageAttachment) {
+  return {
+    ...(text.trim() && {content: text}),
+    nonce,
+    enforceNonce: true,
+    allowedMentions: { parse: [], repliedUser: false },
+    ...(replyToId && {reply: {messageReference: replyToId, failIfNotExists: true}}),
+    ...(attachment && {files: [{ attachment: attachment.data, name: attachment.name }]}),
+  };
 }
 
 export interface PresenceActivity {
@@ -316,9 +335,18 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
         await client.rest.post(Routes.channelTyping(route.channelId), { signal: AbortSignal.timeout(3000) });
       }
     },
-    async send(route: Route, text: string, deliveryId: string, replyToId?: string): Promise<string> {
-      if (!isAllowed(route, allowed) || !deliveryId || !text.trim() || text.length > 2000) {
+    async send(route: Route, text: string, deliveryId: string, replyToId?: string,
+      attachment?: { name: string; mimeType: string; data: Buffer }): Promise<string> {
+      if (!isAllowed(route, allowed) || !deliveryId || (!text.trim() && !attachment) || text.length > 2000) {
         throw new DiscordDeliveryError('Invalid Discord route, delivery ID, or message length', false);
+      }
+      if (attachment) {
+        const mime = imageMimeType(attachment.name);
+        if (!validImageName(attachment.name) || !mime || mime !== attachment.mimeType ||
+            !Buffer.isBuffer(attachment.data) || attachment.data.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
+          throw new DiscordDeliveryError('Invalid Discord image attachment', false);
+        }
+        validateImageBytes(mime, attachment.data);
       }
       // Only this snowflake can receive this outbox item, including when a thread is unavailable.
       const channel = await client.channels.fetch(route.channelId).catch(cause => {
@@ -332,10 +360,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
       }
       const nonce = discordDeliveryNonce(route.channelId,deliveryId);
       try {
-        const sent = await channel.send({ content: text, nonce, enforceNonce: true,
-          allowedMentions: { parse: [], repliedUser: false },
-          ...(replyToId && {reply: {messageReference: replyToId, failIfNotExists: true}}),
-        });
+        const sent = await channel.send(outboundMessageOptions(text, nonce, replyToId, attachment));
         return sent.id;
       } catch (cause) {
         const rejected = cause instanceof DiscordAPIError && cause.status >= 400 && cause.status < 500 && cause.status !== 408;

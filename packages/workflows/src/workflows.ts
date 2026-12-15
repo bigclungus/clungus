@@ -32,7 +32,7 @@ import { assembleRoomPrompt, prepareRoomPrompt } from "./room-memory.js";
 import { godPrompt, hasGodPrefix, stripGodPrefix } from "./god-route.js";
 import { terminalStatusQuery, terminalStatusReport } from "./terminal-status.js";
 import { conversationWorkflowId, jobWorkflowId, type JobInput, type RoomInput, type Steering } from "./protocol.js";
-import { attachmentTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, shellTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
+import { attachmentTool, attachImageTool, chatTools, checkpointTool, discordTools, jobTools, roomMemoryTools, jobMemoryTools, replyToMessageTool, sendUpdateTool, shellTool, startRequestedJob, staySilentTool, waitForInputTool } from "./tools.js";
 
 export const wake = defineSignal("wake");
 export const steer = defineSignal<[Steering]>("steer");
@@ -647,6 +647,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
     if (allowDiscord && !finishOnly) tools = [...tools, ...discordTools];
     const allowImages = patched("discord-attachments-v1");
     if (allowImages && !finishOnly) tools = [...tools, attachmentTool];
+    const allowImageAttachments = patched("discord-outbound-image-v1");
+    if (allowImageAttachments && !finishOnly) tools = [...tools, attachImageTool];
     const quick = input.roomId.startsWith("discord:") && patched("bounded-chat-lookups-v1");
     const liveJobs = quick && !finishOnly && patched("room-job-status-v1");
     if (liveJobs) tools = [...tools,jobStatusTool,jobHistoryTool];
@@ -699,7 +701,8 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
           [messages[2]!], exchanges, tools)
       : { messages: pack([instructions, ...messages.slice(1)], exchanges), tools };
     if (turn.backgroundSources?.length===0 && !turn.foreground) prompt.tools = prompt.tools.filter(t=>t.name!=="start_job");
-    const infer=()=>model.modelStep({...prompt,...godRoute,...(managed && {round}),...(allowForeground && {foregroundRoomId:input.roomId})});
+    const infer=()=>model.modelStep({...prompt,...godRoute,...(managed && {round}),
+      ...(allowForeground && {foregroundRoomId:input.roomId}),...(allowImageAttachments && {attachmentRoomId:input.roomId})});
     let step:ModelStepResult;
     try {
       step=turn.reviewingStep ?? (turn.foreground
@@ -780,6 +783,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       continue;
     }
     let reactionOnly = false;
+    let imageReply = false;
     let sentUpdate = false;
     const startedJobs: JobInput[] = [];
     let lookups = 0;
@@ -814,6 +818,13 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
           ...(step.servedModel && {servedModel:step.servedModel}),turnCursor:batch.cursor,
           ...(source && {modelSource:{...source,toolCallId:call.id}})});
         sentUpdate = receipt.startsWith("Update queued");
+        return receipt;
+      }
+      if (allowImageAttachments && call.name === attachImageTool.name) {
+        const receipt = await history.toolStep({roomId: input.roomId, operationId: slot, name: call.name, args: call.args,
+          ...(step.servedModel && {servedModel:step.servedModel}),turnCursor:batch.cursor,
+          ...(source && {modelSource:{...source,toolCallId:call.id}})});
+        imageReply = step.calls.length === 1 && (receipt.startsWith("Attachment queued") || receipt.startsWith("Attachment was already queued"));
         return receipt;
       }
       if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args, quick);
@@ -883,7 +894,7 @@ async function chatTurn(input: RoomInput, turn: WaitingTurn, gate: Gate, forward
       }
       return readHistory(input, slot, call, quick);
     }));
-    if (reactionOnly) return "";
+    if (reactionOnly || imageReply) return "";
     if (managed && input.roomId.startsWith("discord:") && startedJobs.length && patched("discord-model-background-ack-v1"))
       return acknowledgeBackgroundWork(turn,startedJobs);
   }
@@ -1207,6 +1218,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       const nativeContext = !!memory && patched("admitted-job-context-v1");
       const allowDiscord = patched("discord-self-actions-v1");
       const allowImages = patched("discord-attachments-v1");
+      const allowImageAttachments = patched("discord-outbound-image-v1");
       let tools: ModelStepInput["tools"] = memory ? jobMemoryTools : jobTools;
       const filesAvailable = patched("job-workspace-file-tools-v1");
       if (filesAvailable) tools = [...tools,...fileTools];
@@ -1217,6 +1229,7 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
       if (threadActions) tools = [...tools,createThreadTool,jobThreadUpdateTool];
       if (allowDiscord) tools = [...tools, ...discordTools];
       if (allowImages) tools = [...tools, attachmentTool];
+      if (allowImageAttachments) tools = [...tools, attachImageTool];
       const allowUpdate = !managed && input.roomId.startsWith("discord:") && patched("discord-progress-updates-v1");
       if (allowUpdate) tools = [...tools, sendUpdateTool];
       if (legacyCheckpoints) tools = [...tools, checkpointTool];
@@ -1332,6 +1345,9 @@ export async function JobWorkflow(input: JobInput, checkpoint?: JobCheckpoint): 
           return "Checkpoint saved privately.";
         }
         if (allowUpdate && call.name === sendUpdateTool.name) {
+          return history.toolStep({roomId: input.roomId, jobId: input.jobId, operationId, name: call.name, args: call.args});
+        }
+        if (allowImageAttachments && call.name === attachImageTool.name) {
           return history.toolStep({roomId: input.roomId, jobId: input.jobId, operationId, name: call.name, args: call.args});
         }
         if (allowImages && call.name === attachmentTool.name) return openAttachment(input, call.args);

@@ -130,6 +130,9 @@ ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS update_key text;
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS served_model text;
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS model_source jsonb;
 ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS source_cursor integer;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS attachment_name text;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS attachment_mime text;
+ALTER TABLE clungus_outbox ADD COLUMN IF NOT EXISTS attachment_data bytea;
 CREATE TABLE IF NOT EXISTS clungus_turn_sources (
     room_id text NOT NULL, seq integer NOT NULL, turn_cursor integer NOT NULL,
     PRIMARY KEY (room_id,seq), FOREIGN KEY (room_id,seq) REFERENCES clungus_events ON DELETE CASCADE

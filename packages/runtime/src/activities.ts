@@ -10,6 +10,7 @@ import { InferenceCapacityError, InferenceQuotaError } from '../../harness/src/p
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { runCommand, shellToolGuide } from '../../platform/src/commands.js'
 import { runFileTool } from '../../platform/src/files.js'
+import { readWorkspaceImage } from '../../platform/src/image-upload.js'
 import { isFileTool } from '../../workflows/src/file-tools.js'
 import type { Store } from '../../storage/src/index.js'
 import type { Activities } from '../../workflows/src/activities.js'
@@ -77,6 +78,48 @@ export function activitiesFor(
       return JSON.stringify(result)
     } finally {clearInterval(heartbeat)}
   }
+  async function attachDiscordImage(roomId:string, jobId:string|undefined, operationId:string, args:Record<string,unknown>) {
+    const restriction = await shellRestriction(roomId)
+    if (restriction) return restriction
+    try {
+      await assertAllowed(control, roomId, jobId)
+    } catch (error) {
+      if (error instanceof ControlHold)
+        throw ApplicationFailure.nonRetryable(error.message, error.state === 'paused' ? 'ControlPaused' : 'ControlStopped')
+      throw error
+    }
+    const caption = args.text === undefined ? '' : args.text
+    if (typeof caption !== 'string' || caption.length > 2000 || (caption.length > 0 && !caption.trim()))
+      return 'Supply a caption of up to 2000 characters, or omit it.'
+    const { seq, messageId } = args
+    if (seq !== undefined && messageId !== undefined) return 'Choose either seq or messageId for a reply target.'
+    if (seq !== undefined && !(typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 && seq <= 2147483647))
+      return 'Use a positive room sequence number.'
+    if (messageId !== undefined && !(typeof messageId === 'string' && /^[1-9][0-9]{0,19}$/.test(messageId)))
+      return 'Use a Discord message ID string.'
+    let replyToId: string | undefined
+    if (seq !== undefined || messageId !== undefined) {
+      const resolved = await store.resolveReplyTarget(roomId, {
+        seq: seq === undefined ? undefined : seq as number,
+        messageId: messageId === undefined ? undefined : messageId as string,
+      })
+      if (!resolved) return 'No matching Discord message in this room.'
+      replyToId = resolved
+    }
+    const workspace = process.env.CLUNGUS_WORKSPACE
+    if (!workspace) return 'Workspace tools are disabled on this worker.'
+    let image
+    try {
+      image = readWorkspaceImage(workspace, args.path)
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not read the image file.'
+    }
+    const outcome = await store.queueImage(roomId, operationId, caption.trim(), image,
+      {...(replyToId && {replyToId}), ...(jobId && {jobId})})
+    return outcome === 'duplicate'
+      ? `Attachment was already queued for Discord: ${image.name}.`
+      : `Attachment queued for Discord: ${image.name} (${image.mimeType}, ${image.data.byteLength} bytes).`
+  }
   return {
     foregroundTool:({roomId,operationId,name,args,deadline})=>kind==='chat' && Number.isSafeInteger(deadline)
       ? workspaceStep(roomId,operationId,name,args,undefined,deadline) : Promise.resolve('Tool unavailable in this context.'),
@@ -108,8 +151,8 @@ export function activitiesFor(
       try {
         const { messages, images } = recentImages(input.messages)
         memory = kind === 'chat' && input.purpose ? undefined : readMemoryIndex()
-        const workspaceRoom = kind === 'job' ? input.jobRoomId : input.foregroundRoomId
-        const workspaceTools = workspaceRoom !== undefined && input.tools.some(t => t.name === 'shell' || isFileTool(t.name) || t.name === 'inspect_temporal')
+        const workspaceRoom = kind === 'job' ? input.jobRoomId : (input.foregroundRoomId ?? input.attachmentRoomId)
+        const workspaceTools = workspaceRoom !== undefined && input.tools.some(t => t.name === 'shell' || isFileTool(t.name) || t.name === 'inspect_temporal' || t.name === 'attach_image')
         const restriction = workspaceTools ? await shellRestriction(workspaceRoom) : undefined
         return await schedule(kind, ctx.cancellationSignal, async (backend, signal) => {
           admitted = Date.now()
@@ -120,11 +163,11 @@ export function activitiesFor(
           if (restriction) prefix.push({ role: 'system', content: restriction + (kind==='job'
             ? ' If the objective requires shell access, report this blocker and finish the job.'
             : ' Jobs obey the same room shell permissions. If the request requires workspace access, report the blocker.') })
-          if (kind==='chat' && workspaceTools && !restriction)
+          if (kind==='chat' && !restriction && input.tools.some(t=>t.name==='shell'||isFileTool(t.name)))
             prefix.push({role:'system',content:'Chat can use Bash and file tools in the same workspace as jobs. Start known long work as a background job. '+shellGuide})
           const layout = input.roomLayout
           const result=await inferOnBackend(backend, {
-            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && t.name !== 'inspect_temporal' && !isFileTool(t.name)) : input.tools,
+            ...input, kind, tools: restriction ? input.tools.filter(t => t.name !== 'shell' && t.name !== 'inspect_temporal' && t.name !== 'attach_image' && !isFileTool(t.name)) : input.tools,
             messages: [...prefix, ...messages],
             ...(layout && {roomLayout: {...layout, stateIndex: layout.stateIndex + prefix.length, pinnedEnd: layout.pinnedEnd + prefix.length}}),
           }, signal, async image => {
@@ -183,6 +226,9 @@ export function activitiesFor(
         if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 2000) return 'Supply an update between 1 and 2000 characters.'
         await assertAllowed(control,roomId,jobId)
         return store.queueJobThreadUpdate(roomId,jobId,operationId,args.text)
+      }
+      if (name === 'attach_image') {
+        return attachDiscordImage(roomId, jobId, operationId, args)
       }
       if (name === 'send_update') {
         if (jobId) return 'Chat handles public updates. Continue working and return the outcome to the room.'

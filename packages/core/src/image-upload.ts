@@ -1,0 +1,60 @@
+export const MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
+
+export type ImageMime = 'image/svg+xml' | 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+
+const mimes: Record<string, ImageMime> = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+}
+
+export function imageMimeType(name: string): ImageMime | undefined {
+  const extension = /\.[^.]+$/.exec(name.toLowerCase())?.[0]
+  return extension ? mimes[extension] : undefined
+}
+
+export function validImageName(name: string): boolean {
+  return typeof name === 'string' && name.length > 0 && name.length <= 200 &&
+    !/[\\/\u0000-\u001f\u007f]/.test(name)
+}
+
+export function validateImageBytes(mimeType: ImageMime, data: Buffer): void {
+  if (data.byteLength === 0) throw new Error('Image file is empty.')
+  if (data.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
+    throw new Error(`Image file exceeds the ${MAX_IMAGE_UPLOAD_BYTES / (1024 * 1024)} MiB upload limit.`)
+  }
+  const head = data.subarray(0, 12)
+  if (mimeType === 'image/png') {
+    if (data.byteLength < 8 || head.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
+      throw new Error('File content is not a PNG image.')
+    return
+  }
+  if (mimeType === 'image/jpeg') {
+    if (data.byteLength < 3 || head.subarray(0, 3).toString('hex') !== 'ffd8ff')
+      throw new Error('File content is not a JPEG image.')
+    return
+  }
+  if (mimeType === 'image/gif') {
+    if (!/^GIF8[79]a/.test(head.toString('latin1')))
+      throw new Error('File content is not a GIF image.')
+    return
+  }
+  if (mimeType === 'image/webp') {
+    if (data.byteLength < 12 || head.subarray(0, 4).toString('latin1') !== 'RIFF' ||
+        head.subarray(8, 12).toString('latin1') !== 'WEBP')
+      throw new Error('File content is not a WebP image.')
+    return
+  }
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data).replace(/^\uFEFF/, '').trim()
+  } catch {
+    throw new Error('SVG file is not valid UTF-8 text.')
+  }
+  const document = text.replace(/^(?:\s|<\?xml[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)+/i, '')
+  if (!/^<svg(?:\s|>)/i.test(document) || !(/<\/svg>\s*$/i.test(document) || /^<svg[^>]*\/>\s*$/i.test(document)))
+    throw new Error('File content is not an SVG document.')
+}

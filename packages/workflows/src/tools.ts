@@ -75,6 +75,10 @@ export const replyToMessageTool = tool("reply_to_message",
   "Finish with a native Discord reply when it helps show which message you are answering. Call alone with your full response. For multiple current human messages choose a room seq or Discord messageId. A single current human message is the default target.",
   { seq: { type: "integer" }, messageId: text, text }, ["text"]);
 
+export const attachImageTool = tool("attach_image",
+  "Attach an image file from the workspace to Discord. Supply a path inside the workspace to an SVG, PNG, JPEG, GIF or WebP file and an optional caption as text. Call alone to make the uploaded image your reply; pass text as its caption. Optionally supply seq or messageId to reply to a specific message.",
+  { path: text, text, seq: { type: "integer" }, messageId: text }, ["path"]);
+
 export const sendUpdateTool = tool("send_update",
   "Post a brief progress message in this Discord room during a longer task. Announce actions such as creating a thread or starting a job only after the tool confirms them. Follow up when you have a new result.",
   { text }, ["text"]);

@@ -21,7 +21,7 @@ export interface Activities {
   }>;
   finishTurn(input: RoomInput & { cursor: number; text: string; replyToId?: string; servedModel?:string; sources?:number[]; modelSource?:ChatModelSource }): Promise<void>;
   resolveReplyTarget(roomId: string, target: {seq?: number; messageId?: string}): Promise<string | null>;
-  modelStep(input: ModelStepInput & { jobRoomId?: string; foregroundRoomId?: string }): Promise<ModelStepResult>;
+  modelStep(input: ModelStepInput & { jobRoomId?: string; foregroundRoomId?: string; attachmentRoomId?: string }): Promise<ModelStepResult>;
   toolStep(input: RoomInput & {
     servedModel?:string;
     modelSource?:ChatModelSource;
