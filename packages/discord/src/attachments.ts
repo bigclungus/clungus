@@ -2,6 +2,7 @@ import { Routes, type REST } from 'discord.js'
 import { Buffer } from 'node:buffer'
 
 const maxBytes = 8 * 1024 * 1024
+const maxSide = 2048
 const formats = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 const snowflake = /^[1-9]\d{0,19}$/
 
@@ -38,14 +39,24 @@ export async function discordAttachment(rest: Pick<REST, 'get'>, channelId: stri
     if (!Number.isSafeInteger(upload.size) || upload.size < 0 || upload.size > maxBytes) throw new Error('Text attachment exceeds the 8 MiB limit.')
     return {kind:'text' as const, channelId, id:upload.id, name:upload.filename, size:upload.size, url:upload.url}
   }
-  if (!(upload.size > 0 && upload.size <= maxBytes) || !upload.width || !upload.height || upload.width * upload.height > 32_000_000) {
-    throw new Error('Image exceeds the limit of 8 MiB or 32 megapixels.')
+  const {width, height} = upload
+  if (typeof upload.size !== 'number' || !Number.isSafeInteger(upload.size) || upload.size <= 0 ||
+      typeof width !== 'number' || !Number.isSafeInteger(width) || width <= 0 ||
+      typeof height !== 'number' || !Number.isSafeInteger(height) || height <= 0) {
+    throw new Error('Image is missing its size or dimensions.')
   }
-  const transcode = upload.content_type === 'image/webp'
+  // Discord's media proxy can scale and transcode the original on the way out,
+  // so an oversized upload is resized before download instead of rejected.
+  const side = upload.size > maxBytes ? Math.min(maxSide, 1024) : maxSide
+  const scale = Math.min(1, side / Math.max(width, height))
+  const resize = upload.content_type === 'image/webp' || upload.size > maxBytes || scale < 1
+  const png = upload.content_type === 'image/png' || upload.content_type === 'image/webp'
   return {
-    kind:'image' as const, channelId, id: upload.id, name: upload.filename, mimeType: transcode ? 'image/png' : upload.content_type!,
-    size: transcode ? undefined : upload.size, url: transcode ? upload.proxy_url : upload.url,
-    width: upload.width, height: upload.height,
+    kind:'image' as const, channelId, id: upload.id, name: upload.filename,
+    mimeType: resize ? (png ? 'image/png' : 'image/jpeg') : upload.content_type!,
+    size: resize ? undefined : upload.size, url: resize ? upload.proxy_url : upload.url,
+    width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)),
+    scaled: scale < 1,
   }
 }
 
@@ -61,12 +72,12 @@ function attachmentUrl(upload: Attachment) {
     throw new Error('Attachment has an unexpected Discord CDN address.')
   }
   if (proxy && upload.kind === 'image') {
-    url.searchParams.set('format', 'png')
-    url.searchParams.set('quality', 'lossless')
-    const scale = 2048 / Math.max(upload.width, upload.height)
-    if (scale < 1) {
-      url.searchParams.set('width', String(Math.max(1, Math.floor(upload.width * scale))))
-      url.searchParams.set('height', String(Math.max(1, Math.floor(upload.height * scale))))
+    const format = upload.mimeType === 'image/png' ? 'png' : 'jpeg'
+    url.searchParams.set('format', format)
+    if (format === 'png') url.searchParams.set('quality', 'lossless')
+    if (upload.scaled) {
+      url.searchParams.set('width', String(upload.width))
+      url.searchParams.set('height', String(upload.height))
     }
   }
   return url
