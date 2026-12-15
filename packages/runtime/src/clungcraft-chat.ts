@@ -2,6 +2,7 @@ import type { Client } from '@temporalio/client'
 import type { Pool } from 'pg'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { ids } from './services.js'
+import { craftAgenda } from './clungcraft-agenda.js'
 
 // Neither an admitted parent channel nor a shared memory group grants access.
 export function craftChatEnabled(roomId: string): boolean {
@@ -59,6 +60,7 @@ function status(view: Fields) {
   return JSON.stringify({
     at: short(view.at), status: short(view.status), turn: short(view.turn),
     goal: short(view.goal, 300), currentGoal: short(view.currentGoal, 300), queuedGoal: short(view.queuedGoal, 300),
+    ...craftAgenda(view),
     target: target && { item: short(target.item), have: short(target.have), count: short(target.count) },
     world: world && {
       pos: Array.isArray(world.pos) && world.pos.every(Number.isFinite) ? world.pos.slice(0, 3) : undefined,

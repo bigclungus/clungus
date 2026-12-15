@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
+import { craftAgenda } from './clungcraft-agenda.js'
 
 export interface WatchConfig { url:string; channelIds:string[] }
 
@@ -33,6 +34,7 @@ function snapshot(data:Buffer) {
   const display=(action:Record<string,unknown>)=>fields(action,'turn','index','label','status')
   return Buffer.from(JSON.stringify({
     ...fields(state,'version','runId','seq','at','status','goal','currentGoal','turn'),
+    ...craftAgenda(state),
     target:typeof target?.item==='string' ? fields(target,'item','count','have') : undefined,
     inference:inference && fields(inference,'input','output','elapsedMs'),
     world:world && fields(world,'hp','food','oxygen','time'),

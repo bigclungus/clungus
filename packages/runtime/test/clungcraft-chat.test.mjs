@@ -151,3 +151,37 @@ test('no source, operator holds and transport errors fail closed without leaking
   assert.match(receipt, /uncertain/)
   assert.doesNotMatch(receipt, /private/)
 })
+
+test('status keeps the immediate objective distinct from a bounded, sanitized mission checklist', async t => {
+  const snapshot = {goal: 'Build a house', currentGoal: 'Eat bread', objective: ' Take\n  cover ',
+    checklist: [
+      {label: ' Gather   logs ', status: 'done', command: 'private'},
+      {label: 'Make a door', status: 'blocked', error: 'private'},
+      {label: 'Place walls', status: 'active'},
+      {label: 'Roof', status: 'pending'},
+      {label: 'private', status: 'unknown'}, {label: {private: true}, status: 'active'},
+      {label: '\n', status: 'pending'}, null,
+    ],
+  }
+  const {call} = worker(t, {source: {content: 'What is the plan?'}, snapshot})
+  const read = async () => JSON.parse(await call({action: 'status'}))
+  const result = await read()
+  assert.equal(result.goal, snapshot.goal)
+  assert.equal(result.currentGoal, snapshot.currentGoal)
+  assert.equal(result.objective, 'Take cover')
+  assert.deepEqual(result.checklist, [
+    {label: 'Gather logs', status: 'done'}, {label: 'Make a door', status: 'blocked'},
+    {label: 'Place walls', status: 'active'}, {label: 'Roof', status: 'pending'},
+  ])
+  snapshot.objective = 'x'.repeat(5000)
+  snapshot.checklist = Array(30).fill({label: 'y'.repeat(5000), status: 'pending'})
+  const bounded = await read()
+  assert.equal(bounded.objective.length, 180)
+  assert.equal(bounded.checklist.length, 8)
+  assert.equal(bounded.checklist[0].label.length, 80)
+  delete snapshot.objective
+  delete snapshot.checklist
+  const legacy = await read()
+  assert.equal(legacy.objective, undefined)
+  assert.equal(legacy.checklist, undefined)
+})

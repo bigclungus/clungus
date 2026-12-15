@@ -9,7 +9,8 @@ const template=`
         <header><span id="mission-status"></span><span id="turn"></span></header>
         <h1 id="mission"></h1>
         <div class="target"><span></span><progress aria-label="Items gathered"></progress></div>
-        <div class="goal"><h2>Current goal</h2><strong id="subgoal"></strong></div>
+        <div class="goal"><h2 id="goal-label"></h2><strong id="subgoal"></strong><p id="focus"></p></div>
+        <details class="agenda" open><summary>Plan <span id="plan-count"></span></summary><ol id="checklist"></ol></details>
         <div class="queue"><h2>Action queue</h2><ol id="queue"></ol></div>
         <div class="history"><h2>Recent</h2><ol id="recent"></ol></div>
       </aside>
@@ -23,7 +24,7 @@ const template=`
     </div>
   </div>`
 
-const states={queued:'Queued',running:'Running',succeeded:'Done',failed:'Failed',skipped:'Skipped',unknown:'Unknown'}
+const states={done:'Done',active:'Active',pending:'Pending',blocked:'Blocked',queued:'Queued',running:'Running',succeeded:'Done',failed:'Failed',skipped:'Skipped',unknown:'Unknown'}
 const terminal=new Set(['stopped','completed','paused','error'])
 
 function rows(list,actions) {
@@ -42,7 +43,7 @@ function rows(list,actions) {
 
 function render(root,state) {
   const get=id=>root.querySelector('#'+id)
-  const {goal,currentGoal,actions,recent,world,target,inference,status}=state
+  const {goal,currentGoal,objective,checklist=[],actions,recent,world,target,inference,status}=state
   get('mission-status').textContent=!terminal.has(status) && Date.now()-Date.parse(state.at)>75000 ? 'Stale' : status
   get('turn').textContent='Turn '+state.turn
   get('mission').textContent=goal
@@ -53,8 +54,15 @@ function render(root,state) {
     indicator.lastElementChild.max=target.count
     indicator.lastElementChild.value=target.have
   }
-  get('subgoal').parentElement.hidden=!currentGoal || currentGoal===goal
-  get('subgoal').textContent=currentGoal
+  const purpose=objective && objective!==goal ? objective : undefined
+  const focus=currentGoal && currentGoal!==goal && currentGoal!==purpose ? currentGoal : undefined
+  get('subgoal').parentElement.hidden=!purpose && !focus
+  get('goal-label').textContent=purpose ? 'Objective' : 'Current goal'
+  get('subgoal').textContent=purpose || focus || ''
+  get('focus').hidden=!purpose || !focus
+  get('focus').textContent=purpose && focus ? 'Now · '+focus : ''
+  get('plan-count').textContent=checklist.filter(step=>step.status==='done').length+' / '+checklist.length
+  rows(get('checklist'),checklist)
   rows(get('queue'),actions)
   rows(get('recent'),recent.filter(a=>!actions.some(b=>a.turn===b.turn && a.index===b.index)).slice(0,2))
   get('vitals').hidden=!world

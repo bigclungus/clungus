@@ -37,6 +37,10 @@ test('only authorized viewers receive the camera and the display fields of the c
     hits.push({url:req.url,authorization:req.headers.authorization,cookie:req.headers.cookie})
     if(req.url==='/state') return res.end(JSON.stringify({
       version:1,runId:'mission',seq:1,goal:'Make a pickaxe',world:{hp:18,pos:[0,0,0]},
+      objective:'  Escape\n the cave ',
+      checklist:[{label:'Gather stone',status:'done',command:'private command'},
+        {label:'   Reach  daylight',status:'active',details:{private:true}},
+        {label:'Secret',status:'private'},null,{label:{private:true},status:'pending'}],
       recent:[],actions:[{index:0,turn:1,label:'Go to base',command:'go 0 0 0',status:'running'}],
       private:'filtered field',
     }))
@@ -90,6 +94,8 @@ test('only authorized viewers receive the camera and the display fields of the c
   assert.deepEqual(hits,[])
   const state=await (await get(address+'state',session)).json()
   assert.equal(state.goal,'Make a pickaxe')
+  assert.equal(state.objective,'Escape the cave')
+  assert.deepEqual(state.checklist,[{label:'Gather stone',status:'done'},{label:'Reach daylight',status:'active'}])
   assert.equal(state.private,undefined)
   assert.equal(state.actions[0].command,undefined)
   assert.deepEqual(state.world,{hp:18})
