@@ -1,3 +1,5 @@
+import { personaByteLimit } from '../../core/src/persona.js'
+
 function tool(
   name: string,
   description: string,
@@ -40,7 +42,7 @@ const recall = [
 
 export const roomMemoryTools = [
   ...recall, ...chatTools.slice(history.length),
-  tool("edit_persona", "Replace Clungus's shared voice notes. Use the displayed revision and keep the document within 1200 UTF-8 bytes. An empty text clears it.", { expectedRevision: text, text }, ["expectedRevision", "text"]),
+  tool("edit_persona", `Replace Clungus's shared voice notes. Use the displayed revision and keep the document within ${personaByteLimit} UTF-8 bytes. An empty text clears it.`, { expectedRevision: text, text }, ["expectedRevision", "text"]),
 ];
 export const jobMemoryTools = [...recall, ...jobTools.slice(history.length)];
 

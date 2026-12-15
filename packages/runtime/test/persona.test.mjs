@@ -42,7 +42,7 @@ test('concurrent chat and dream edits, durable retry, and a manual voice edit', 
   assert.equal(voice.role, 'user');
   assert.equal(JSON.parse(voice.content).text, fresh.text);
   await assert.rejects(editPersona({ ...edits[winner], text: 'different request' }), /already belongs/);
-  await assert.rejects(editPersona({ operationId: 'oversized', expectedRevision: fresh.revision, text: '🐈'.repeat(301) }), /1200/);
+  await assert.rejects(editPersona({ operationId: 'oversized', expectedRevision: fresh.revision, text: '🐈'.repeat(2049) }), /8192/);
 
   // Simulate a worker dying after its durable intent but before recording completion.
   const db = new DatabaseSync(path + '.edits.sqlite');
@@ -51,6 +51,9 @@ test('concurrent chat and dream edits, durable retry, and a manual voice edit', 
   const repair = await editPersona({ operationId: 'lost', expectedRevision: fresh.revision, text: 'Recovered voice.' });
   assert.equal(repair.status, 'applied');
   assert.equal(await readFile(path, 'utf8'), 'Recovered voice.');
-  await writeFile(path, 'x'.repeat(1201));
-  assert.deepEqual(await readPersona(), { revision: 'oversize', text: 'x'.repeat(1200) });
+  const full = '🐈'.repeat(2048);
+  await editPersona({ operationId: 'full', expectedRevision: repair.revision, text: full });
+  assert.equal(JSON.parse(personaMessages(await readPersona())[1].content).text, full);
+  await writeFile(path, 'x'.repeat(8193));
+  assert.deepEqual(await readPersona(), { revision: 'oversize', text: 'x'.repeat(8192) });
 });

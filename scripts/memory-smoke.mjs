@@ -258,8 +258,8 @@ try {
   }
   for (const source of [parent, origin]) assert.equal(await store.isSharedPersonaSource(room(source)), true);
   const invalidEdit = await activities.toolStep({roomId: room(parent), name: "edit_persona", operationId: "too-long",
-    args: {expectedRevision: applied.revision, text: "snow".repeat(400)}});
-  assert.match(invalidEdit, /1200 UTF-8 bytes/);
+    args: {expectedRevision: applied.revision, text: "snow".repeat(2049)}});
+  assert.match(invalidEdit, /8192 UTF-8 bytes/);
   // Review twice with the same logical window, then with a distinct overlapping window.
   // Actual dream reviewer/model transport, transaction and outbox run in all three.
   await ingest(dreamWindow, dreamAnchor);

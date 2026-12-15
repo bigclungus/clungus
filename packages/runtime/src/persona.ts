@@ -3,9 +3,9 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, rmSync
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { HarnessMessage } from '../../harness/src/index.js'
+import { personaByteLimit as limit } from '../../core/src/persona.js'
 import { memoryMessages, type MemorySnapshot } from './memory.js'
 
-const limit = 1200
 export interface PersonaSnapshot { revision: string; text: string }
 export interface PersonaEdit { operationId: string; expectedRevision: string; text: string }
 export interface PersonaResult extends PersonaSnapshot { status: 'applied' | 'conflict' }
@@ -65,7 +65,7 @@ export function personaMessages(persona: PersonaSnapshot, route?: {endpoint: str
     'When someone asks you to change how you sound and edit_persona is available, apply the edit before acknowledging it. ' +
     'For other edits, use lasting changes in how you usually speak with the group. ' +
     'Use your own ordinary phrasing and short, representative examples when helpful. Keep private details, room-specific jokes, tasks and rules in their original conversations. ' +
-    'Send the current revision and the complete revised voice, up to 1200 UTF-8 bytes. On conflict, read the updated voice before deciding whether an edit still belongs.'
+    `Send the current revision and the complete revised voice, up to ${limit} UTF-8 bytes. On conflict, read the updated voice before deciding whether an edit still belongs.`
   return [
     { role: 'system', content: identity + (route && !job
       ? ' Current inference route: ' + JSON.stringify(route) + '. If asked, distinguish the requested model from the model actually selected upstream. "auto" delegates that choice to the router.'
@@ -101,7 +101,7 @@ export async function editPersona(edit: PersonaEdit): Promise<PersonaResult> {
       typeof edit.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(edit.expectedRevision) ||
       typeof edit.text !== 'string' || Buffer.byteLength(edit.text) > limit || edit.text.includes('\0') ||
       Buffer.from(edit.text).toString('utf8') !== edit.text) {
-    throw new PersonaInputError('Supply a current editable revision and a voice document of at most 1200 UTF-8 bytes.')
+    throw new PersonaInputError(`Supply a current editable revision and a voice document of at most ${limit} UTF-8 bytes.`)
   }
   const path = pathToPersona()
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
