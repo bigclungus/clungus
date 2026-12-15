@@ -5,6 +5,8 @@ export interface DashboardAccessConfig {
   team: string
   audience: string
   email: string
+  // Enable only when the dashboard Access app restricts Pocket ID group membership.
+  allowInvited?: boolean
 }
 
 function decode(part: string): Record<string, unknown> {
@@ -57,7 +59,8 @@ export function dashboardAccess(config: DashboardAccessConfig) {
       if (alg !== 'RS256' || typeof kid !== 'string' || iss !== team || !Array.isArray(aud) || !aud.includes(audience) ||
           typeof exp !== 'number' || !Number.isFinite(exp) || exp <= now ||
           (nbf !== undefined && (typeof nbf !== 'number' || !Number.isFinite(nbf) || nbf > now)) ||
-          typeof identity !== 'string' || identity.toLowerCase() !== email.toLowerCase() || !sub || typeof sub !== 'string') return false
+          typeof identity !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(identity) ||
+          (!config.allowInvited && identity.toLowerCase() !== email.toLowerCase()) || !sub || typeof sub !== 'string') return false
       const key = (await accessKeys()).get(kid)
       return !!key && verify('RSA-SHA256', Buffer.from(headerPart + '.' + claimsPart), key, Buffer.from(signature, 'base64url'))
     } catch { return false }

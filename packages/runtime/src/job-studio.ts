@@ -111,7 +111,7 @@ export async function startDashboard({db, temporal, privateAccess, webAccess}: D
     if (isTailscale && req.headers['tailscale-user-login'] !== privateAccess?.owner)
       throw new DashboardError(403, 'Connect to Tailscale with the dashboard owner account.')
     if (isWeb && !await web.allows(req.headers['cf-access-jwt-assertion']))
-      throw new DashboardError(403, 'Sign in with the dashboard owner account.')
+      throw new DashboardError(403, 'Sign in to the dashboard with Pocket ID.')
     if (req.method === 'GET' && path === '/healthz') { res.writeHead(204).end(); return }
     if (req.method === 'GET' && isTailscale && path === '') { res.writeHead(308, {location: '/dashboard/'}).end(); return }
     const asset = assets.get(path)

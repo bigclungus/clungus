@@ -8,6 +8,7 @@ import { applyDiscordAction, type DiscordAction } from './actions.js';
 import { discordAttachment } from './attachments.js';
 import { discordJobCards, type CardHandler } from './job-cards.js';
 import { feedbackInteractions, registerFeedback } from './feedback.js';
+import { dashboardInvites, prepareDashboardInvite } from './dashboard-invite.js';
 import type { FeedbackStore } from '../../core/src/feedback.js';
 import { recoverHistory, type RecoveryStore } from './history.js';
 
@@ -19,6 +20,7 @@ export interface DiscordOptions {
   recovery?: RecoveryStore;
   onCard?: CardHandler;
   feedback?: {guild:string; store:FeedbackStore};
+  dashboardInvite?: Parameters<typeof dashboardInvites>[1];
 }
 
 export interface DiscordImageAttachment {
@@ -122,7 +124,7 @@ export function incoming(message: Message, allowed: Set<string>, botId: string |
   };
 }
 
-export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, feedback }: DiscordOptions) {
+export async function startDiscord({ token, channelIds, onMessage, onDelivery, recovery, onCard, feedback, dashboardInvite }: DiscordOptions) {
   const allowed = new Set(channelIds);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent,
@@ -258,13 +260,21 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   const cards = discordJobCards(client,verifyRoute,onCard);
   const onFeedback=feedback && feedbackInteractions(client,feedback.guild,allowed,feedback.store);
   if (onFeedback) client.on(Events.InteractionCreate,onFeedback);
-  const register=async () => {
-    if (!feedback) return;
+  const invites = dashboardInvite && dashboardInvites(client, dashboardInvite);
+  const onInvite = (interaction: Parameters<NonNullable<typeof invites>['interact']>[0]) => {
+    void invites?.interact(interaction).catch(() => console.warn('Discord dashboard invite interaction failed'));
+  };
+  if (invites) client.on(Events.InteractionCreate, onInvite);
+  async function registerCommand(name: string, operation: () => Promise<void>) {
     while (!stopping.signal.aborted) {
-      try { await registerFeedback(client,feedback.guild); return; }
-      catch { console.warn('Discord feedback registration deferred'); }
+      try { await operation(); console.info('Discord command registered', name); return; }
+      catch { console.warn('Discord command registration deferred', name); }
       await delay(30000,undefined,{signal:stopping.signal}).catch(()=>{});
     }
+  }
+  const register = () => {
+    if (feedback) void registerCommand('Clungus feedback', () => registerFeedback(client, feedback.guild));
+    if (invites) void registerCommand('clungus-invite', invites.register);
   };
   client.once(Events.ClientReady,register);
   try {
@@ -290,6 +300,8 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
   }
   return {
     publishCard:cards.publish,
+    prepareDashboardInvite: (guildId: string, recipientId: string, signal: AbortSignal) =>
+      prepareDashboardInvite(client, guildId, recipientId, signal),
     async createThread(route: Route, anchor: string, name: string, check: () => Promise<void>, signal: AbortSignal): Promise<Route> {
       const parent = await verifyRoute(route);
       await check();
@@ -371,6 +383,7 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
       cards.close();
       client.off(Events.ClientReady,register);
       if (onFeedback) client.off(Events.InteractionCreate,onFeedback);
+      if (invites) client.off(Events.InteractionCreate,onInvite);
       client.off(Events.MessageCreate, receive);
       clearInterval(timer);
       stopping.abort();

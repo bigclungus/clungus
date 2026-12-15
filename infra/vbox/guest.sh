@@ -482,7 +482,8 @@ DynamicUser=yes
 RuntimeDirectory=clungus-dashboard
 RuntimeDirectoryMode=0700
 EnvironmentFile=-$cfg/dashboard.env
-EnvironmentFile=-$data/private/apps-tunnel/dashboard-access.env"
+EnvironmentFile=-$data/private/apps-tunnel/dashboard-access.env
+EnvironmentFile=-$data/private/apps-tunnel/dashboard-invite.env"
   fi
   cat >"$units/clungus-$role.service" <<EOF
 [Unit]

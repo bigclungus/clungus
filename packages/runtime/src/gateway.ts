@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { Client, Connection } from '@temporalio/client'
+import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
 import { Context } from '@temporalio/activity'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import type { DiscordActionActivities } from '../../discord/src/actions.js'
@@ -11,6 +11,9 @@ import { jobCardsService } from './job-cards.js'
 import { startDashboard } from './job-studio.js'
 import { feedbackStore } from '../../storage/src/feedback.js'
 import { address, ids, namespace, openServices } from './services.js'
+import { dashboardInviteWorkflowId } from '../../core/src/dashboard-invite.js'
+import { dashboardInviteActivity, inviteConfig, signDashboardInvite } from './dashboard-invite.js'
+import type { InviteDashboardUser } from './dashboard-invite-workflow.js'
 
 async function main() {
   const token = process.env.DISCORD_TOKEN
@@ -35,16 +38,31 @@ async function main() {
     const team = process.env.CLUNGUS_DASHBOARD_ACCESS_TEAM
     const audience = process.env.CLUNGUS_DASHBOARD_ACCESS_AUDIENCE
     const email = process.env.CLUNGUS_DASHBOARD_ACCESS_EMAIL
+    const allowInvited = process.env.CLUNGUS_DASHBOARD_ACCESS_ALLOW_INVITED === 'true'
+    const invite = inviteConfig(process.env)
     if (webOrigin && (!team || !audience || !email)) throw new Error('Configure Cloudflare Access for the dashboard domain.')
     const cards = jobCardsService(services.control, services.store, client, channelIds)
     discord = await startDiscord({ token, channelIds, recovery: services.store,
       ...(process.env.CLUNGUS_FEEDBACK_GUILD_ID && {feedback:{guild:process.env.CLUNGUS_FEEDBACK_GUILD_ID,store:feedbackStore(services.control)}}),
+      ...(invite && {dashboardInvite: {guildId: invite.guildId, ownerId: invite.ownerId, async start(target) {
+        const workflowId = dashboardInviteWorkflowId(target.interactionId)
+        try {
+          const handle = await client.workflow.start<typeof InviteDashboardUser>('InviteDashboardUser', {
+            workflowId, taskQueue:'clungus-jobs', workflowIdReusePolicy:'REJECT_DUPLICATE',
+            workflowExecutionTimeout:'3 minutes', args:[signDashboardInvite(target, token)],
+          })
+          return await handle.result()
+        } catch (error) {
+          if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error
+          return client.workflow.getHandle<typeof InviteDashboardUser>(workflowId).result()
+        }
+      }}}),
       onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
     dashboard = await startDashboard({db: services.control, temporal: client,
       privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined,
-      webAccess: webOrigin && team && audience && email ? {origin: webOrigin, team, audience, email} : undefined})
+      webAccess: webOrigin && team && audience && email ? {origin: webOrigin, team, audience, email, allowInvited} : undefined})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord
     const actions: DiscordActionActivities = {
       async createDiscordThread({roomId, seq, name, jobId}) {
@@ -82,7 +100,9 @@ async function main() {
       openDiscordImage: attachmentActivity(services.control,findAttachment),
     }
     actionConnection = await NativeConnection.connect({ address })
-    const actionWorker = await Worker.create({ connection: actionConnection, namespace, taskQueue: 'clungus-discord', activities: actions })
+    const actionWorker = await Worker.create({ connection: actionConnection, namespace, taskQueue: 'clungus-discord',
+      activities: {...actions, ...(invite && {deliverDashboardInvite: dashboardInviteActivity(invite, token,
+        {prepare: discord.prepareDashboardInvite}, roomId => assertAllowed(services.control, roomId))})} })
     const check = (roomId: string) => assertAllowed(services.control, roomId)
     async function drain(kind: 'wake' | 'send') {
       while (!stopping) {

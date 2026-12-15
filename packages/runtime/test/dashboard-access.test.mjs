@@ -28,10 +28,12 @@ test('the domain dashboard requires a valid owner token and the mutation origin'
   const db = {query: async () => ({rows: []})}
   const temporal = {schedule: {getHandle: () => ({pause: async () => {pauses++}})}, withDeadline: async (_, callback) => callback()}
   const server = await startDashboard({db, temporal, webAccess: {origin, team, audience, email}}, 0)
+  const invited = await startDashboard({db, temporal, webAccess: {origin, team, audience, email, allowInvited: true}}, 0)
   t.after(() => server.close())
+  t.after(() => invited.close())
   const {port} = server.address
-  const call = (host, path, jwt, mutationOrigin) => new Promise((resolve, reject) => {
-    const req = request({hostname: '127.0.0.1', port, path, method: mutationOrigin ? 'POST' : 'GET',
+  const call = (host, path, jwt, mutationOrigin, targetPort = port) => new Promise((resolve, reject) => {
+    const req = request({hostname: '127.0.0.1', port: targetPort, path, method: mutationOrigin ? 'POST' : 'GET',
       headers: {host, ...(jwt && {'cf-access-jwt-assertion': jwt}), 'tailscale-user-login': email,
         ...(mutationOrigin && {origin: mutationOrigin, 'content-type': 'application/json'})}}, res => {
       res.resume()
@@ -50,5 +52,9 @@ test('the domain dashboard requires a valid owner token and the mutation origin'
   assert.equal(await call(host, '/api/jobs', token()), 200)
   assert.equal(await call(host, '/api/dreams', token(), 'https://apps.clung.us'), 403)
   assert.equal(await call(host, '/api/dreams', token(), origin), 200)
-  assert.equal(pauses, 1)
+  const friend = {sub:'friend', email:'friend@example.com'}
+  assert.equal(await call(host, '/api/jobs', token(friend), undefined, invited.address.port), 200)
+  assert.equal(await call(host, '/api/jobs', token({...friend, aud:['other']}), undefined, invited.address.port), 403)
+  assert.equal(await call(host, '/api/dreams', token(friend), origin, invited.address.port), 200)
+  assert.equal(pauses, 2)
 })
