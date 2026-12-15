@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, Routes, type Message } from 'discord.js';
+import { ActivityType, ChannelType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageReferenceType, MessageType, Partials, PermissionFlagsBits, Routes, type Message } from 'discord.js';
 import type { InboundMessage, Route } from '../../core/src/types.js';
 import { discordDeliveryNonce } from '../../core/src/discord-nonce.js';
 import { MAX_IMAGE_UPLOAD_BYTES, imageMimeType, validateImageBytes, validImageName } from '../../core/src/image-upload.js';
@@ -293,6 +293,19 @@ export async function startDiscord({ token, channelIds, onMessage, onDelivery, r
     return channel;
   }
   return {
+    applicationId: client.application?.id ?? client.user?.id,
+    async canWatch(channelId:string, guildId:string, userId:string) {
+      if (!allowed.has(channelId)) return false;
+      const channel = await client.channels.fetch(channelId, {force:true});
+      if (!channel || !('guild' in channel) || channel.guildId !== guildId || !channel.isTextBased()) return false;
+      const member = await channel.guild.members.fetch({user:userId,force:true,cache:false});
+      const permissions = channel.permissionsFor(member);
+      if (!permissions?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) return false;
+      if (channel.isVoiceBased() && !permissions.has(PermissionFlagsBits.Connect)) return false;
+      if (channel.type === ChannelType.PrivateThread && !permissions.has(PermissionFlagsBits.ManageThreads))
+        await channel.members.fetch({member:userId,force:true,cache:false});
+      return true;
+    },
     publishCard:cards.publish,
     prepareDashboardInvite: (guildId: string, recipientId: string, signal: AbortSignal) =>
       prepareDashboardInvite(client, guildId, recipientId, signal),

@@ -8,6 +8,9 @@ await mkdir(dest,{recursive:true})
 await Promise.all([
   copyFile(new URL('index.html',src),new URL('index.html',dest)),
   copyFile(new URL('studio.css',src),new URL('studio.css',dest)),
-  build({entryPoints:[fileURLToPath(new URL('studio.mjs',src))],outfile:fileURLToPath(new URL('studio.js',dest)),
+  copyFile(new URL('watch.html',src),new URL('watch.html',dest)),
+  copyFile(new URL('watch.css',src),new URL('watch.css',dest)),
+  build({entryPoints:{studio:fileURLToPath(new URL('studio.mjs',src)),watch:fileURLToPath(new URL('activity.mjs',src))},
+    outdir:fileURLToPath(dest),
     bundle:true,platform:'browser',target:'es2022',format:'esm',minify:true,legalComments:'eof'}),
 ])

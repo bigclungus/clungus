@@ -7,13 +7,14 @@ import type { Route } from '../../core/src/types.js'
 import { readLivePools } from '../../harness/src/backends.js'
 import { assertAllowed, ControlHold } from '../../operator/src/control.js'
 import { jobWorkflowId } from '../../workflows/src/protocol.js'
+import { watchActivity, type WatchActivity } from './clungcraft-watch.js'
 import { jobCardHistory } from './job-history.js'
 import { dashboardAccess, type DashboardAccessConfig } from './dashboard-access.js'
 import type { ManageMemories } from './memory-manage-workflow.js'
 import type { MemoryManageRequest, MemoryManageResult } from './memory.js'
 
 type Job = { id: string; room: string; route: Route; objective: string; status: string; detail: string; updatedAt: Date; stopping: boolean }
-type DashboardOptions = { db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string }; webAccess?: DashboardAccessConfig; memories?: (request: MemoryManageRequest) => Promise<MemoryManageResult> }
+type DashboardOptions = { watch?: WatchActivity; db: Pool; temporal: Client; privateAccess?: { origin: string; owner: string; socket: string }; webAccess?: DashboardAccessConfig; memories?: (request: MemoryManageRequest) => Promise<MemoryManageResult> }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const snowflake = /^[1-9]\d{16,19}$/
@@ -26,17 +27,20 @@ const assets = new Map([
 const assetVersion = (content: Buffer) => createHash('sha256').update(content).digest('hex').slice(0, 12)
 // Cloudflare caches the unversioned assets for hours past a deploy. Version the references in the
 // no-cache HTML so a browser asks for fresh script and stylesheet URLs after each build.
-let versionedIndex: Promise<string> | undefined
-function dashboardIndex() {
-  versionedIndex ??= Promise.all([
-    readFile(new URL('index.html', directory), 'utf8'),
-    readFile(new URL('studio.css', directory)),
-    readFile(new URL('studio.js', directory)),
+const versionedIndex = new Map<string,Promise<string>>()
+function dashboardIndex(name: 'studio' | 'watch' = 'studio') {
+  const prior = versionedIndex.get(name)
+  if (prior) return prior
+  const index = Promise.all([
+    readFile(new URL(name === 'studio' ? 'index.html' : 'watch.html', directory), 'utf8'),
+    readFile(new URL(name + '.css', directory)),
+    readFile(new URL(name + '.js', directory)),
   ]).then(([html, css, script]) => html
-    .replace('./studio.css', `./studio.css?v=${assetVersion(css)}`)
-    .replace('./studio.js', `./studio.js?v=${assetVersion(script)}`))
-    .catch(error => { versionedIndex = undefined; throw error })
-  return versionedIndex
+    .replace('./' + name + '.css', './' + name + '.css?v=' + assetVersion(css))
+    .replace('./' + name + '.js', './' + name + '.js?v=' + assetVersion(script)))
+    .catch(error => { versionedIndex.delete(name); throw error })
+  versionedIndex.set(name, index)
+  return index
 }
 const jobsSql = `SELECT j.job_id AS id,j.room_id AS room,r.route,j.objective,j.status,j.detail,
   j.updated_at AS "updatedAt",coalesce(c.stopping,false) AS stopping FROM clungus_jobs j
@@ -107,11 +111,12 @@ function listen(server: Server, address: string | number) {
   })
 }
 
-export async function startDashboard({db, temporal, privateAccess, webAccess, memories}: DashboardOptions, port = 18781) {
+export async function startDashboard({db, temporal, privateAccess, webAccess, memories, watch}: DashboardOptions, port = 18781) {
   if (privateAccess && (URL.parse(privateAccess.origin)?.origin !== privateAccess.origin ||
       !privateAccess.origin.startsWith('https://') || !privateAccess.owner.trim())) {
     throw new Error('Set the Clungus dashboard HTTPS origin and Tailscale owner login.')
   }
+  const activity = watchActivity(watch)
   const web = webAccess && dashboardAccess(webAccess)
   const manageMemories = memories ?? (async (request: MemoryManageRequest) => {
     const handle = await temporal.workflow.start<typeof ManageMemories>('ManageMemories', {
@@ -139,6 +144,38 @@ export async function startDashboard({db, temporal, privateAccess, webAccess, me
       throw new DashboardError(403, 'Sign in to the dashboard with Pocket ID.')
     if (req.method === 'GET' && path === '/healthz') { res.writeHead(204).end(); return }
     if (req.method === 'GET' && isTailscale && path === '') { res.writeHead(308, {location: '/dashboard/'}).end(); return }
+    // An Activity has its own entry point and read-only sessions. Never use
+    // Discord authorization to admit a viewer to either operator dashboard.
+    if (!live && activity) {
+      if (req.method === 'GET' && path === '/' && url.searchParams.has('frame_id') && url.searchParams.get('preview') !== '1') {
+        const html = (await dashboardIndex('watch')).replace('DISCORD_APPLICATION_ID', activity.applicationId)
+        res.removeHeader('x-frame-options')
+        res.setHeader('content-security-policy', "default-src 'self'; media-src 'self' blob:; style-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'self' https://discord.com https://*.discord.com https://discordapp.com https://*.discordapp.com https://*.discordsays.com; form-action 'none'")
+        res.writeHead(200, {'content-type':'text/html; charset=utf-8', 'cache-control':'no-store'}).end(html)
+        return
+      }
+      if (req.method === 'GET' && (path === '/watch.css' || path === '/watch.js')) {
+        const data = await readFile(new URL(path.slice(1), directory))
+        const type = path === '/watch.js' ? 'text/javascript' : 'text/css'
+        res.writeHead(200, {'content-type':type + '; charset=utf-8', 'cache-control':'no-cache'}).end(data)
+        return
+      }
+      if (path.startsWith('/api/watch/')) {
+        res.setHeader('cache-control','private, no-store')
+        if (url.search) throw new DashboardError(400, 'Unexpected query.')
+        if (req.method === 'POST' && path === '/api/watch/session') {
+          if (req.headers.origin && req.headers.origin !== 'https://' + activity.applicationId + '.discordsays.com')
+            throw new DashboardError(403, 'Open this Activity in Discord.')
+          const session = await activity.signIn(await body(req))
+          if (!session) throw new DashboardError(403, 'Open the Activity in an allowed Discord channel.')
+          json(res, 200, session)
+          return
+        }
+        if (req.method !== 'GET') throw new DashboardError(405, 'Read only.')
+        await activity.serve(path.slice('/api/watch'.length), req.headers.authorization, res)
+        return
+      }
+    }
     const asset = assets.get(path)
     if (req.method === 'GET' && asset) {
       if (asset[0] === 'index.html') {

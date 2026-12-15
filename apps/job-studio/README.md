@@ -34,4 +34,22 @@ sudo /opt/clungus/tools/tailscale serve --bg --set-path=/dashboard unix:/run/clu
 
 Tailscale Serve supplies the authenticated login on the private Unix socket. The dashboard checks it on each request and requires its configured HTTPS origin for mutations. Keep the socket in its restricted runtime directory and expose it only through Serve. The Flatcar `clungus-dashboard-health.timer` writes a read-only snapshot of the dashboard's service statuses.
 
-To retire the old Discord launcher, turn off **Enable Activities** in the BigClungus Developer Portal. The dashboard and Discord job cards do not use the Activity mapping or Discord OAuth secret.
+## Optional Clungcraft Discord Activity
+
+The spectator is independent of the operator dashboard. Enable Activities in the Discord Developer Portal and map `/` to `apps.clung.us/job-studio/`. The reserved app router forwards this prefix to the existing gateway. Keep both the camera and the worker on loopback. Never add a public mapping for either service.
+
+In the root-owned gateway environment, supply the Discord application's OAuth client secret as `DISCORD_ACTIVITY_CLIENT_SECRET`. Keep it out of the worker, camera and client bundles. Add the following values with the chosen private channel's exact ID and restart the gateway.
+
+```dotenv
+CLUNGUS_DISCORD_ACTIVITY_ENABLED=true
+CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766
+CLUNGCRAFT_WATCH_CHANNEL_IDS=YOUR_PRIVATE_CHANNEL_ID
+```
+
+The watch list accepts only exact channels already in `CLUNGUS_DISCORD_CHANNEL_IDS`. An empty list disables the Activity. Any guild member with View Channel and Read Message History in that room can watch, even outside the call. Voice channels also require Connect. Keep the room private as the video and goal or action text can reveal locations. Discord sessions expire after at most an hour and permissions are checked again every 15 seconds during playback. The viewer renews through Discord and stores credentials only in memory.
+
+Run `pnpm build` before `pnpm test` so the versioned dashboard and spectator assets are present. Check the following after releasing.
+
+- The public landing page and `?preview=1` keep their existing dashboard behavior. A request with `?frame_id=probe` returns the Clungcraft shell when enabled. Only that HTML allows embedding in Discord.
+- Anonymous requests to `/job-studio/api/watch/state` and `/job-studio/api/watch/live/index.m3u8` return 401 when enabled and 404 when disabled. The gateway accepts a bearer session only for these resources and numeric MPEG-TS segments. It never accepts a spectator session as a dashboard login.
+- Launch the Activity in the selected channel to check the video, overlay toggle and reconnection. Confirm another channel is denied. The dashboard and Discord job cards continue to work with the spectator disabled.

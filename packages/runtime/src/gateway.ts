@@ -59,7 +59,13 @@ async function main() {
       onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
       onMessage: message => services.store.ingest(message) })
-    dashboard = await startDashboard({db: services.control, temporal: client,
+    const secret = process.env.DISCORD_ACTIVITY_CLIENT_SECRET
+    const watchUrl = process.env.CLUNGCRAFT_WATCH_URL
+    const viewers = ids('CLUNGCRAFT_WATCH_CHANNEL_IDS').filter(channel => channelIds.includes(channel))
+    const watch = process.env.CLUNGUS_DISCORD_ACTIVITY_ENABLED === 'true' && discord.applicationId && secret && watchUrl && viewers.length
+      ? {applicationId: discord.applicationId, secret, url: watchUrl, channelIds: viewers, access: discord.canWatch}
+      : undefined
+    dashboard = await startDashboard({db: services.control, temporal: client, watch,
       privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined,
       webAccess: webOrigin && team && audience && email ? {origin: webOrigin, team, audience, email, allowInvited} : undefined})
     const { send, showTyping, updatePresence, performAction, findAttachment, createThread } = discord

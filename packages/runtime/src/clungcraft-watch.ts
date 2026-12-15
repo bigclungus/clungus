@@ -1,0 +1,160 @@
+import { randomBytes } from 'node:crypto'
+import type { ServerResponse } from 'node:http'
+
+export interface WatchConfig { url:string; channelIds:string[] }
+
+const segment=/^\d{1,20}\.ts$/
+const tag=/^#(?:EXTM3U|EXTINF:[\d.]+,|EXT-X-(?:(?:VERSION|TARGETDURATION|MEDIA-SEQUENCE|DISCONTINUITY-SEQUENCE):\d+|INDEPENDENT-SEGMENTS|DISCONTINUITY|ENDLIST|PROGRAM-DATE-TIME:[\dT:Z.+-]+))$/
+
+// Only forward the small, relative, single-rendition playlists made by our
+// encoder. In particular, no alternate hosts, key URLs or redirects.
+function playlist(data:Buffer) {
+  const lines=data.toString('utf8').trim().split(/\r?\n/)
+  if (lines[0]!=='#EXTM3U' || !lines.some(line=>segment.test(line)) ||
+      lines.some(line=>line && !segment.test(line) && !tag.test(line))) throw new Error('Invalid playlist')
+  return data
+}
+
+function snapshot(data:Buffer) {
+  const state=JSON.parse(data.toString('utf8'))
+  const {actions,recent,target,inference,world}=state
+  if (state.version!==1 || typeof state.goal!=='string' || !Array.isArray(actions) || !Array.isArray(recent))
+    throw new Error('Invalid state')
+  // Project only the scalar fields displayed by the HUD. No checkpoint, raw
+  // command, error details, position or nested object is forwarded wholesale.
+  function fields(source:Record<string,unknown>, ...keys:string[]) {
+    const out:Record<string,string|number>={}
+    for (const key of keys) {
+      const value=source[key]
+      if (typeof value==='string' || typeof value==='number') out[key]=value
+    }
+    return out
+  }
+  const display=(action:Record<string,unknown>)=>fields(action,'turn','index','label','status')
+  return Buffer.from(JSON.stringify({
+    ...fields(state,'version','runId','seq','at','status','goal','currentGoal','turn'),
+    target:typeof target?.item==='string' ? fields(target,'item','count','have') : undefined,
+    inference:inference && fields(inference,'input','output','elapsedMs'),
+    world:world && fields(world,'hp','food','oxygen','time'),
+    actions:actions.slice(0,8).map(display), recent:recent.slice(0,12).map(display),
+  }))
+}
+
+async function read(url:URL,limit:number,signal:AbortSignal) {
+  const response=await fetch(url,{redirect:'error',signal})
+  if (!response.ok || !response.body || Number(response.headers.get('content-length'))>limit) {
+    await response.body?.cancel()
+    throw new Error('Unavailable')
+  }
+  let size=0
+  const chunks:Uint8Array[]=[]
+  for await (const chunk of response.body) {
+    size+=chunk.byteLength
+    if (size>limit) throw new Error('Oversize')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks,size)
+}
+
+export function watchFeed(config?:WatchConfig) {
+  if (!config?.channelIds.length) return
+  const url=new URL(config.url)
+  if (url.protocol!=='http:' || !['127.0.0.1','[::1]'].includes(url.hostname) || !url.port ||
+      url.pathname!=='/' || url.username || url.password || url.search || url.hash) {
+    throw new Error('CLUNGCRAFT_WATCH_URL must be a loopback HTTP origin with a port')
+  }
+  const channels=new Set(config.channelIds)
+  return {
+    allows:(channelId:string)=>channels.has(channelId),
+    async serve(path:string,res:ServerResponse) {
+      const state=path==='/state'
+      const manifest=path==='/live/index.m3u8'
+      const media=path.startsWith('/live/') && segment.test(path.slice(6))
+      if (!state && !manifest && !media) {res.writeHead(404).end();return}
+      const disconnect=new AbortController()
+      res.on('close',()=>disconnect.abort())
+      try {
+        const signal=AbortSignal.any([disconnect.signal,AbortSignal.timeout(4000)])
+        const data=await read(new URL(path,url),media ? 8*1024*1024 : 64*1024,signal)
+        const body=state ? snapshot(data) : manifest ? playlist(data) : data
+        const mime=state ? 'application/json' : manifest ? 'application/vnd.apple.mpegurl' : 'video/mp2t'
+        res.writeHead(200,{'content-type':mime,'content-length':body.length}).end(body)
+      } catch {
+        if (!res.destroyed) res.writeHead(503,{'retry-after':'2'}).end()
+      }
+    },
+  }
+}
+
+export interface WatchActivity extends WatchConfig {
+  applicationId: string
+  secret: string
+  access: (channelId:string, guildId:string, userId:string) => Promise<boolean>
+}
+
+type Viewer = {channelId:string; guildId:string; userId:string; checked:number; until:number}
+const id=/^[1-9]\d{16,19}$/
+
+export function watchActivity(config?:WatchActivity) {
+  if (!config?.secret || !id.test(config.applicationId)) return
+  const feed=watchFeed(config)
+  if (!feed) return
+  const {applicationId,secret,access}=config
+  const sessions=new Map<string,Viewer>()
+
+  const allowed=async (viewer:Viewer)=>{
+    try {return await access(viewer.channelId,viewer.guildId,viewer.userId)}
+    catch (error) {
+      const status=(error as {status?:number}).status
+      if (status===403 || status===404) return false
+      throw error
+    }
+  }
+  return {
+    applicationId,
+    async signIn({channelId,guildId,code}: Record<string,unknown>) {
+      if (typeof code!=='string' || !/^[\w.-]{1,512}$/.test(code) ||
+          typeof channelId!=='string' || !id.test(channelId) || !feed.allows(channelId) ||
+          typeof guildId!=='string' || !id.test(guildId)) return
+      const token=await fetch('https://discord.com/api/v10/oauth2/token',{
+        method:'POST',body:new URLSearchParams({client_id:applicationId,client_secret:secret,grant_type:'authorization_code',code}),
+        redirect:'error',signal:AbortSignal.timeout(6000),
+      })
+      if (!token.ok) return
+      const {access_token:accessToken,expires_in:expires}=await token.json() as {access_token?:string;expires_in?:number}
+      if (!accessToken || !Number.isFinite(expires) || !expires || expires<1) return
+      const me=await fetch('https://discord.com/api/v10/users/@me',{
+        headers:{authorization:'Bearer '+accessToken},redirect:'error',signal:AbortSignal.timeout(6000),
+      })
+      if (!me.ok) return
+      const {id:userId}=await me.json() as {id:string}
+      if (!id.test(userId)) return
+      const now=Date.now()
+      const viewer={channelId,guildId,userId,checked:now,until:now+Math.min(3600,expires)*1000}
+      if (!await allowed(viewer)) return
+      for (const [key,value] of sessions) if (value.until<=now) sessions.delete(key)
+      const session=randomBytes(32).toString('base64url')
+      sessions.set(session,viewer)
+      return {accessToken,session}
+    },
+    async serve(path:string,authorization:string|undefined,res:ServerResponse) {
+      const key=authorization?.match(/^Bearer ([\w-]{43})$/)?.[1]
+      const viewer=key && sessions.get(key)
+      const now=Date.now()
+      if (!viewer || viewer.until<=now) {
+        if (key) sessions.delete(key)
+        res.writeHead(401).end()
+        return
+      }
+      if (now-viewer.checked>=15000) {
+        if (!await allowed(viewer)) {
+          sessions.delete(key)
+          res.writeHead(403).end()
+          return
+        }
+        viewer.checked=now
+      }
+      await feed.serve(path,res)
+    },
+  }
+}
