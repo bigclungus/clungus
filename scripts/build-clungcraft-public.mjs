@@ -15,8 +15,9 @@ const bundle = (entry,output,platform) => build({
 await Promise.all([
   bundle(new URL('public-watch.mjs',src),new URL('watch.js',app),'browser'),
   bundle(new URL('feed.mjs',server),new URL('feed.mjs',out),'node'),
-  copyFile(new URL('watch.css',src),new URL('watch.css',app)),
-  ...['server.mjs','start'].map(file=>copyFile(new URL(file,server),new URL(file,app))),
+  Promise.all(['watch.css','watch-votes.css'].map(file=>readFile(new URL(file,src),'utf8')))
+    .then(styles=>writeFile(new URL('watch.css',app),styles.join('\n'))),
+  ...['server.mjs','votes.mjs','start'].map(file=>copyFile(new URL(file,server),new URL(file,app))),
   ...['install.sh','clungcraft-public.socket','clungcraft-public.service']
     .map(file=>copyFile(new URL(file,server),new URL(file,out))),
 ])
@@ -29,7 +30,7 @@ const html = template
   .replace('</head>','  <link rel="icon" href="data:image/svg+xml,'+encodeURIComponent(icon)+'">\n</head>')
   .replace(' data-application-id="DISCORD_APPLICATION_ID"','')
   .replace('Connecting to Discord…','Connecting to camera…')
-  .replace('<title>Clungus · Clungcraft</title>','<title>Clungcraft · Watch Clungus live</title>\n  <meta name="description" content="Watch Clungus play Minecraft live from his point of view, with the current mission, plan and action queue.">')
+  .replace('<title>Clungus · Clungcraft</title>','<title>Clungcraft · Watch Clungus live</title>\n  <meta name="description" content="Watch Clungus play Minecraft live, suggest ideas and vote on what he should try next.">')
   .replace('./watch.css','./watch.css?v='+version(css))
   .replace('./watch.js','./watch.js?v='+version(js))
 if (/DISCORD_APPLICATION_ID|Connecting to Discord|api\/watch\/session|discordsays\.com|Bearer /.test(html+js))

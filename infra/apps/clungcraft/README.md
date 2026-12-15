@@ -2,7 +2,17 @@
 
 Anyone can open [Watch Clungus](https://apps.clung.us/clungcraft/) without a Discord account. Publishing also lists the viewer on the public apps index.
 
-**Treat the picture, goals, objective, plan and action labels as public.** They can contain user text or coordinates. The HUD omits the structured player position, internal run ID, raw command fields and error details. The viewer exposes no steering, server console or dashboard controls. Discord Activity access remains separate.
+**Treat the picture, suggestions, goals, plan and action labels as public.** They can contain user text or coordinates. The HUD omits the structured player position, internal run ID, raw command fields and error details. The public viewer has no direct game, server console or dashboard controls. Discord Activity access remains separate.
+
+## Viewer ideas
+
+The first suggestion starts a two-minute round. Each viewer gets one proposal (up to 100 characters) and one vote that they can switch. Proposing an idea votes for it. A unique leader with at least two votes wins. Ties and solo ideas expire. There are up to eight ideas and 2,048 votes per round.
+
+The browser stores a random ID locally. The server stores a per-round hash with each ballot, clears ballots and proposals at close, and keeps the latest winner for five minutes. Short rate limits also apply by browser and network where available. Anonymous voting cannot guarantee one vote per person.
+
+The app saves rounds in `votes.sqlite` in its persistent data directory. It closes them even without a connected viewer. A win atomically replaces `steer.json` with a short suggestion, ID, count and timestamps. The [worker unit](../../vbox/clungus-craft-worker.service) points `CLUNGCRAFT_STEER_FILE` there. Deploy a Clungcraft worker with viewer idea support and the matching unit before enabling voting. Keep the unit in the private craft bundle on the work disk for rebuilds.
+
+Qwen can consider the latest unexpired winner once per mission at a safe planning boundary. The planner prioritizes the player's mission, cooldown and safety checks. It can decline an idea, and paused games stay paused. A winner displayed here means the idea was sent to the planner's inbox. It does not guarantee that the bot acted on it.
 
 ## Build and publish
 
@@ -12,7 +22,7 @@ Start from the repository root with Node 22.19+ and pnpm. The VM needs the [apps
 pnpm install --frozen-lockfile
 pnpm run build
 node scripts/build-clungcraft-public.mjs
-node --test infra/apps/clungcraft/server.test.mjs packages/runtime/test/{public-clungcraft-feed,clungcraft-watch}.test.mjs
+node --test infra/apps/clungcraft/*.test.mjs packages/runtime/test/{public-clungcraft-feed,clungcraft-watch}.test.mjs
 ```
 
 Run the following from the same checkout for a first install or update. It uploads only the built viewer, feed and installer files. The installer enables the socket, checks the HUD through it, then runs `clungus-app publish clungcraft ./app`.
@@ -28,7 +38,7 @@ publish='
   rm -r -- "$stage"
 '
 COPYFILE_DISABLE=1 tar -C .clungus/clungcraft-public -czf - \
-  app/{index.html,watch.css,watch.js,server.mjs,start} feed.mjs install.sh \
+  app/{index.html,watch.css,watch.js,server.mjs,votes.mjs,start} feed.mjs install.sh \
   clungcraft-public.socket clungcraft-public.service |
 ssh core@clungus "sudo -u clungus env HOME=/var/lib/clungus/home XDG_RUNTIME_DIR=/run/user/19050 bash -ec '$publish'"
 ```
@@ -41,9 +51,10 @@ Open the viewer in a signed-out browser and check that video advances and the HU
 base=https://apps.clung.us/clungcraft/api/watch
 curl -fsS "$base/state"
 curl -fsS "$base/live/index.m3u8"
+curl -fsS "$base/votes"
 ```
 
-The app accepts only GET and HEAD. It reads the projected HUD, HLS playlist and numbered video segments through `/var/lib/clungus/apps/data/clungcraft/watch.sock`. The socket activates a user service that reads the camera locally. It opens no extra TCP port.
+The only POST endpoint is `api/watch/votes`. The read-only HUD, HLS playlist and numbered video segments come through `/var/lib/clungus/apps/data/clungcraft/watch.sock`. The socket activates a user service that reads the camera locally. It opens no extra TCP port.
 
 The work VDI holds the published release and route under `/var/lib/clungus/apps`, plus the feed and enabled user units under `/var/lib/clungus/home`. Rebuilding the guest with the same VDI restores the viewer when the user manager, apps platform and camera come back online. Repeat the checks above after replacement.
 

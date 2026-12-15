@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { createWatchServer } from './server.mjs'
 
-test('public spectator is read-only and only relays the HUD and stream', async t=>{
+test('public spectator keeps votes local and only relays the HUD and stream', async t=>{
   const dir = await mkdtemp('/tmp/clungcraft-app-')
   const socket = dir+'/feed.sock'
   const requests = []
@@ -26,6 +27,23 @@ test('public spectator is read-only and only relays the HUD and stream', async t
   const page = await get('/?utm_source=test')
   assert.equal(await page.text(),'index.html')
   assert.match(page.headers.get('content-security-policy'),/media-src 'self' blob:/)
+  const poll = await get('/api/watch/votes')
+  assert.equal(poll.headers.get('cache-control'),'no-store')
+  const {canSuggest,round} = await poll.json()
+  assert.equal(canSuggest,false)
+  const ballots = 'http://127.0.0.1:'+app.address().port+'/api/watch/votes'
+  const headers = {'X-Viewer-Id':randomUUID(),'Content-Type':'application/json'}
+  const body = JSON.stringify({round,text:'Build a hillside cabin'})
+  assert.equal((await fetch(ballots,{method:'POST',headers,body})).status,403)
+  headers.Origin = 'https://apps.clung.us'
+  const vote = await fetch(ballots,{method:'POST',headers,body})
+  assert.equal(vote.status,200)
+  const accepted = await vote.json()
+  assert.equal(accepted.suggestions[0].votes,1)
+  assert.equal((await (await fetch(ballots,{headers})).json()).mine,accepted.mine)
+  assert.equal((await fetch(ballots,{method:'POST',headers,body:'x'.repeat(2000)})).status,400)
+  assert.equal((await get('/api/watch/votes','DELETE')).status,405)
+  assert.equal((await get('/api/watch/votes?debug=1')).status,404)
   assert.equal(await (await get('/watch.js?v=123')).text(),'watch.js')
   for (const path of ['/api/watch/session','/api/watch/state?debug=1','/api/jobs','/api/watch/live/not.ts',
     '/start','/watch.sock','/state','/server.mjs','/api/watch/live/1.ts/extra','/api/watch/live/%2F123.ts'])
@@ -41,4 +59,21 @@ test('public spectator is read-only and only relays the HUD and stream', async t
   await new Promise(resolve=>feed.close(resolve))
   assert.equal((await get('/api/watch/state')).status,503)
   assert.equal((await get('/')).status,200)
+})
+
+test('unavailable voting storage does not prevent serving the viewer',async t=>{
+  const dir = await mkdtemp('/tmp/clungcraft-view-')
+  for (const name of ['index.html','watch.css','watch.js']) await writeFile(dir+'/'+name,name)
+  const app = (await createWatchServer(dir,dir+'/missing/watch.sock')).listen(0,'127.0.0.1')
+  await once(app,'listening')
+  t.after(async()=>{
+    await new Promise(resolve=>app.close(resolve))
+    await rm(dir,{recursive:true,force:true})
+  })
+  const url = 'http://127.0.0.1:'+app.address().port
+  const poll = await fetch(url+'/api/watch/votes')
+  assert.equal(poll.status,503)
+  assert.deepEqual(Object.keys(await poll.json()),['error'])
+  assert.equal((await fetch(url+'/healthz')).status,204)
+  assert.equal(await (await fetch(url+'/')).text(),'index.html')
 })

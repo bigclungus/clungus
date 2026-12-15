@@ -1,6 +1,7 @@
 import { createServer, request } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { createVotes } from './votes.mjs'
 
 // The app sandbox has no network interface to the game or gateway.
 const assets = new Map([
@@ -16,11 +17,13 @@ export async function createWatchServer(directory, socketPath) {
   for (const [path,[filename,type]] of assets) {
     files.set(path, {body:await readFile(join(directory,filename)),type:type+'; charset=utf-8'})
   }
-  return createServer((req,res) => {
+  const votes = createVotes(dirname(socketPath))
+  const server = createServer((req,res) => {
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Content-Security-Policy',csp)
     res.setHeader('Cache-Control','no-store')
+    if (req.url === '/api/watch/votes') return votes.handle(req,res)
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405,{Allow:'GET, HEAD'}).end()
     if (req.url === '/healthz') return res.writeHead(204).end()
     const file = files.get(req.url.split('?',1)[0])
@@ -50,4 +53,6 @@ export async function createWatchServer(directory, socketPath) {
     res.on('close',()=>upstream.destroy())
     upstream.end()
   })
+  server.once('close',()=>votes.close())
+  return server
 }

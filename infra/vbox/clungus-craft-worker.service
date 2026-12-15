@@ -17,6 +17,7 @@ Environment=PATH=/var/lib/clungus/tools/bin:/opt/clungus/current/bin:/usr/bin:/b
 Environment=TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
 Environment=CLUNGCRAFT_DIR=/var/lib/clungus/clungcraft CLUNGCRAFT_BOT=clungus
 Environment=CLUNGCRAFT_SOCKET=/run/clungus-craft/bot.sock
+Environment=CLUNGCRAFT_STEER_FILE=/var/lib/clungus/apps/data/clungcraft/steer.json
 Environment=CLUNGCRAFT_RELAY_POOL=clungcraft CLUNGCRAFT_RELAY_URL=http://127.0.0.1:11458/v1 CLUNGCRAFT_MODEL=Qwen4-35B-A3B
 EnvironmentFile=-/var/lib/clungus/private/craft/worker.env
 # The guest creates this root-owned file with just RELAYPOOL_API_KEY.

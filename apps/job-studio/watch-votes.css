@@ -1,0 +1,142 @@
+/* The ballot is a sibling of the player, outside the fullscreen and PiP frame. */
+.vote-jump { margin: 0 12px 0 auto; color: var(--accent); }
+.vote-jump svg { width: 14px; }
+.broadcast:is(.game-only,:fullscreen) + #ideas,
+body:has(.broadcast:is(.game-only,:fullscreen)) .vote-jump { display: none; }
+#ideas {
+  padding: 18px;
+  margin: 14px auto 0;
+  width: 100%;
+  max-width: min(1680px, calc((100dvh - 170px) * 16 / 9));
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  color: var(--ink);
+  scroll-margin: 12px;
+}
+#ideas header, #ideas h2, .vote-clock, .vote-submit, #ideas footer div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#ideas h2 { font-size: 17px; letter-spacing: -.025em; margin: 0; }
+#ideas h2 svg, .vote-jump svg { color: var(--accent); }
+.vote-clock {
+  gap: 6px;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--muted);
+  background: var(--quiet-stroke);
+  font: 600 12px/1 var(--mono);
+}
+#ideas.open .vote-clock { color: var(--green); background: #223531; }
+#ideas.ending .vote-clock { color: var(--amber); background: #3b3025; }
+#ideas p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+#ideas .vote-rule { margin: 11px 0 15px; font-size: 13px; color: #c1c1d1; }
+.vote-rule strong { color: var(--ink); white-space: nowrap; }
+#ideas form {
+  padding: 11px;
+  background: var(--canvas);
+  border-radius: 9px;
+  border: 1px solid #434358;
+}
+#ideas form:focus-within { border-color: var(--accent); }
+#ideas textarea {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: inherit;
+  resize: none;
+  font-size: 14px;
+  line-height: 1.35;
+  scrollbar-color: #575771 transparent;
+}
+#ideas textarea::placeholder { color: #aaa8bc; opacity: 1; }
+.vote-submit { margin-top: 8px; }
+.vote-submit span { color: var(--muted); font: 11px var(--mono); }
+.vote-submit .button { background: var(--accent); color: #211937; border-color: transparent; }
+.vote-submit .button:hover:not(:disabled) { background: #cfbfff; border-color: transparent; }
+.vote-submit .button:disabled { opacity: .65; }
+#ideas .vote-message { margin-top: 10px; color: var(--amber); font-size: 13px; }
+#ideas :is(.vote-message,.vote-prompt,ul):empty { display: none; }
+.vote-prompt { margin-top: 13px; color: var(--muted); font-size: 12px; }
+#ideas ul {
+  display: grid;
+  gap: 7px;
+  margin: 9px -4px -4px;
+  padding: 4px;
+  list-style: none;
+  max-height: clamp(200px, 41dvh, 520px);
+  overflow: auto;
+  scrollbar-color: #575771 transparent;
+}
+#ideas li button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 9px 11px 9px 7px;
+  border-radius: 8px;
+  border: 1px solid #3c3c50;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+}
+#ideas li button[aria-disabled=true] { cursor: default; }
+#ideas li button[aria-disabled=false]:hover { border-color: #9180c5; background: #2b2a3d; }
+.vote-text { overflow-wrap: anywhere; min-width: 0; }
+.vote-count {
+  flex: 0 0 36px;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font: 12px/1 var(--mono);
+}
+.vote-check { display: none; margin-left: auto; color: var(--accent); flex-shrink: 0; }
+#ideas li button[aria-pressed=true] { background: var(--accent-bg); border-color: var(--accent); }
+[aria-pressed=true] .vote-check { display: block; }
+#ideas footer { margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--stroke); }
+#ideas footer div { margin-bottom: 6px; color: var(--muted); font: 11px var(--mono); }
+#ideas footer strong { color: var(--green); text-transform: uppercase; letter-spacing: .055em; }
+#ideas footer p { font-size: 13px; }
+
+@media (min-width: 1024px) and (min-height: 561px) {
+  .vote-jump { display: none; }
+  #watch.with-votes {
+    --rail: clamp(298px, 25vw, 360px);
+    --space: clamp(12px, 2vmin, 24px);
+    display: grid;
+    grid-template-columns: minmax(0,1fr) var(--rail);
+    gap: var(--space);
+    align-items: start;
+    padding: var(--space);
+    max-width: calc(min(1680px, (100dvh - 170px) * 16 / 9) + var(--rail) + 3 * var(--space));
+    margin: 0 auto;
+  }
+  .with-votes .broadcast:not(.game-only,:fullscreen) {
+    position: sticky;
+    top: var(--space);
+    width: 100%;
+    max-width: none;
+    margin: 0;
+  }
+  .with-votes #ideas { margin: 0; max-width: none; }
+}
+@media (max-width: 730px) {
+  #ideas { max-width: 100%; padding: 14px; margin-top: 9px; }
+  #ideas textarea { font-size: 16px; }
+  #ideas li button { font-size: 14px; }
+  #ideas ul { max-height: none; }
+}
+@media (max-width: 730px) and (orientation: portrait) {
+  .with-votes .broadcast:not(:fullscreen) .hud { max-height: clamp(144px, 23dvh, 255px); }
+}
