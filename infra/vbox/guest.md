@@ -1,5 +1,26 @@
 # Flatcar guest
 
+## Clungcraft on a replacement guest
+
+The Windows [Deploy.ps1](Deploy.ps1) stages [guest.sh](guest.sh) from this directory. Keep this version with the deployment profile to restore both dashboard and craft services. The separate craft runtime, private game files, camera image, world, Temporal database and operator settings live on the work VDI. Use the Clungcraft spectator checkout’s `infra/vbox/stage-craft.sh` and `install-craft.sh` for first installation only.
+
+Pause the mission before [replacing the guest root](../../docs/virtualbox.md#one-command-per-deployment). A full deployment with `/var/lib/clungus/private/craft/enabled` present validates the persistent bundle and recreates the camera account, services and role overrides. It requires local Temporal in namespace `default`, RelayPool and a main runtime compatible with the saved craft dependencies. Runtime-only promotion updates the main worker and gateway. The craft services use their own code on the VDI.
+
+After replacement, run the following as the guest operator. The readiness probe checks Minecraft and the current Temporal pollers. A paused mission may have no video until the bot reconnects.
+
+```sh
+sudo bash /opt/clungus/tools/guest.sh craft-check
+sudo systemctl status clungus-camera clungus-craft-worker clungus-craft-overlay
+sudo -u clungus env CLUNGCRAFT_BOT=clungus /opt/clungus/current/bin/node \
+  /var/lib/clungus/craft-runtime/dist/packages/runtime/src/clungcraft.js status
+```
+
+Use `resume` in place of `status` to release a paused mission. For recovery on the current root, `sudo bash /opt/clungus/tools/guest.sh craft` reapplies the saved bundle and restarts the camera stack, including the managed bot.
+
+The operator can put [watch settings](../../apps/job-studio/README.md#optional-clungcraft-discord-activity) in `/var/lib/clungus/private/craft/gateway.env` and a separate `CLUNGCRAFT_CHAT_CHANNEL_IDS` list in `chat.env` there. Use root-owned files with mode 0600. The watch file accepts only `CLUNGCRAFT_WATCH_URL=http://127.0.0.1:8766` and `CLUNGCRAFT_WATCH_CHANNEL_IDS`. Both lists require comma-separated exact IDs already allowed by `CLUNGUS_DISCORD_CHANNEL_IDS`. Keep Discord credentials and Activity enablement in the main gateway settings. After applying changes with `guest.sh craft`, restart the affected role with `sudo systemctl --job-mode=ignore-dependencies restart clungus-gateway.service` for watch or `clungus-worker.service` for chat.
+
+## Runtime layout
+
 The guest runs the packaged Linux Node release directly under systemd. A job’s shell can write to the VM workspace, install user services in its persistent home, run `systemctl --user`, and schedule workflows with the supplied `temporal` binary. Enabled services in the `clungus` account start again when its user manager starts on a replacement guest. Keep their binaries and absolute working paths on the working disk. The operating system image supplies the kernel, Docker, Bash and systemd.
 
 | Location | Contents |

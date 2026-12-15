@@ -1,0 +1,39 @@
+[Unit]
+Description=Clungcraft Temporal worker and managed Minecraft bot
+PartOf=clungus.target
+Wants=clungus-temporal.service clungus-relaypool.service clungus-camera.service
+After=clungus-temporal.service clungus-relaypool.service clungus-camera.service
+RequiresMountsFor=/var/lib/clungus
+ConditionPathIsMountPoint=/var/lib/clungus
+
+[Service]
+User=clungus
+Group=clungus
+WorkingDirectory=/var/lib/clungus/craft-runtime
+RuntimeDirectory=clungus-craft
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/clungus-craft
+Environment=PATH=/var/lib/clungus/tools/bin:/opt/clungus/current/bin:/usr/bin:/bin
+Environment=TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
+Environment=CLUNGCRAFT_DIR=/var/lib/clungus/clungcraft CLUNGCRAFT_BOT=clungus
+Environment=CLUNGCRAFT_SOCKET=/run/clungus-craft/bot.sock
+Environment=CLUNGCRAFT_RELAY_POOL=clungcraft CLUNGCRAFT_RELAY_URL=http://127.0.0.1:11458/v1 CLUNGCRAFT_MODEL=Qwen4-35B-A3B
+EnvironmentFile=-/var/lib/clungus/private/craft/worker.env
+# The guest creates this root-owned file with just RELAYPOOL_API_KEY.
+# The worker removes the captured key before it can spawn Bun.
+EnvironmentFile=/var/lib/clungus/private/relaypool.env
+ExecStartPre=/usr/bin/env -u RELAYPOOL_API_KEY /var/lib/clungus/tools/bin/bun --version
+ExecStart=/opt/clungus/current/bin/node dist/packages/runtime/src/clungcraft.js worker \
+    --host 127.0.0.1 --port 25565 --username Clungus --context 2048
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=clungus.target

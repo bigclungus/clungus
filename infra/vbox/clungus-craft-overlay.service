@@ -1,0 +1,26 @@
+[Unit]
+Description=Clungcraft mission overlay for the local spectator feed
+PartOf=clungus.target
+Wants=clungus-temporal.service clungus-craft-worker.service
+After=clungus-temporal.service clungus-craft-worker.service
+RequiresMountsFor=/var/lib/clungus
+ConditionPathIsMountPoint=/var/lib/clungus
+
+[Service]
+User=clungus
+Group=clungus
+WorkingDirectory=/var/lib/clungus/craft-runtime
+Environment=TEMPORAL_ADDRESS=127.0.0.1:7233 TEMPORAL_NAMESPACE=default
+Environment=CLUNGCRAFT_DIR=/var/lib/clungus/clungcraft CLUNGCRAFT_BOT=clungus
+UnsetEnvironment=RELAYPOOL_API_KEY DISCORD_TOKEN DISCORD_ACTIVITY_CLIENT_SECRET DATABASE_URL
+ExecStart=/opt/clungus/current/bin/node dist/packages/runtime/src/clungcraft.js overlay --port 8765
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=clungus.target

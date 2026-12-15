@@ -1,0 +1,46 @@
+[Unit]
+Description=Clungcraft private Minecraft server and spectator on the work disk
+PartOf=clungus.target
+RequiresMountsFor=/var/lib/clungus/camera
+ConditionPathIsMountPoint=/var/lib/clungus
+ConditionPathExists=/var/lib/clungus/camera/state/server/eula.txt
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+RootImage=/var/lib/clungus/camera/rootfs.squashfs
+WorkingDirectory=/opt/clungcraft
+User=19054
+Group=19054
+MountAPIVFS=yes
+PrivateDevices=yes
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,exec,size=256m,mode=1777
+BindReadOnlyPaths=/var/lib/clungus/camera/game/assets:/game/assets
+BindReadOnlyPaths=/var/lib/clungus/camera/game/libraries:/game/libraries
+BindReadOnlyPaths=/var/lib/clungus/camera/game/versions/1.21.11:/game/versions/1.21.11
+BindReadOnlyPaths=/var/lib/clungus/camera/server.jar:/server.jar
+BindReadOnlyPaths=-/var/lib/clungus/camera/watch.py:/opt/clungcraft/camera/watch.py
+BindReadOnlyPaths=-/var/lib/clungus/camera/overlay.html:/opt/clungcraft/agents/local/overlay.html
+BindPaths=/var/lib/clungus/camera/state:/state
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+UMask=0077
+Environment=HOME=/tmp/camera XDG_RUNTIME_DIR=/tmp/xdg-camera
+Environment=JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 CLUNGCRAFT_LIBRARIES=/game/libraries
+Environment=LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1
+Environment=ALSOFT_DRIVERS=null PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+ExecStart=/bin/bash camera/linux/start.sh python3 camera/watch.py --state /state --game-home /game --server-jar /server.jar --port 25565 --http 8766 --overlay 8765 --compact
+CPUWeight=20
+Nice=5
+MemoryHigh=1500M
+MemoryMax=1800M
+OOMScoreAdjust=500
+KillMode=mixed
+TimeoutStopSec=75
+Restart=on-failure
+RestartSec=12
+
+[Install]
+WantedBy=clungus.target
