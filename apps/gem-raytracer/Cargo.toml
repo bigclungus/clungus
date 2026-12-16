@@ -1,0 +1,29 @@
+[package]
+name = "gem-raytracer"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = [
+  "bevy_winit",
+  "bevy_log",
+  "bevy_asset",
+  "bevy_window",
+  "bevy_camera",
+  "bevy_render",
+  "bevy_core_pipeline",
+  "bevy_sprite",
+  "bevy_sprite_render",
+  "webgl2",
+  "web",
+] }
+wasm-bindgen = "0.2.100"
+
+[profile.release]
+opt-level = "s"
+lto = false
+debug = false
+strip = "debuginfo"

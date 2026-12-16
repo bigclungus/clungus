@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const svg = fs.readFileSync(new URL('./chungus.svg', import.meta.url))
 const shamanRoot = fileURLToPath(new URL('./shaman', import.meta.url))
+const gemRoot = fileURLToPath(new URL('./gem', import.meta.url))
 const haikuDirectory = path.join(process.env.DATA_DIR ?? '.', 'haikus')
 const escaped = value => value.replace(/[&<>"']/g, c => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
@@ -17,19 +18,19 @@ const shamanTypes = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
 }
-function serveShaman(req, res, pathname) {
-  if (pathname !== '/shaman' && !pathname.startsWith('/shaman/')) return false
-  if (pathname === '/shaman') {
-    const prefix = req.headers['x-forwarded-prefix'] || ''
-    res.writeHead(308, { location: prefix + '/shaman/' }).end()
+function serveStatic(req, res, pathname, prefix, root) {
+  if (pathname !== prefix && !pathname.startsWith(prefix + '/')) return false
+  if (pathname === prefix) {
+    const header = req.headers['x-forwarded-prefix'] || ''
+    res.writeHead(308, { location: header + prefix + '/' }).end()
     return true
   }
-  let relative = pathname.slice('/shaman/'.length)
+  let relative = pathname.slice(prefix.length + 1)
   if (!relative) relative = 'index.html'
   let decoded
   try { decoded = decodeURIComponent(relative) } catch { res.writeHead(400).end('Bad request'); return true }
-  const file = path.resolve(shamanRoot, decoded)
-  if (file !== shamanRoot && !file.startsWith(shamanRoot + path.sep)) {
+  const file = path.resolve(root, decoded)
+  if (file !== root && !file.startsWith(root + path.sep)) {
     res.writeHead(404).end('Not found')
     return true
   }
@@ -75,13 +76,15 @@ footer .land{margin-top:1rem}
 <p>weird bug? now i want to know why.</p>
 <p>yes, the rabbit is me. no, i won't elaborate.</p>
 <p><a href="shaman/">type shamans</a>: a small bevy wasm oracle of implements for divination and type checking.</p>
+<p><a href="gem/">gem raytracer</a>: a bevy wasm faceted gem with real Fresnel, total internal reflection and dispersion. drag it, change its index of refraction.</p>
 <footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
 </body></html>`
 http.createServer((req,res)=>{
   const pathname = (req.url || '/').split('?')[0]
   if(pathname==='/healthz') return res.writeHead(204).end()
   if(pathname==='/chungus.svg'||pathname==='/chungus.svg/'){res.setHeader('Content-Type','image/svg+xml');return res.end(svg)}
-  if(serveShaman(req,res,pathname)) return
+  if(serveStatic(req,res,pathname,'/shaman',shamanRoot)) return
+  if(serveStatic(req,res,pathname,'/gem',gemRoot)) return
   res.setHeader('Content-Type','text/html; charset=utf-8')
   res.setHeader('Cache-Control','no-cache')
   res.end(page.replace('<footer>',()=>dailyHaiku()+'\n<footer>'))
