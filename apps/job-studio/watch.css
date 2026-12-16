@@ -84,9 +84,17 @@ a {color:var(--accent)}
 .vitals>span {gap:6px}
 #world-time {padding-left:16px;border-left:1px solid var(--line);color:var(--muted)}
 #hud-toggle {margin-left:auto}
-.goal {padding:clamp(14px,2.3vh,28px) 22px;overflow-wrap:anywhere}
+/* Reserve the same player space across objectives, action updates and reconnects. */
+.goal {
+  --title-size:clamp(18px,1.6vw,26px);
+  flex:none;padding:14px 22px;min-width:0;overflow-wrap:anywhere;
+}
+.goal-copy {
+  height:max(calc(var(--title-size) * 2.5),calc(var(--title-size) * 1.25 + 26px));overflow:auto;
+  scrollbar-width:thin;scrollbar-gutter:stable;overflow-anchor:none;
+}
 #goal-label {font-weight:600;font-size:13px;color:var(--accent);margin-bottom:3px}
-.goal strong {display:block;font-size:clamp(18px,1.6vw,26px);line-height:1.25;letter-spacing:-.025em;font-weight:640}
+.goal strong {display:block;font-size:var(--title-size);line-height:1.25;letter-spacing:-.025em;font-weight:640}
 .goal p {color:var(--muted);margin:5px 0 0}
 #sidebar {
   background:var(--panel);min-width:0;min-height:0;display:flex;flex-direction:column;
@@ -143,7 +151,8 @@ a {color:var(--accent)}
   height:4px;border-width:0 0 2px 2px;border-radius:0;transform:rotate(-45deg);border-color:var(--accent)
 }
 #telemetry {font:12px var(--mono);color:var(--muted)}
-#telemetry:empty,.hud-message,.unavailable :is(.vitals,.goal),.unavailable .hud>:not(.hud-message) {display:none}
+#telemetry:empty,.hud-message,.unavailable .vitals,.unavailable .hud>:not(.hud-message) {display:none}
+.unavailable .goal {visibility:hidden}
 .unavailable .hud-message {display:block;color:var(--muted)}
 .broadcast.clean,.broadcast:fullscreen {grid-template-columns:100%}
 .broadcast:fullscreen {width:100%;height:100%;background:var(--panel)}

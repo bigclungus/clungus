@@ -22,8 +22,10 @@ const template=`
       </div>
       <div class="goal">
         <div id="goal-label"></div>
-        <strong id="subgoal"></strong>
-        <p id="focus"></p>
+        <div class="goal-copy" tabindex="0" role="group" aria-labelledby="goal-label">
+          <strong id="subgoal"></strong>
+          <p id="focus"></p>
+        </div>
       </div>
     </div>
     <aside id="sidebar" aria-label="Clungcraft details">
@@ -124,9 +126,14 @@ function render(root,state) {
   const viewerGoal=state.viewer && ['planning','active','retrying'].includes(state.viewer.status) && state.viewer.label
   const purpose=viewerGoal || objective || (currentGoal!==goal && currentGoal) || checklist.find(s=>s.status==='active')?.label || goal
   const focus=currentGoal && currentGoal!==goal && currentGoal!==purpose ? currentGoal : undefined
-  get('subgoal').parentElement.hidden=(!purpose && !focus) || (!viewerGoal && purpose===goal && !focus)
   get('goal-label').textContent=viewerGoal ? 'Viewer objective' : purpose ? 'Objective' : 'Current goal'
-  get('subgoal').textContent=purpose || focus || ''
+  const title=get('subgoal')
+  const text=purpose || focus || 'Waiting for objective…'
+  if (title.textContent!==text) {
+    title.textContent=text
+    title.title=text
+    title.parentElement.scrollTop=0
+  }
   get('focus').hidden=!purpose || !focus
   get('focus').textContent=purpose && focus ? 'Now · '+focus : ''
   renderInventory(get('inventory'),state)
