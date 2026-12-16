@@ -23,6 +23,13 @@ const CUT_COUNT: u32 = 4;
 /// color is the transmitted body color. Used to convert picked color to a
 /// per-channel absorption coefficient: alpha = -ln(color) / REFERENCE_PATH.
 const REFERENCE_PATH: f32 = 2.2;
+/// Default movable key light: azimuth/elevation (degrees) matching the old
+/// upper-left key softbox, and default spectral sample count.
+const DEFAULT_LIGHT_AZ: f32 = 307.0;
+const DEFAULT_LIGHT_EL: f32 = 46.0;
+const MIN_SAMPLES: u32 = 3;
+const MAX_SAMPLES: u32 = 16;
+const DEFAULT_SAMPLES: u32 = 5;
 
 /// Written by the HTML slider through wasm-bindgen; read by the Bevy update system.
 static IOR_BITS: AtomicU32 = AtomicU32::new(0);
@@ -30,6 +37,15 @@ static IOR_BITS: AtomicU32 = AtomicU32::new(0);
 static CUT_INDEX: AtomicU32 = AtomicU32::new(0);
 /// Linear RGB body color at REFERENCE_PATH; 0 bits means unset -> 1.0.
 static COLOR_BITS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// Linear RGB key light color; 0 bits means unset -> 1.0.
+static LIGHT_COLOR_BITS: [AtomicU32; 3] =
+    [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// Key light azimuth and elevation in degrees (0 bits is a valid angle, so
+/// these are initialized to the defaults rather than used as sentinels).
+static LIGHT_AZ_BITS: AtomicU32 = AtomicU32::new(DEFAULT_LIGHT_AZ.to_bits());
+static LIGHT_EL_BITS: AtomicU32 = AtomicU32::new(DEFAULT_LIGHT_EL.to_bits());
+/// Number of wavelengths traced per pixel.
+static SAMPLE_COUNT: AtomicU32 = AtomicU32::new(DEFAULT_SAMPLES);
 
 #[wasm_bindgen]
 pub fn set_ior(value: f32) {
@@ -50,6 +66,29 @@ pub fn set_color(r: f32, g: f32, b: f32) {
     COLOR_BITS[2].store(b.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
+/// Linear RGB color of the movable key light.
+#[wasm_bindgen]
+pub fn set_light(r: f32, g: f32, b: f32) {
+    LIGHT_COLOR_BITS[0].store(r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    LIGHT_COLOR_BITS[1].store(g.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    LIGHT_COLOR_BITS[2].store(b.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Position of the movable key light around the gem, in degrees: azimuth
+/// around the vertical axis (0 = front, 90 = right) and elevation above the
+/// equator.
+#[wasm_bindgen]
+pub fn set_light_angle(azimuth_deg: f32, elevation_deg: f32) {
+    LIGHT_AZ_BITS.store(azimuth_deg.rem_euclid(360.0).to_bits(), Ordering::Relaxed);
+    LIGHT_EL_BITS.store(elevation_deg.clamp(-80.0, 80.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Number of wavelengths traced per pixel (spectral dispersion resolution).
+#[wasm_bindgen]
+pub fn set_quality(samples: u32) {
+    SAMPLE_COUNT.store(samples.clamp(MIN_SAMPLES, MAX_SAMPLES), Ordering::Relaxed);
+}
+
 pub fn ior_value() -> f32 {
     let bits = IOR_BITS.load(Ordering::Relaxed);
     if bits == 0 {
@@ -61,6 +100,35 @@ pub fn ior_value() -> f32 {
 
 fn cut_value() -> usize {
     CUT_INDEX.load(Ordering::Relaxed).min(CUT_COUNT - 1) as usize
+}
+
+fn light_color_value() -> Vec3 {
+    let load = |slot: &AtomicU32| {
+        let bits = slot.load(Ordering::Relaxed);
+        if bits == 0 {
+            1.0
+        } else {
+            f32::from_bits(bits).clamp(0.0, 1.0)
+        }
+    };
+    Vec3::new(
+        load(&LIGHT_COLOR_BITS[0]),
+        load(&LIGHT_COLOR_BITS[1]),
+        load(&LIGHT_COLOR_BITS[2]),
+    )
+}
+
+/// Unit direction from the gem toward the movable key light, in world space.
+fn light_direction() -> Vec3 {
+    let az = f32::from_bits(LIGHT_AZ_BITS.load(Ordering::Relaxed)).to_radians();
+    let el = f32::from_bits(LIGHT_EL_BITS.load(Ordering::Relaxed)).to_radians();
+    Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos())
+}
+
+fn sample_count() -> u32 {
+    SAMPLE_COUNT
+        .load(Ordering::Relaxed)
+        .clamp(MIN_SAMPLES, MAX_SAMPLES)
 }
 
 fn color_value() -> Vec3 {
@@ -94,6 +162,10 @@ struct GemUniform {
     resolution: Vec4,
     /// xyz: per-channel Beer-Lambert absorption coefficient (linear RGB).
     optics: Vec4,
+    /// xyz: unit direction toward the movable key light, w: wavelength samples.
+    light: Vec4,
+    /// rgb: linear RGB color of the movable key light.
+    light_color: Vec4,
     /// xyz: outward-facing plane normal in gem space, w: plane offset.
     planes: [Vec4; MAX_PLANES],
 }
@@ -116,6 +188,9 @@ struct GemState {
     ior: f32,
     cut: usize,
     absorption: Vec3,
+    light_dir: Vec3,
+    light_color: Vec3,
+    samples: u32,
     aspect: f32,
     drag_anchor: Option<Vec2>,
     material: Handle<GemMaterial>,
@@ -272,6 +347,9 @@ fn pack_material(
     aspect: f32,
     ior: f32,
     absorption: Vec3,
+    light_dir: Vec3,
+    light_color: Vec3,
+    samples: u32,
     planes: &[Vec4],
     exposure: f32,
     width: f32,
@@ -282,11 +360,14 @@ fn pack_material(
         arr[i] = *p;
     }
     let count = planes.len().min(MAX_PLANES) as f32;
+    let light = light_dir.normalize_or_zero();
     GemUniform {
         quat: Vec4::new(quat.x, quat.y, quat.z, quat.w),
         view: Vec4::new(aspect, ior, count, exposure),
         resolution: Vec4::new(width.max(1.0), height.max(1.0), 0.0, 0.0),
         optics: Vec4::new(absorption.x, absorption.y, absorption.z, 0.0),
+        light: Vec4::new(light.x, light.y, light.z, samples as f32),
+        light_color: Vec4::new(light_color.x, light_color.y, light_color.z, 0.0),
         planes: arr,
     }
 }
@@ -303,6 +384,9 @@ fn setup(
     let cut = cut_value();
     let planes = cut_planes[cut].clone();
     let absorption = absorption_from_color(color_value());
+    let light_dir = light_direction();
+    let light_color = light_color_value();
+    let samples = sample_count();
     let initial_quat =
         Quat::from_rotation_y(0.62) * Quat::from_rotation_x(0.56) * Quat::from_rotation_z(-0.08);
     let ior = current_ior();
@@ -315,6 +399,9 @@ fn setup(
             aspect,
             ior,
             absorption,
+            light_dir,
+            light_color,
+            samples,
             &planes,
             1.0,
             width,
@@ -345,6 +432,9 @@ fn setup(
         ior,
         cut,
         absorption,
+        light_dir,
+        light_color,
+        samples,
         aspect,
         drag_anchor: None,
         material,
@@ -377,6 +467,21 @@ fn update_gem(
     let target_absorption = absorption_from_color(color_value());
     if (target_absorption - state.absorption).length_squared() > 1e-10 {
         state.absorption = target_absorption;
+        dirty = true;
+    }
+    let target_light = light_direction();
+    if (target_light - state.light_dir).length_squared() > 1e-8 {
+        state.light_dir = target_light;
+        dirty = true;
+    }
+    let target_light_color = light_color_value();
+    if (target_light_color - state.light_color).length_squared() > 1e-8 {
+        state.light_color = target_light_color;
+        dirty = true;
+    }
+    let target_samples = sample_count();
+    if target_samples != state.samples {
+        state.samples = target_samples;
         dirty = true;
     }
     let physical_width = window.resolution.physical_width().max(1) as f32;
@@ -416,6 +521,9 @@ fn update_gem(
                 state.aspect,
                 state.ior,
                 state.absorption,
+                state.light_dir,
+                state.light_color,
+                state.samples,
                 &state.planes,
                 exposure,
                 physical_width,

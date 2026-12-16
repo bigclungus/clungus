@@ -1,8 +1,9 @@
 // Internal raytracing for a faceted gem, drawn as one fullscreen material quad.
-// Every pixel traces red, green and blue through the gem's supporting planes:
-// entry refraction with Fresnel weighting, total internal reflection on the
-// inside, Fresnel-split exits, wavelength-dependent index of refraction, and
-// Beer-Lambert absorption along the internal path length.
+// Every pixel samples a spectrum of wavelengths across the gem's supporting
+// planes: entry refraction with Fresnel weighting, total internal reflection on
+// the inside, Fresnel-split exits, wavelength-dependent index of refraction,
+// Beer-Lambert absorption along the internal path length, and studio lighting
+// weighted through CIE color matching functions.
 import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
 @if(SRGB_OUTPUT)
 import bevy_render::color_operations::linear_to_srgb;
@@ -12,6 +13,8 @@ struct GemUniform {
     view: vec4<f32>,
     resolution: vec4<f32>,
     optics: vec4<f32>,
+    light: vec4<f32>,
+    light_color: vec4<f32>,
     planes: array<vec4<f32>, 128>,
 };
 
@@ -149,8 +152,9 @@ fn soft_panel(
     return color * (intensity * mx * my);
 }
 
-// A neutral studio environment: dim walls, soft ceiling glow and a few
-// rectangular light panels. These are what refracted and reflected rays see.
+// A studio environment: dim walls, soft ceiling glow, one colorable movable key
+// softbox and a few fixed neutral lights. These are what refracted and
+// reflected rays see.
 fn environment(raw_dir: vec3<f32>) -> vec3<f32> {
     let d = normalize(raw_dir);
     let y = d.y;
@@ -162,14 +166,20 @@ fn environment(raw_dir: vec3<f32>) -> vec3<f32> {
     c += vec3<f32>(0.10, 0.105, 0.13) * exp(-abs(y) * 5.5);
     c *= mix(1.0, 0.25, smoothstep(-0.10, -0.82, y));
 
-    // Big key softbox, upper left front.
+    // Movable key softbox whose position and linear RGB color come from the UI.
+    let key_dir = normalize(material.light.xyz);
+    let up_hint = select(
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        abs(key_dir.y) > 0.95,
+    );
     c += soft_panel(
         d,
-        vec3<f32>(-0.55, 0.72, 0.42),
-        vec3<f32>(0.0, 1.0, 0.0),
+        key_dir,
+        up_hint,
         0.58,
         0.42,
-        vec3<f32>(1.0, 0.96, 0.90),
+        material.light_color.rgb,
         6.5,
     );
     // Cool vertical strip on the right.
@@ -224,61 +234,73 @@ fn environment(raw_dir: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
-fn env_channel(dir: vec3<f32>, channel: u32) -> f32 {
-    let c = environment(dir);
-    if (channel == 0u) {
-        return c.x;
+// Cauchy-ish dispersion around the slider's green index. t runs 0 (650 nm,
+// red) to 1 (450 nm, blue), anchored so t = 0.5 is the slider's exact index.
+fn dispersion_ior(base_ior: f32, t: f32) -> f32 {
+    let spread = max(0.0, base_ior - 1.0) * 0.028;
+    var shift = mix(-0.40, 0.0, t * 2.0);
+    if (t > 0.5) {
+        shift = mix(0.0, 0.70, (t - 0.5) * 2.0);
     }
-    if (channel == 1u) {
-        return c.y;
-    }
-    return c.z;
+    return max(1.0001, base_ior + spread * shift);
 }
 
-// Per-channel Beer-Lambert absorption coefficient, in linear RGB.
-fn absorption_channel(channel: u32) -> f32 {
-    if (channel == 0u) {
-        return material.optics.x;
+// Beer-Lambert absorption per wavelength, interpolated between the picked
+// color's red (650 nm), green (550 nm) and blue (450 nm) coefficients.
+fn absorption_at(t: f32) -> f32 {
+    let a = material.optics;
+    if (t <= 0.5) {
+        return mix(a.x, a.y, t * 2.0);
     }
-    if (channel == 1u) {
-        return material.optics.y;
-    }
-    return material.optics.z;
+    return mix(a.y, a.z, (t - 0.5) * 2.0);
 }
 
-// Trace one wavelength through the gem. Returns the radiance for that channel.
-// Fresnel splitting is deterministic: at each non-TIR boundary the transmitted
-// ray samples the studio environment and the reflected ray continues inside.
-fn trace_channel(
+// Approximate CIE 1931 color matching functions (Wyman, Sloan & Shirley 2013)
+// converted to linear sRGB, used to weight each traced wavelength.
+fn cie_lobe(x: f32, mu: f32, s1: f32, s2: f32) -> f32 {
+    let sigma = select(s2, s1, x < mu);
+    let z = (x - mu) / sigma;
+    return exp(-0.5 * z * z);
+}
+
+fn spectral_rgb(wavelength: f32) -> vec3<f32> {
+    let cx = 1.056 * cie_lobe(wavelength, 599.8, 37.9, 31.0)
+        + 0.362 * cie_lobe(wavelength, 442.0, 16.0, 26.7)
+        - 0.065 * cie_lobe(wavelength, 501.1, 20.4, 26.2);
+    let cy = 0.821 * cie_lobe(wavelength, 568.8, 46.9, 40.5)
+        + 0.286 * cie_lobe(wavelength, 530.9, 16.3, 31.1);
+    let cz = 1.217 * cie_lobe(wavelength, 437.0, 11.8, 36.0)
+        + 0.681 * cie_lobe(wavelength, 459.0, 26.0, 13.8);
+    let rgb = vec3<f32>(
+        3.2406 * cx - 1.5372 * cy - 0.4986 * cz,
+        -0.9689 * cx + 1.8758 * cy + 0.0415 * cz,
+        0.0557 * cx - 0.2040 * cy + 1.0570 * cz,
+    );
+    return max(rgb, vec3<f32>(0.0));
+}
+
+// Trace one wavelength through the gem. Fresnel splitting is deterministic: at
+// each non-TIR boundary the transmitted ray samples the studio environment and
+// the reflected ray continues inside; each interior segment attenuates by
+// exp(-alpha * length).
+fn trace_wavelength(
     q: vec4<f32>,
     o_local: vec3<f32>,
     d_local: vec3<f32>,
     dir_world: vec3<f32>,
     entry: Hit,
-    ior: f32,
-    channel: u32,
-) -> f32 {
-    // Cauchy-ish dispersion around the slider's green-ish index.
-    let spread = max(0.0, ior - 1.0) * 0.028;
-    var ior_c = ior;
-    if (channel == 0u) {
-        ior_c = ior - spread * 0.40;
-    }
-    if (channel == 2u) {
-        ior_c = ior + spread * 0.70;
-    }
-    ior_c = max(1.0001, ior_c);
-    let alpha = absorption_channel(channel);
-
+    ior_c: f32,
+    alpha: f32,
+) -> vec3<f32> {
     if (!entry.hit) {
-        return env_channel(dir_world, channel);
+        return environment(dir_world);
     }
 
     let entry_n = material.planes[entry.plane].xyz;
     let cos_entry = max(0.0, -dot(entry_n, d_local));
     let f_entry = fresnel(cos_entry, 1.0, ior_c);
     let reflected_world = rotate(q, reflect_dir(d_local, entry_n));
-    var accum = f_entry * env_channel(reflected_world, channel);
+    var accum = f_entry * environment(reflected_world);
 
     if (1.0 - f_entry < 1e-4) {
         return accum;
@@ -311,7 +333,7 @@ fn trace_channel(
         let f_out = fresnel(cos_out, ior_c, 1.0);
         let out_dir = refract_dir(dir_in, -n, ior_c);
         let out_world = rotate(q, out_dir);
-        accum += weight * (1.0 - f_out) * env_channel(out_world, channel);
+        accum += weight * (1.0 - f_out) * environment(out_world);
 
         weight = weight * f_out;
         dir_in = reflect_dir(dir_in, n);
@@ -324,7 +346,7 @@ fn trace_channel(
     // Any light still bouncing at the bounce cap: contribute a dim environment
     // sample rather than dropping it to black.
     if (weight >= 0.001) {
-        accum += weight * 0.22 * env_channel(rotate(q, dir_in), channel);
+        accum += weight * 0.22 * environment(rotate(q, dir_in));
     }
     return accum;
 }
@@ -376,10 +398,32 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let d_local = rotate_inv(q, dir_world);
     let entry = intersect_entry(o_local, d_local);
     if (entry.hit) {
-        let r = trace_channel(q, o_local, d_local, dir_world, entry, ior, 0u);
-        let g = trace_channel(q, o_local, d_local, dir_world, entry, ior, 1u);
-        let b = trace_channel(q, o_local, d_local, dir_world, entry, ior, 2u);
-        color = vec3<f32>(r, g, b);
+        // Quality setting = number of wavelengths traced per pixel across
+        // 650..450 nm, weighted by CIE color matching and normalized so a flat
+        // spectrum stays white.
+        let samples = u32(clamp(material.light.w + 0.5, 3.0, 16.0));
+        let last = f32(samples - 1u);
+        var acc = vec3<f32>(0.0);
+        var wsum = vec3<f32>(0.0);
+        for (var s = 0u; s < samples; s = s + 1u) {
+            let t = f32(s) / last;
+            let wavelength = mix(650.0, 450.0, t);
+            let ior_c = dispersion_ior(ior, t);
+            let alpha_c = absorption_at(t);
+            let weight = spectral_rgb(wavelength);
+            let radiance = trace_wavelength(
+                q,
+                o_local,
+                d_local,
+                dir_world,
+                entry,
+                ior_c,
+                alpha_c,
+            );
+            acc += weight * radiance;
+            wsum += weight;
+        }
+        color = acc / max(wsum, vec3<f32>(1e-4));
     }
 
     color *= material.view.w;

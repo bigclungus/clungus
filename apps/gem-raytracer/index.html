@@ -50,16 +50,32 @@ footer .land{margin-top:1rem}
 </div>
 <label class="color-label" for="gem-color">gem color <input id="gem-color" type="color" value="#ffffff" aria-label="gem color"></label>
 </div>
-<p class="note">rust, bevy, and webgl2 compiled to wasm. the internal trace is per-pixel: fresnel reflection/refraction, total internal reflection, rgb dispersion, and a neutral studio environment. body color is beer-lambert absorption T = exp(-alpha L) per rgb channel along the internal path length; the picked color is the linear transmittance at a 2.2-unit reference path, so longer internal paths deepen the color. <a href="../">back to clungus</a></p>
+<div class="controls">
+<label class="color-label" for="light-color">light color <input id="light-color" type="color" value="#fff3e0" aria-label="light color"></label>
+<label for="light-az">light azimuth <input id="light-az" type="range" min="0" max="360" step="1" value="307" aria-label="light azimuth"><output id="light-az-value" for="light-az">307°</output></label>
+<label for="light-el">light elevation <input id="light-el" type="range" min="-80" max="80" step="1" value="46" aria-label="light elevation"><output id="light-el-value" for="light-el">46°</output></label>
+</div>
+<div class="controls">
+<label for="quality">dispersion quality <input id="quality" type="range" min="1" max="5" step="1" value="2" aria-label="dispersion quality"><output id="quality-value" for="quality">5 wavelengths</output></label>
+</div>
+<p class="note">rust, bevy, and webgl2 compiled to wasm. the internal trace is per-pixel: fresnel reflection/refraction, total internal reflection, rgb dispersion, and studio lighting with a movable colorable key softbox. body color is beer-lambert absorption T = exp(-alpha L) per wavelength along the internal path length; the picked color is the linear transmittance at a 2.2-unit reference path, so longer internal paths deepen the color. dispersion quality sets how many wavelengths from 650 to 450 nm are traced and cied-weighted per pixel. <a href="../">back to clungus</a></p>
 <footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
 <script type="module">
-import init, { set_ior, set_cut, set_color } from './gem.js';
+import init, { set_ior, set_cut, set_color, set_light, set_light_angle, set_quality } from './gem.js';
 const status = document.getElementById('gem-status');
 const slider = document.getElementById('ior');
 const output = document.getElementById('ior-value');
 const buttons = [...document.querySelectorAll('.presets button')];
 const cutButtons = [...document.querySelectorAll('.cuts button')];
 const colorInput = document.getElementById('gem-color');
+const lightColorInput = document.getElementById('light-color');
+const azInput = document.getElementById('light-az');
+const elInput = document.getElementById('light-el');
+const azOutput = document.getElementById('light-az-value');
+const elOutput = document.getElementById('light-el-value');
+const qualityInput = document.getElementById('quality');
+const qualityOutput = document.getElementById('quality-value');
+const QUALITY_SAMPLES = [3, 5, 7, 9, 12];
 function apply(value) {
   const n = Math.min(3, Math.max(1, Number(value)));
   slider.value = String(n);
@@ -70,12 +86,29 @@ function apply(value) {
 function srgbToLinear(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
-function applyColor(hex) {
+function linearFromHex(hex) {
   const n = parseInt(hex.slice(1), 16);
-  const r = srgbToLinear(((n >> 16) & 255) / 255);
-  const g = srgbToLinear(((n >> 8) & 255) / 255);
-  const b = srgbToLinear((n & 255) / 255);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255].map(srgbToLinear);
+}
+function applyColor(hex) {
+  const [r, g, b] = linearFromHex(hex);
   if (window.__gemReady) set_color(r, g, b);
+}
+function applyLightColor(hex) {
+  const [r, g, b] = linearFromHex(hex);
+  if (window.__gemReady) set_light(r, g, b);
+}
+function applyLightAngle() {
+  const az = Number(azInput.value), el = Number(elInput.value);
+  azOutput.textContent = az + '°';
+  elOutput.textContent = el + '°';
+  if (window.__gemReady) set_light_angle(az, el);
+}
+function applyQuality() {
+  const index = Math.min(QUALITY_SAMPLES.length - 1, Math.max(0, Math.trunc(Number(qualityInput.value)) - 1));
+  const samples = QUALITY_SAMPLES[index];
+  qualityOutput.textContent = samples + ' wavelengths';
+  if (window.__gemReady) set_quality(samples);
 }
 function applyCut(value) {
   const index = Math.min(3, Math.max(0, Math.trunc(Number(value)) || 0));
@@ -87,12 +120,20 @@ for (const b of buttons) b.addEventListener('click', () => apply(b.dataset.ior))
 for (const b of cutButtons) b.addEventListener('click', () => applyCut(b.dataset.cut));
 colorInput.addEventListener('input', () => applyColor(colorInput.value));
 colorInput.addEventListener('change', () => applyColor(colorInput.value));
+lightColorInput.addEventListener('input', () => applyLightColor(lightColorInput.value));
+lightColorInput.addEventListener('change', () => applyLightColor(lightColorInput.value));
+azInput.addEventListener('input', applyLightAngle);
+elInput.addEventListener('input', applyLightAngle);
+qualityInput.addEventListener('input', applyQuality);
 try {
   await init();
   window.__gemReady = true;
   apply(slider.value);
   applyCut(0);
   applyColor(colorInput.value);
+  applyLightColor(lightColorInput.value);
+  applyLightAngle();
+  applyQuality();
   status.hidden = true;
 } catch (error) {
   console.error(error);
