@@ -13,6 +13,7 @@ import { workerDeployment } from '../../operator/src/deployment.js'
 import { runCommand, type CommandRequest } from '../../platform/src/commands.js'
 import { manageMemories, type MemoryManageRequest } from './memory.js'
 import { emojiSpriteActivities } from './emoji-sprite.js'
+import { pitOfToilActivities } from './pit-of-toil.js'
 import { activitiesFor } from './activities.js'
 import { archiveJobRuns } from './job-history.js'
 import { runRetention } from './retention.js'
@@ -32,6 +33,15 @@ async function registerBackgroundWork(name: string, connection: Connection, sign
       delay = Math.min(delay * 2, 60_000)
     }
   }
+}
+
+export function ensurePitOfWorkflow(client: Client) {
+  return client.workflow.start('PitOfWorkflow', {
+    taskQueue: 'clungus-jobs',
+    workflowId: 'pit-of-toil',
+    workflowIdConflictPolicy: 'USE_EXISTING',
+    args: [],
+  })
 }
 
 async function main() {
@@ -63,6 +73,7 @@ async function main() {
         ...createCompactionActivities(services.store, schedule),
         ...dreamActivities(services.control, ids('CLUNGUS_DISCORD_CHANNEL_IDS'), schedule),
         ...emojiSpriteActivities(),
+        ...pitOfToilActivities(),
         manageMemories: async (request: MemoryManageRequest) => manageMemories(request),
         runCommand: async (request: CommandRequest) => {
           await assertAllowed(services.control, 'scheduled')
@@ -76,6 +87,7 @@ async function main() {
       registerBackgroundWork('dream schedule', clientConnection, shutdown.signal, () => ensureDreamSchedule(client)),
       registerBackgroundWork('haiku schedule', clientConnection, shutdown.signal, () => ensureHaikuSchedule(client)),
       registerBackgroundWork('conversation compaction', clientConnection, shutdown.signal, () => startRoomCompaction(client)),
+      registerBackgroundWork('pit of toil', clientConnection, shutdown.signal, () => ensurePitOfWorkflow(client)),
       runEmbeddingIndex(services.control, shutdown.signal),
     )
     await Promise.all([chat.run(), jobs.run()])
