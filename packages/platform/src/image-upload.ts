@@ -36,7 +36,7 @@ export function readWorkspaceImage(workspace: string, requested: unknown): Works
   const name = path.basename(file)
   if (!validImageName(name)) throw new Error('Choose an image filename without control characters.')
   const mimeType = imageMimeType(name)
-  if (!mimeType) throw new Error('Choose an SVG, PNG, JPEG, GIF or WebP image file.')
+  if (!mimeType) throw new Error('Choose an SVG, PNG, JPEG, GIF, WebP or WebM file.')
   const data = readFileSync(file)
   if (data.byteLength !== stat.size) throw new Error('Image file changed while it was being read.')
   validateImageBytes(mimeType, data)

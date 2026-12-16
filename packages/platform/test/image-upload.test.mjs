@@ -16,6 +16,7 @@ test('image mime detection and byte validation reject unsupported or mislabeled 
   assert.equal(imageMimeType('photo.jpg'), 'image/jpeg')
   assert.equal(imageMimeType('anim.gif'), 'image/gif')
   assert.equal(imageMimeType('pic.webp'), 'image/webp')
+  assert.equal(imageMimeType('clip.webm'), 'video/webm')
   assert.equal(imageMimeType('notes.txt'), undefined)
   assert.doesNotThrow(() => validateImageBytes('image/svg+xml', Buffer.from(svg)))
   assert.doesNotThrow(() => validateImageBytes('image/png', png))
@@ -23,6 +24,9 @@ test('image mime detection and byte validation reject unsupported or mislabeled 
   assert.throws(() => validateImageBytes('image/png', Buffer.from(svg)), /not a PNG/)
   assert.throws(() => validateImageBytes('image/svg+xml', Buffer.from('<html></html>')), /not an SVG/)
   assert.throws(() => validateImageBytes('image/webp', Buffer.from('RIFF0000NOPE')), /not a WebP/)
+  const webm = Buffer.concat([Buffer.from('1a45dfa39f4286810142f7810142f2810442f381084282847765626d', 'hex'), Buffer.alloc(40)])
+  assert.doesNotThrow(() => validateImageBytes('video/webm', webm))
+  assert.throws(() => validateImageBytes('video/webm', Buffer.from('not a webm video at all, really not one')), /not a WebM/)
 })
 
 test('workspace image validation converts SVG to a rendered PNG and keeps paths inside the workspace', async t => {
@@ -53,7 +57,7 @@ test('workspace image validation converts SVG to a rendered PNG and keeps paths 
   assert.throws(() => readWorkspaceImage(root, '../outside/secret.png'), /inside the workspace/)
   assert.throws(() => readWorkspaceImage(root, '/etc/passwd'), /inside the workspace/)
   assert.throws(() => readWorkspaceImage(root, 'missing.png'), /not found/)
-  assert.throws(() => readWorkspaceImage(root, 'art/notes.txt'), /SVG, PNG, JPEG, GIF or WebP/)
+  assert.throws(() => readWorkspaceImage(root, 'art/notes.txt'), /SVG, PNG, JPEG, GIF, WebP or WebM/)
   assert.throws(() => readWorkspaceImage(root, 'art/fake.png'), /not a PNG/)
   assert.throws(() => readWorkspaceImage(root, 'art/huge.svg'), /too large to rasterize/)
   assert.throws(() => readWorkspaceImage(root, 'art/broken.svg'), /Could not render SVG to PNG/)

@@ -1,6 +1,6 @@
 export const MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 
-export type ImageMime = 'image/svg+xml' | 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+export type ImageMime = 'image/svg+xml' | 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'video/webm'
 
 const mimes: Record<string, ImageMime> = {
   '.svg': 'image/svg+xml',
@@ -9,6 +9,7 @@ const mimes: Record<string, ImageMime> = {
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
   '.webp': 'image/webp',
+  '.webm': 'video/webm',
 }
 
 export function imageMimeType(name: string): ImageMime | undefined {
@@ -70,6 +71,12 @@ export function validateImageBytes(mimeType: ImageMime, data: Buffer): void {
     if (data.byteLength < 12 || head.subarray(0, 4).toString('latin1') !== 'RIFF' ||
         head.subarray(8, 12).toString('latin1') !== 'WEBP')
       throw new Error('File content is not a WebP image.')
+    return
+  }
+  if (mimeType === 'video/webm') {
+    if (data.byteLength < 32 || head.subarray(0, 4).toString('hex') !== '1a45dfa3' ||
+        !data.subarray(0, 64).includes(Buffer.from('webm')))
+      throw new Error('File content is not a WebM video.')
     return
   }
   let text: string

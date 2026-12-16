@@ -78,7 +78,7 @@ export const replyToMessageTool = tool("reply_to_message",
   { seq: { type: "integer" }, messageId: text, text }, ["text"]);
 
 export const attachImageTool = tool("attach_image",
-  "Attach an image file from the workspace to Discord. Supply a path inside the workspace to an SVG, PNG, JPEG, GIF or WebP file and an optional caption as text. SVG files are rendered to PNG before upload so Discord displays them. Call alone to make the uploaded image your reply; pass text as its caption. Optionally supply seq or messageId to reply to a specific message.",
+  "Attach an image or WebM video file from the workspace to Discord. Supply a path inside the workspace to an SVG, PNG, JPEG, GIF, WebP or WebM file and an optional caption as text. SVG files are rendered to PNG before upload so Discord displays them. Call alone to make the uploaded file your reply; pass text as its caption. Optionally supply seq or messageId to reply to a specific message.",
   { path: text, text, seq: { type: "integer" }, messageId: text }, ["path"]);
 
 export const sendUpdateTool = tool("send_update",
