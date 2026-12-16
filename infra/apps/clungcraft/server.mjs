@@ -9,7 +9,7 @@ const assets = new Map([
   ['/watch.css', ['watch.css', 'text/css']],
   ['/watch.js', ['watch.js', 'text/javascript']],
 ])
-const feedPath = /^\/api\/watch\/(?:state|live\/(?:index\.m3u8|\d{1,20}\.ts))$/
+const feedPath = /^\/api\/watch\/(?:state|planner|live\/(?:index\.m3u8|\d{1,20}\.ts))$/
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
 export async function createWatchServer(directory, socketPath) {
@@ -23,6 +23,7 @@ export async function createWatchServer(directory, socketPath) {
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Content-Security-Policy',csp)
     res.setHeader('Cache-Control','no-store')
+    if (req.url === '/api/watch/questions') return votes.handle(req,res,true)
     if (req.url === '/api/watch/votes') return votes.handle(req,res)
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405,{Allow:'GET, HEAD'}).end()
     if (req.url === '/healthz') return res.writeHead(204).end()

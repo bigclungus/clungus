@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const duration = 60_000, lifetime = 300_000, minimum = 2
+const duration = 60_000, lifetime = 300_000
+const nothing = 'nothing'
 const maxIdeas = 8, maxViewers = 2048
 
 // Only an in-game idea. The planner must still treat natural language as
@@ -54,6 +55,7 @@ function openDatabase(directory) {
     db.exec('CREATE TABLE IF NOT EXISTS poll(singleton INTEGER PRIMARY KEY, round TEXT, endsAt INTEGER, previous TEXT);' +
       'CREATE TABLE IF NOT EXISTS ideas(id TEXT PRIMARY KEY, text TEXT, author TEXT UNIQUE);' +
       'CREATE TABLE IF NOT EXISTS ballots(viewer TEXT PRIMARY KEY, choice TEXT);' +
+      'CREATE TABLE IF NOT EXISTS questions(singleton INTEGER PRIMARY KEY, askedAt INTEGER);' +
       'CREATE INDEX IF NOT EXISTS ballot_idea ON ballots(choice)')
     db.prepare('INSERT OR IGNORE INTO poll(singleton,round) VALUES(1,?)').run(randomUUID())
     return db
@@ -64,7 +66,39 @@ function openDatabase(directory) {
 }
 
 function ideas(db) {
-  return db.prepare('SELECT id,text,(SELECT count(*) FROM ballots WHERE choice=id) AS votes FROM ideas ORDER BY rowid').all()
+  const rows = db.prepare('SELECT id,text,(SELECT count(*) FROM ballots WHERE choice=id) AS votes FROM ideas ORDER BY rowid').all()
+  const {votes} = db.prepare('SELECT count(*) AS votes FROM ballots WHERE choice=?').get(nothing)
+  return [...rows,{id:nothing,text:'Do nothing',votes}]
+}
+
+function minimum(choices) {
+  return choices <= 1 ? 1 : 2
+}
+
+function publish(target,data) {
+  const temp = target+'.tmp'
+  writeFileSync(temp,JSON.stringify(data),{mode:0o600,flush:true})
+  renameSync(temp,target)
+}
+
+// One shared mailbox, never a backlog of inference requests. Keep the cooldown
+// across process restarts, even if a worker consumes the question immediately.
+function questions(db,directory,now,text) {
+  const target = join(directory,'question.json')
+  const last = db.prepare('SELECT askedAt FROM questions WHERE singleton=1').get()
+  if (last && now >= last.askedAt+lifetime) {
+    try { unlinkSync(target) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    db.exec('DELETE FROM questions')
+  }
+  if (!text) return
+  if (last && now < last.askedAt+duration) {
+    const retry = Math.ceil((last.askedAt+duration-now)/1000)
+    return {retry,error:'The planner takes one public question a minute. Try again in '+retry+'s.'}
+  }
+  const question = {text,askedAt:now,expiresAt:now+lifetime}
+  db.prepare('INSERT OR REPLACE INTO questions(singleton,askedAt) VALUES(1,?)').run(now)
+  publish(target,question)
+  return question
 }
 
 function advance(db,directory,now) {
@@ -77,14 +111,14 @@ function advance(db,directory,now) {
     previous = null
   }
   if (endsAt !== null && now >= endsAt) {
-    const [first,second] = ideas(db).sort((a,b)=>b.votes-a.votes)
-    if (first?.votes >= minimum && first.votes !== second?.votes && now < endsAt+lifetime) {
+    const options = ideas(db)
+    const choices = options.length-1
+    const [first,second] = options.sort((a,b)=>b.votes-a.votes)
+    if (first.id !== nothing && first.votes >= minimum(choices) && first.votes !== second?.votes && now < endsAt+lifetime) {
       // If interrupted between rename and commit, repeat with the very same
       // winning ID and original deadline. A restart never extends a win.
-      previous = {...first,endedAt:endsAt,expiresAt:endsAt+lifetime}
-      const temp = target+'.tmp'
-      writeFileSync(temp,JSON.stringify(previous),{mode:0o600,flush:true})
-      renameSync(temp,target)
+      previous = {...first,choices,endedAt:endsAt,expiresAt:endsAt+lifetime}
+      publish(target,previous)
     }
     round = randomUUID()
     endsAt = null
@@ -105,19 +139,20 @@ function applyVote(db,poll,viewer,input,now) {
     return 'That suggestion is no longer available.'
   }
   if (input.text) {
+    poll.canSuggest = false
     id = randomUUID()
     db.prepare('INSERT INTO ideas(id,text,author) VALUES(?,?,?)').run(id,input.text,viewer)
-    if (poll.endsAt === null) {
-      poll.endsAt = now + duration
-      db.prepare('UPDATE poll SET endsAt=?').run(poll.endsAt)
-    }
-    poll.canSuggest = false
+  }
+  if (poll.endsAt === null) {
+    poll.endsAt = now + duration
+    db.prepare('UPDATE poll SET endsAt=?').run(poll.endsAt)
   }
   if (id !== poll.mine) {
     db.prepare('INSERT INTO ballots(viewer,choice) VALUES(?,?) ON CONFLICT(viewer) DO UPDATE SET choice=excluded.choice')
       .run(viewer,id)
     poll.mine = id
     poll.suggestions = ideas(db)
+    poll.minimum = minimum(poll.suggestions.length-1)
   }
 }
 
@@ -129,15 +164,17 @@ function transaction(db,directory,viewerId,input) {
     const now = Date.now()
     const {round,endsAt,previous} = advance(db,directory,now)
     let result
-    if (viewerId !== undefined) {
+    if (input?.question || viewerId === undefined) {
+      result = questions(db,directory,now,input?.question)
+    } else {
       const viewer = viewerId && hash(round,viewerId)
       const mine = viewer && db.prepare('SELECT choice FROM ballots WHERE viewer=?').get(viewer)?.choice
       const suggestions = ideas(db)
       const count = suggestions.reduce((total,row)=>total+row.votes,0)
       const full = !mine && count >= maxViewers
-      const canSuggest = !!viewer && !full && suggestions.length < maxIdeas &&
+      const canSuggest = !!viewer && !full && suggestions.length-1 < maxIdeas &&
         !db.prepare('SELECT 1 FROM ideas WHERE author=?').get(viewer)
-      result = {now,round,endsAt,minimum,suggestions,mine:mine ?? null,canSuggest,...(previous && {previous})}
+      result = {now,round,endsAt,minimum:minimum(suggestions.length-1),suggestions,mine:mine ?? null,canSuggest,...(previous && {previous})}
       if (input) {
         const error = full ? 'This round is full.' : applyVote(db,result,viewer,input,now)
         if (error) result = {error}
@@ -155,7 +192,7 @@ function validId(value) {
   return typeof value === 'string' && uuid.test(value)
 }
 
-async function submission(req) {
+async function submission(req,question) {
   const limit = 1024
   if (Number(req.headers['content-length']) > limit) return
   const chunks = []
@@ -168,8 +205,12 @@ async function submission(req) {
       chunks.push(chunk)
     }
     const data = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)))
+    if (question) {
+      const text = suggestionText(data?.text)
+      return text && Object.keys(data).length === 1 ? {question:text} : undefined
+    }
     if (!validId(data?.round) || Object.keys(data).length !== 2) return
-    if (validId(data.id)) return {round:data.round,id:data.id}
+    if (data.id === nothing || validId(data.id)) return {round:data.round,id:data.id}
     const text = suggestionText(data.text)
     if (text) return {round:data.round,text}
   } catch {
@@ -195,18 +236,22 @@ export function createVotes(directory) {
   const timer = setInterval(tick,1000).unref()
   return {
     close() { clearInterval(timer); db?.close() },
-    async handle(req,res) {
+    async handle(req,res,question=false) {
       const reply = (status,body)=>{
         if (!req.complete) req.resume()
         if (!res.destroyed) res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(body))
       }
       const post = req.method === 'POST'
+      if (question && !post) {
+        res.setHeader('Allow','POST')
+        return reply(405,{error:'Use POST.'})
+      }
       if (!post && req.method !== 'GET') {
         res.setHeader('Allow','GET, POST')
         return reply(405,{error:'Use GET or POST.'})
       }
       if (post && req.headers.origin !== 'https://apps.clung.us')
-        return reply(403,{error:'Vote from the public viewer.'})
+        return reply(403,{error:'Use the public viewer.'})
       const viewer = req.headers['x-viewer-id']
       if ((post || viewer !== undefined) && !validId(viewer))
         return reply(400,{error:'A valid viewer ID is required.'})
@@ -219,16 +264,20 @@ export function createVotes(directory) {
         return reply(400,{error:'GET does not accept a body.'})
       if (post && (req.headers['content-encoding'] ||
           !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')))
-        return reply(415,{error:'Send a JSON vote.'})
-      const input = post && await submission(req)
+        return reply(415,{error:'Send JSON.'})
+      const input = post && await submission(req,question)
       if (post && !input)
-        return reply(400,{error:'Choose a listed idea or suggest a plain Minecraft goal in up to 100 characters.'})
+        return reply(400,{error:question ? 'Ask a plain Minecraft question in up to 100 characters.' : 'Choose a listed idea or suggest a plain Minecraft goal in up to 100 characters.'})
       if (res.destroyed) return
       try {
         const result = run(id,input)
+        if (result.retry) {
+          res.setHeader('Retry-After',String(result.retry))
+          return reply(429,{error:result.error})
+        }
         return reply(result.error ? 409 : 200,result)
       } catch {
-        return reply(503,{error:'Voting is temporarily unavailable.'})
+        return reply(503,{error:question ? 'Questions are temporarily unavailable.' : 'Voting is temporarily unavailable.'})
       }
     },
   }

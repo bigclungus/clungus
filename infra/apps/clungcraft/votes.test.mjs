@@ -8,6 +8,7 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createVotes, suggestionText } from './votes.mjs'
 
+const nothing = {id:'nothing',text:'Do nothing',votes:0}
 const start = 1_800_000_000_000
 const alice = randomUUID(), bob = randomUUID(), ip = '192.0.2.12'
 const json = {origin:'https://apps.clung.us','content-type':'application/json'}
@@ -24,7 +25,7 @@ function setup(t) {
   function open() {
     const app = createVotes(dir)
     apps.add(app)
-    async function send(viewer,data,status=200,headers={}) {
+    async function send(viewer,data,status=200,headers={},question=false) {
       const post = data !== undefined
       const req = Readable.from(post ? [Buffer.from(typeof data === 'string' ? data : JSON.stringify(data))] : [])
       req.method = post ? 'POST' : 'GET'
@@ -34,7 +35,7 @@ function setup(t) {
         setHeader() {},
         writeHead(value) { code=value; return this },
         end(message) { body=JSON.parse(message) },
-      })
+      },question)
       assert.equal(code,status,JSON.stringify(body))
       if (status !== 200) assert.deepEqual(Object.keys(body),['error'])
       return body
@@ -49,17 +50,17 @@ test('suggestions self-vote, votes switch without multiplying and overlapping re
   const {send} = open()
   const other = open()
   const {round} = await send()
-  assert.deepEqual(await send(),{now:start,round,endsAt:null,minimum:2,suggestions:[],mine:null,canSuggest:false})
+  assert.deepEqual(await send(),{now:start,round,endsAt:null,minimum:1,suggestions:[nothing],mine:null,canSuggest:false})
   const first = await send(alice,{round,text:'  Find    diamonds  '},200,{'cf-connecting-ip':ip})
   assert.equal(first.endsAt,start+60_000)
   assert.equal(first.canSuggest,false)
-  assert.deepEqual(first.suggestions,[{id:first.mine,text:'Find diamonds',votes:1}])
+  assert.deepEqual(first.suggestions,[{id:first.mine,text:'Find diamonds',votes:1},nothing])
   await send(alice.toUpperCase(),{round,text:'New idea'},409)
   await other.send(bob,{round,text:'find diamonds'},409)
   const second = await other.send(bob,{round,text:'Build a house'})
   const ballot = {round,id:second.mine}
   const switched = await send(alice,ballot)
-  assert.deepEqual(switched.suggestions.map(s=>s.votes),[0,2])
+  assert.deepEqual(switched.suggestions.map(s=>s.votes),[0,2,0])
   assert.deepEqual(await other.send(alice,ballot),switched)
   assert.deepEqual(await send(alice),switched)
   assert.equal((await send()).mine,null)
@@ -78,7 +79,7 @@ test('a timer publishes only the unique leader and retains the winner across tie
   tick(59_999)
   assert.equal(existsSync(target),false)
   tick(1)
-  const previous = {id,text:'Plant trees',votes:2,endedAt:endsAt,expiresAt:endsAt+300_000}
+  const previous = {id,text:'Plant trees',votes:2,choices:1,endedAt:endsAt,expiresAt:endsAt+300_000}
   assert.deepEqual(winner(),previous) // No one polled at the deadline.
   const next = await send(alice)
   assert.equal(next.mine,null)
@@ -94,7 +95,10 @@ test('a timer publishes only the unique leader and retains the winner across tie
   }
   tick(60_000)
   assert.deepEqual(winner(),previous)
-  await send(alice,{round:(await send()).round,text:'Go fishing'})
+  const solo = await send(alice,{round:(await send()).round,text:'Go fishing'})
+  const second = await send(bob,{round:solo.round,text:'Build a tower'})
+  assert.equal(second.minimum,2)
+  await send(bob,{round:solo.round,id:nothing.id})
   tick(60_000)
   assert.deepEqual((await send()).previous,previous)
   tick(previous.expiresAt-Date.now()-1)
@@ -157,7 +161,7 @@ test('failed atomic publication retries the original result with the original ex
   await send(undefined,undefined,503)
   rmSync(target,{recursive:true})
   tick(1000)
-  assert.deepEqual(winner(),{id,text:'Find sheep',votes:2,endedAt:endsAt,expiresAt:endsAt+300_000})
+  assert.deepEqual(winner(),{id,text:'Find sheep',votes:2,choices:1,endedAt:endsAt,expiresAt:endsAt+300_000})
 })
 
 test('eight ideas still accept votes, stale submissions fail even before the timer fires',async t=>{
@@ -207,4 +211,65 @@ test('rate limits apply per viewer and per Cloudflare IP without blocking reads'
   await send(randomUUID(),{round,id},429,headers)
   tick(10_000)
   await send(bob,{round,id},200,headers)
+})
+
+test('one real choice passes with a single vote, even after a switch',async t=>{
+  const {open,tick,winner} = setup(t)
+  const {send} = open()
+  const {round} = await send()
+  const idle = await send(alice,{round,id:nothing.id})
+  assert.equal(idle.endsAt,start+60_000)
+  assert.equal(idle.canSuggest,true)
+  const solo = await send(alice,{round,text:'Explore'})
+  assert.equal(solo.minimum,1)
+  assert.deepEqual(solo.suggestions.at(-1),nothing)
+  tick(60_000)
+  assert.deepEqual(winner(),{id:solo.mine,text:'Explore',votes:1,choices:1,endedAt:solo.endsAt,expiresAt:solo.endsAt+300_000})
+})
+
+test('do nothing never publishes and blocks tied or losing ideas',async t=>{
+  const {open,tick,target} = setup(t)
+  const {send} = open()
+  for (const n of [0,1,2,3]) {
+    const {round} = await send()
+    await send(alice,{round,text:'Do nothing'},409)
+    await send(alice,{round,id:nothing.id})
+    if (n) {
+      const idea = await send(bob,{round,text:'Swim'})
+      if (n>=2) {
+        await send(randomUUID(),{round,id:idea.mine})
+        await send(randomUUID(),{round,id:nothing.id})
+      }
+      if (n===3) await send(randomUUID(),{round,id:nothing.id})
+    }
+    tick(60_000)
+    assert.equal(existsSync(target),false)
+    assert.deepEqual((await send()).suggestions,[nothing])
+  }
+})
+
+test('questions are a bounded, expiring public mailbox independent of votes',async t=>{
+  const {dir,open,tick,target} = setup(t)
+  const file = join(dir,'question.json')
+  const first = open()
+  const ask = (app,data,status=200,headers={})=>app.send(randomUUID(),data,status,headers,true)
+  const text = 'How many sticks do you have?'
+  for (const data of [{text:'/stop'},{text:'a'.repeat(101)},{text,round:randomUUID()},{text,secret:true}])
+    await ask(first,data,400)
+  await ask(first,{text},403,{origin:'null'})
+  assert.equal(existsSync(file),false)
+  const saved = await ask(first,{text})
+  assert.deepEqual(saved,{text,askedAt:start,expiresAt:start+300_000})
+  assert.deepEqual(JSON.parse(readFileSync(file)),saved)
+  const next = open()
+  tick(59_999)
+  await ask(next,{text:'Another question?'},429)
+  assert.deepEqual(JSON.parse(readFileSync(file)),saved)
+  tick(1)
+  const latest = await ask(next,{text:'Why dig?'})
+  assert.deepEqual(JSON.parse(readFileSync(file)),latest)
+  assert.equal((await first.send()).endsAt,null)
+  tick(300_000)
+  assert.equal(existsSync(file),false)
+  assert.equal(existsSync(target),false)
 })

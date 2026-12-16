@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import type { RequestListener } from 'node:http'
 import { cameraResources } from './clungcraft-watch.js'
 
@@ -5,6 +6,33 @@ const maxSegments = 8
 const maxBytes = 8 * 1024 * 1024
 const segmentSeconds = 15
 const liveWindowMs = 150
+
+// Only transient, explicitly public worker fields. Never return the raw file.
+export function publicPlanner(raw:string, now=Date.now()) {
+  const result:unknown[]=[]
+  const rows=JSON.parse(raw)
+  if (!Array.isArray(rows)) return result
+  const clean=(s:string,n:number)=>s.slice(0,n).replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'')
+  for (const row of rows.slice(0,8)) {
+    if (!row || typeof row!=='object') continue
+    const {at,turn,askedAt,question,answer,thought,plan,elapsedMs}=row
+    if (!Number.isSafeInteger(at) || at>now || now-at>=900000 || !Number.isSafeInteger(turn)) continue
+    if (Number.isSafeInteger(askedAt) && typeof question==='string' && typeof answer==='string')
+      result.push({at,turn,askedAt,question:clean(question,100),answer:clean(answer,600)})
+    else if (typeof thought==='string' && Array.isArray(plan) && Number.isFinite(elapsedMs))
+      result.push({at,turn,thought:clean(thought,8192),elapsedMs,
+        plan:plan.slice(0,5).filter(s=>typeof s==='string').map(s=>clean(s,120))})
+  }
+  return result
+}
+
+async function planner() {
+  try { return Buffer.from(JSON.stringify(publicPlanner(await readFile('/run/clungus-craft/planner.json','utf8')))) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code==='ENOENT') return Buffer.from('[]')
+    throw error
+  }
+}
 
 export function createPublicFeed(origin:string):RequestListener {
   const lookup = cameraResources(origin)
@@ -37,7 +65,9 @@ export function createPublicFeed(origin:string):RequestListener {
     // Exact raw paths only, including when the request carries a query or
     // dot segments that URL parsing would otherwise normalize away.
     const path = req.url ?? ''
-    const resource = lookup(path)
+    const resource = path==='/planner'
+      ? {media:false,mime:'application/json',load:planner}
+      : lookup(path)
     if (!resource) { res.writeHead(404).end(); return }
     try {
       trim()

@@ -52,7 +52,7 @@ Run `pnpm build` before `pnpm test` so the versioned dashboard and spectator ass
 
 - The public landing page and `?preview=1` keep their existing dashboard behavior. A request with `?frame_id=probe` returns the Clungcraft shell when enabled. Only that HTML allows embedding in Discord.
 - Anonymous requests to `/job-studio/api/watch/state` and `/job-studio/api/watch/live/index.m3u8` return 401 when enabled and 404 when disabled. The gateway accepts a bearer session only for these resources and numeric MPEG-TS segments. It never accepts a spectator session as a dashboard login.
-- Launch the Activity in the selected channel to check the video, overlay toggle and reconnection. Confirm another channel is denied. The dashboard and Discord job cards continue to work with the spectator disabled.
+- Launch the Activity in the selected channel to check the video, sidebar toggle and reconnection. Confirm another channel is denied. The dashboard and Discord job cards continue to work with the spectator disabled.
 
 ### Launching without a channel card
 

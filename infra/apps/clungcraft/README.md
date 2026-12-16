@@ -2,19 +2,27 @@
 
 Anyone can open [Watch Clungus](https://apps.clung.us/clungcraft/) without a Discord account. Publishing also lists the viewer on the public apps index.
 
-**Treat the picture, suggestions, goals, plan and action labels as public.** They can contain user text or coordinates. The HUD omits the structured player position, internal run ID, raw command fields and error details. The public viewer has no direct game, server console or dashboard controls. Discord Activity access remains separate.
+**Treat the picture, suggestions, goals, plan, questions, answers, planner traces and action labels as public.** They can contain user text or coordinates. The HUD omits the structured player position, internal run ID, raw command fields and error details. The public viewer has no direct game, server console or dashboard controls. Discord Activity access remains separate.
 
 ## Viewer ideas
 
-The first suggestion starts a one-minute round. A round already in progress keeps its original deadline across updates. Each viewer gets one proposal (up to 100 characters) and one vote that they can switch. Proposing an idea votes for it. A unique leader with at least two votes wins. Ties and solo ideas expire. There are up to eight ideas and 2,048 votes per round.
+The first suggestion or vote starts a one-minute round. A round already in progress keeps its original deadline across updates. Each viewer gets one proposal (up to 100 characters) and one vote that they can switch. Proposing an idea votes for it. A single proposal can win with one vote. Two or more proposals require at least two votes for the winner. Every round starts with a separate “Do nothing” option at zero votes. It does not count as a proposal. Ties, insufficient votes and a “Do nothing” win leave the current mission alone. There are up to eight ideas and 2,048 votes per round.
 
 The browser stores a random ID locally. The server stores a per-round hash with each ballot, clears ballots and proposals at close, and keeps the latest winner for five minutes. Short rate limits also apply by browser and network where available. Anonymous voting cannot guarantee one vote per person.
 
-The app saves rounds in `votes.sqlite` in its persistent data directory. It closes them even without a connected viewer. A win atomically replaces `steer.json` with a short suggestion, ID, count and timestamps. The [worker unit](../../vbox/clungus-craft-worker.service) points `CLUNGCRAFT_STEER_FILE` there. Deploy a Clungcraft worker with viewer idea support and the matching unit before enabling voting. Keep the unit in the private craft bundle on the work disk for rebuilds.
+The app saves rounds in `votes.sqlite` in its persistent data directory. It closes them even without a connected viewer. A win atomically replaces `steer.json` with a short suggestion, ID, vote count, proposal count and timestamps. The [worker unit](../../vbox/clungus-craft-worker.service) points `CLUNGCRAFT_STEER_FILE` there. Deploy a Clungcraft worker with viewer idea support and the matching unit before enabling voting. Keep the unit in the private craft bundle on the work disk for rebuilds.
 
 The latest unexpired winner sets the active objective at the next safe batch boundary. Qwen chooses its steps. The five-minute limit applies to pickup. Once accepted, the objective survives replanning until the bot verifies the outcome, a newer vote wins or Discord steers the mission. Paused games stay paused. An explicit mission stop condition still applies.
 
 The panel matches the winning round to the bot's own status. A queued result has no matching receipt yet. In progress means the planner has selected an active step. Replanning means the plan needs another attempt. Plan finished means the game's observations or action receipts verified the plan. The expandable inventory shows item counts from the latest observation. The held item is marked when present.
+
+## Planner questions
+
+Viewers can ask a public question in up to 100 characters. The browser sends a JSON object with a single `text` field to `POST /api/watch/questions` with the same origin and viewer ID checks as voting. The app accepts one question per minute across all viewers. A busy response includes a `Retry-After` header. A successful response acknowledges receipt only.
+
+The app atomically replaces `question.json` beside `steer.json` with the newest question, its `askedAt` timestamp and a five-minute expiry. A newer question can replace one the planner has not picked up. Questions do not count as votes or set an objective. The public viewer reads planner updates via `GET /api/watch/planner`.
+
+The public feed serves up to four answers and four full Qwen planner traces from the last 15 minutes. The worker atomically replaces `/run/clungus-craft/planner.json` in its own runtime directory. A worker restart clears the history. The feed projects the model’s reasoning text, checklist and timing separately from the camera and HUD. It does not publish prompts, transport headers or failed request bodies. Plan text can mention any mission, location or game facts in Qwen’s input.
 
 ## Build and publish
 
@@ -56,7 +64,7 @@ curl -fsS "$base/live/index.m3u8"
 curl -fsS "$base/votes"
 ```
 
-The only POST endpoint is `api/watch/votes`. The read-only HUD, HLS playlist and numbered video segments come through `/var/lib/clungus/apps/data/clungcraft/watch.sock`. The socket activates a user service that reads the camera locally. It opens no extra TCP port.
+The POST endpoints are `api/watch/votes` and `api/watch/questions`. The read-only HUD, planner updates, HLS playlist and numbered video segments come through `/var/lib/clungus/apps/data/clungcraft/watch.sock`. The socket activates a user service that reads the camera locally. It opens no extra TCP port.
 
 The work VDI holds the published release and route under `/var/lib/clungus/apps`, plus the feed and enabled user units under `/var/lib/clungus/home`. Rebuilding the guest with the same VDI restores the viewer when the user manager, apps platform and camera come back online. Repeat the checks above after replacement.
 

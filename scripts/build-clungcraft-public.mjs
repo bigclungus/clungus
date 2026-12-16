@@ -25,7 +25,7 @@ const [template,css,js] = await Promise.all([
   readFile(new URL('watch.html',src),'utf8'), readFile(new URL('watch.css',app)), readFile(new URL('watch.js',app),'utf8'),
 ])
 const version = file=>createHash('sha256').update(file).digest('hex').slice(0,12)
-const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><rect width="28" height="28" rx="9" fill="#bdadff"/><path d="M9 21v-7m5 7V9m5 12v-9" stroke="#261541" stroke-width="3" transform="rotate(-6 14 14)"/></svg>'
+const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#408779"><path d="M12 1 22 6.5 12 12 2 6.5Z"/><path opacity=".8" d="M1.5 8 11.25 13.4V23L1.5 17.6Z"/><path opacity=".55" d="M22.5 8 12.75 13.4V23L22.5 17.6Z"/></svg>'
 const html = template
   .replace('</head>','  <link rel="icon" href="data:image/svg+xml,'+encodeURIComponent(icon)+'">\n</head>')
   .replace(' data-application-id="DISCORD_APPLICATION_ID"','')

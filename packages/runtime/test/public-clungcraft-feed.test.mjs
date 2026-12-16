@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, ServerResponse } from 'node:http'
-import { createPublicFeed } from '../../../dist/packages/runtime/src/public-clungcraft-feed.js'
+import { createPublicFeed, publicPlanner } from '../../../dist/packages/runtime/src/public-clungcraft-feed.js'
 
 const origin = 'http://127.0.0.1:8766'
 const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.00,\n123.ts\n'
@@ -148,4 +148,13 @@ test('recent segment cache has count, byte and age bounds',async t=>{
   now += 16_000
   await serve(feed,'/live/91.ts','HEAD')
   assert.deepEqual(hits,[1,2,3,4,5,6,7,8,10,1,91,92,91,91].map(id=>'/live/'+id+'.ts'))
+})
+
+test('public planner projects only recent Qwen traces and answers',()=>{
+  const base={turn:7,at:900001}
+  const trace={...base,thought:'I need wood.',plan:['Collect wood'],elapsedMs:3100}
+  const answer={...base,askedAt:900000,question:'Where?',answer:'Here.'}
+  const raw=JSON.stringify([{...trace,prompt:'secret'}, {...answer,viewerId:'secret'},
+    {...trace,at:1}, {...answer,at:999999}, {turn:8,at:900001,raw:'secret'}])
+  assert.deepEqual(publicPlanner(raw,900002),[trace,answer])
 })

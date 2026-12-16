@@ -1,32 +1,52 @@
 import Hls,{FetchLoader} from 'hls.js/light'
 
+const icon=path=>`<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${path}"/></svg>`
+const panels={hud:'Mission','vote-panel':'Vote','ask-panel':'Ask','planner-panel':'Planner'}
 const template=`
-  <div class="broadcast">
-    <div class="scene">
-      <video muted playsinline autoplay aria-label="Clungus's first-person Minecraft view"></video>
-      <div class="video-alert" role="status"><span></span><button class="button" hidden>Play video</button></div>
-      <aside class="hud" id="hud" aria-label="Mission, inventory and actions">
+  <div class="broadcast unavailable">
+    <div class="player">
+      <div class="scene">
+        <video muted playsinline autoplay aria-label="Clungus's first-person Minecraft view"></video>
+        <div class="video-alert" role="status"><span></span><button class="button" hidden>Play video</button></div>
+      </div>
+      <div class="watch-controls">
+        <div class="vitals" id="vitals">
+          <span role="img" title="Health">${icon('M12 21 3.6 12.4C-2.5 5.4 7-1 12 6 17-1 26.5 5.4 20.4 12.4Z')}<span id="hp"></span></span>
+          <span role="img" title="Food">${icon('M12 8C4 3 0 13 8 21Q10 22 12 21Q14 22 16 21C24 13 20 3 12 8ZM12 8Q12 2 17 2Q17 6 12 8')}<span id="food"></span></span>
+          <span id="air"></span>
+          <span id="world-time"></span>
+        </div>
+        <button id="hud-toggle" aria-controls="sidebar" aria-expanded="true" aria-label="Hide sidebar">${icon('M3 5H21V19H3ZM15 5V19')}</button>
+        <button id="watch-pip" aria-label="Picture in picture" hidden>${icon('M2 4H22V20H2ZM12 11H19V17H12Z')}</button>
+        <button id="expand" aria-label="Full screen" title="Full screen">${icon('M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15')}</button>
+      </div>
+      <div class="goal">
+        <div id="goal-label"></div>
+        <strong id="subgoal"></strong>
+        <p id="focus"></p>
+      </div>
+    </div>
+    <aside id="sidebar" aria-label="Clungcraft details">
+      <div class="panel-tabs" role="tablist" aria-label="Live stream panels" hidden>
+        ${Object.entries(panels).map(([id,label])=>`
+          <button role="tab" id="${id}-tab" aria-controls="${id}" aria-selected="${id==='hud'}" tabindex="${id==='hud'?0:-1}">${label}${id==='vote-panel'?' <span id="vote-clock"></span>':''}</button>`).join('')}
+      </div>
+      <div class="hud watch-panel" id="hud" aria-label="Mission, inventory and actions" tabindex="0">
+        <div class="hud-message">Waiting for mission…</div>
         <header><span id="mission-status"></span><span id="turn"></span></header>
         <h1 id="mission"></h1>
         <div class="target"><span></span><progress aria-label="Items gathered"></progress></div>
-        <div class="goal"><h2 id="goal-label"></h2><strong id="subgoal"></strong><p id="focus"></p></div>
+        <details class="agenda" open><summary>Plan <span id="plan-count"></span></summary><ol id="checklist"></ol></details>
+        <div class="queue"><h2>Action queue</h2><ol id="queue"></ol></div>
         <section class="inventory" id="inventory" aria-label="Inventory" hidden>
           <button id="bag-toggle" aria-expanded="false" aria-controls="bag">Inventory <span></span></button>
           <ul id="bag"></ul>
         </section>
-        <details class="agenda" open><summary>Plan <span id="plan-count"></span></summary><ol id="checklist"></ol></details>
-        <div class="queue"><h2>Action queue</h2><ol id="queue"></ol></div>
-        <div class="history"><h2>Recent</h2><ol id="recent"></ol></div>
-      </aside>
-      <div class="vitals" id="vitals"></div>
-    </div>
-    <div class="watch-controls">
-      <span class="stream-title"><span class="dot"></span>Clungcraft</span>
-      <span id="telemetry"></span>
-      <button class="button" id="hud-toggle" aria-controls="hud vitals" aria-expanded="true">Hide overlay</button>
-      <button class="button" id="watch-pip" aria-label="Picture in picture" hidden>PiP</button>
-      <button class="button" id="expand">Full screen</button>
-    </div>
+        <div class="history"><h2>Recent actions</h2><ol id="recent"></ol></div>
+        <footer id="telemetry"></footer>
+      </div>
+      ${Object.keys(panels).slice(1).map(id=>`<div class="watch-panel" role="tabpanel" id="${id}" aria-labelledby="${id}-tab" tabindex="0" hidden></div>`).join('')}
+    </aside>
   </div>`
 
 const states={done:'Done',active:'Active',pending:'Pending',blocked:'Blocked',queued:'Queued',running:'Running',succeeded:'Done',failed:'Failed',skipped:'Skipped',unknown:'Unknown'}
@@ -102,9 +122,9 @@ function render(root,state) {
     indicator.lastElementChild.value=target.have
   }
   const viewerGoal=state.viewer && ['planning','active','retrying'].includes(state.viewer.status) && state.viewer.label
-  const purpose=viewerGoal || (objective && objective!==goal ? objective : undefined)
+  const purpose=viewerGoal || objective || (currentGoal!==goal && currentGoal) || checklist.find(s=>s.status==='active')?.label || goal
   const focus=currentGoal && currentGoal!==goal && currentGoal!==purpose ? currentGoal : undefined
-  get('subgoal').parentElement.hidden=!purpose && !focus
+  get('subgoal').parentElement.hidden=(!purpose && !focus) || (!viewerGoal && purpose===goal && !focus)
   get('goal-label').textContent=viewerGoal ? 'Viewer objective' : purpose ? 'Objective' : 'Current goal'
   get('subgoal').textContent=purpose || focus || ''
   get('focus').hidden=!purpose || !focus
@@ -113,10 +133,16 @@ function render(root,state) {
   get('plan-count').textContent=checklist.filter(step=>step.status==='done').length+' / '+checklist.length
   rows(get('checklist'),checklist)
   rows(get('queue'),actions)
-  rows(get('recent'),recent.filter(a=>!actions.some(b=>a.turn===b.turn && a.index===b.index)).slice(0,2))
+  rows(get('recent'),recent.filter(a=>!actions.some(b=>a.turn===b.turn && a.index===b.index)).slice(0,6))
   get('vitals').hidden=!world
   if (world) {
-    get('vitals').textContent='HP '+world.hp+'   Food '+world.food+(world.oxygen<20?'   Air '+world.oxygen:'')+'   '+world.time
+    get('hp').textContent=world.hp
+    get('hp').parentElement.setAttribute('aria-label','Health '+world.hp)
+    get('food').textContent=world.food
+    get('food').parentElement.setAttribute('aria-label','Food '+world.food)
+    get('air').hidden=!(world.oxygen<20)
+    get('air').textContent='Air '+world.oxygen
+    get('world-time').textContent=world.time
   }
   get('telemetry').textContent=inference ? inference.input+' in · '+(inference.output??'–')+' out · '+inference.elapsedMs+' ms' : ''
 }
@@ -163,10 +189,42 @@ function mountPlayer(root,{status,onState,denied,presentation,live,headers,media
   const webkitFullscreen=anonymous && typeof video.webkitEnterFullscreen==='function'
   const lifetime=new AbortController()
   const listen=(target,event,fn)=>target.addEventListener(event,fn,{signal:lifetime.signal})
+  if (anonymous) {
+    find('.panel-tabs').hidden=false
+    find('#hud').setAttribute('role','tabpanel')
+    const tabs=[...root.querySelectorAll('[role=tab]')]
+    function select(tab) {
+      const bar=find('.panel-tabs')
+      const top=bar.getBoundingClientRect().top
+      // On mobile a long previous panel can leave the next one scrolled past its form.
+      if (getComputedStyle(bar).position==='sticky' && find('#sidebar').getBoundingClientRect().top < top-1)
+        window.scrollBy(0,find('#sidebar').getBoundingClientRect().top-top)
+      for (const choice of tabs) {
+        const active=choice===tab
+        choice.setAttribute('aria-selected',String(active))
+        choice.tabIndex=active ? 0 : -1
+        find('#'+choice.getAttribute('aria-controls')).hidden=!active
+      }
+    }
+    tabs.forEach((tab,i)=>{
+      listen(tab,'click',()=>select(tab))
+      listen(tab,'keydown',event=>{
+        const next={Home:0,End:tabs.length-1,ArrowRight:(i+1)%tabs.length,ArrowLeft:(i+tabs.length-1)%tabs.length}[event.key]
+        if (!Number.isInteger(next)) return
+        event.preventDefault()
+        select(tabs[next])
+        tabs[next].focus()
+      })
+    })
+  }
+  function label(button,text) {
+    button.title=text
+    button.setAttribute('aria-label',text)
+  }
   function overlay(hide) {
     presentation.hideHud=hide
     broadcast.classList.toggle('clean',hide)
-    toggle.textContent=hide?'Show overlay':'Hide overlay'
+    label(toggle,hide?'Show sidebar':'Hide sidebar')
     toggle.setAttribute('aria-expanded',String(!hide))
   }
   overlay(!!presentation.hideHud)
@@ -181,7 +239,7 @@ function mountPlayer(root,{status,onState,denied,presentation,live,headers,media
       else if (webkitFullscreen) video.webkitEnterFullscreen()
     } catch {expand.hidden=true}
   })
-  listen(document,'fullscreenchange',()=>{expand.textContent=document.fullscreenElement?'Exit full screen':'Full screen'})
+  listen(document,'fullscreenchange',()=>{label(expand,document.fullscreenElement?'Exit full screen':'Full screen')})
 
   if (anonymous) {
     const standard=document.pictureInPictureEnabled && video.requestPictureInPicture
@@ -372,9 +430,9 @@ function mountPlayer(root,{status,onState,denied,presentation,live,headers,media
     if (away) return
     const {innerWidth:w,innerHeight:h}=window
     const small=w>0 && h>0 && h<=560
-    const gameOnly=presentation.pip || small
+    const gameOnly=presentation.pip || (!anonymous && small)
     const floating=nativePip()
-    pip.textContent=floating?'Exit PiP':'PiP'
+    label(pip,floating?'Exit picture in picture':'Picture in picture')
     pip.setAttribute('aria-pressed',String(floating))
     broadcast.classList.toggle('game-only',gameOnly)
     // A focused Activity should pause in the background even on a small phone.
@@ -389,7 +447,7 @@ function mountPlayer(root,{status,onState,denied,presentation,live,headers,media
       active=true
       connect()
     } else if (video.paused && video.readyState>=2 && play.hidden) tryPlay()
-    if (gameOnly || floating) {
+    if (gameOnly || (floating && document.hidden)) {
       if (controller) stopHud()
     } else if (!controller) {
       controller=new AbortController()
