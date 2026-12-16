@@ -6,7 +6,7 @@ Anyone can open [Watch Clungus](https://apps.clung.us/clungcraft/) without a Dis
 
 ## Death log
 
-The public Mission panel polls `GET api/watch/deaths` every 15 seconds while visible. It shows the running count and the latest 50 confirmed deaths, newest first. Times are when the worker recorded each death, displayed in the viewer’s time zone. Turns belong to their respective missions. The history spans missions and world resets until the data directory is cleared. The public API returns only time, turn and a recognized cause or “unknown”.
+The public Mission panel polls `GET api/watch/deaths` every 15 seconds while visible. It shows the running count and the latest 50 confirmed deaths, newest first. The header shows elapsed wall time since the latest death even when collapsed. It updates locally every second and resets when the next death arrives. Times are when the worker recorded each death, displayed in the viewer’s time zone. Turns belong to their respective missions. The history spans missions and world resets until the data directory is cleared. The public API returns only time, turn and a recognized cause or “unknown”.
 
 The worker writes `deaths/log.json` atomically beside the voting data. The installer creates the directory. Install the matching worker unit in both the active and work-disk craft bundles and restart the worker after creating the directory so its systemd sandbox can write only that subdirectory. The game continues if logging is unavailable.
 

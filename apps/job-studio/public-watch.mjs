@@ -1,4 +1,5 @@
 import './watch-theme.mjs'
+import {sinceLastDeath} from './watch-deaths.mjs'
 import {mountPublicWatch} from './watch.mjs'
 import {mountVotes} from './watch-votes.mjs'
 
@@ -13,11 +14,15 @@ updateWinner=mountVotes(watch)
 const log=document.createElement('details')
 log.className='agenda death-log'
 log.open=true
-log.innerHTML='<summary>Death log <span></span></summary><p role="status">Checking history…</p><ol></ol>'
+log.innerHTML='<summary><strong>Death log<small role="timer"></small></strong> <span></span></summary><p role="status">Checking history…</p><ol></ol>'
 watch.querySelector('.history').before(log)
 const count=log.querySelector('span'), status=log.querySelector('p'), list=log.querySelector('ol')
 const format=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'})
-let previous,loading=false
+const timer=log.querySelector('[role="timer"]')
+let previous,lastDeath,loading=false
+function tick() {
+  if (!document.hidden) timer.textContent=sinceLastDeath(lastDeath)
+}
 async function refreshDeaths() {
   if (document.hidden || loading) return
   loading=true
@@ -27,6 +32,8 @@ async function refreshDeaths() {
     if (!response.ok) throw Error()
     const data=await response.json()
     const {total,entries}=data
+    lastDeath=entries[0]?.at
+    tick()
     status.textContent=!total?'No deaths recorded.':total>entries.length?'Latest '+entries.length+' deaths':''
     const key=JSON.stringify(data)
     if (previous===key) return
@@ -48,5 +55,6 @@ async function refreshDeaths() {
 }
 document.addEventListener('visibilitychange',refreshDeaths)
 log.addEventListener('toggle',refreshDeaths)
+setInterval(tick,1000)
 setInterval(refreshDeaths,15000)
 refreshDeaths()

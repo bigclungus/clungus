@@ -41,3 +41,15 @@ test('HUD slot positions include worn equipment, offhand and a selected empty ha
   assert.match(sprite('helmet'),/^data:image\/svg/)
   assert.equal(sprite('unknown_item'),undefined)
 })
+
+import {sinceLastDeath} from './watch-deaths.mjs'
+
+test('death timer uses elapsed wall time and resets on a new death',()=>{
+  const at=1797449934000
+  assert.equal(sinceLastDeath(undefined,at),'')
+  assert.equal(sinceLastDeath(at,at-500),'0s since last death')
+  assert.equal(sinceLastDeath(at,at+61000),'1m 1s since last death')
+  assert.equal(sinceLastDeath(at,at+3600000),'1h 0m 0s since last death')
+  assert.equal(sinceLastDeath(at,at+90061000),'1d 1h 1m 1s since last death')
+  assert.equal(sinceLastDeath(at+90060000,at+90061000),'1s since last death')
+})

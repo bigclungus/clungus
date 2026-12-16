@@ -41,3 +41,5 @@
 .death-log ol {max-height:220px;overflow:auto;scrollbar-width:thin}
 .death-log li {display:grid;grid-template-columns:1fr auto;gap:3px 8px}
 .death-log time {grid-column:1/-1}
+.death-log summary strong {font-weight:inherit}
+.death-log summary small {display:block;font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
