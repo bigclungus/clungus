@@ -8,6 +8,7 @@ units="$HOME/.config/systemd/user"
 base="$HOME/.local/share/clungcraft-public"
 data=/var/lib/clungus/apps/data/clungcraft
 mkdir -p "$units" "$base" "$data"
+mkdir -p "$data/deaths"
 install -m 0600 feed.mjs "$base/feed.mjs.new"
 mv -T "$base/feed.mjs.new" "$base/feed.mjs"
 install -m 0644 clungcraft-public.{socket,service} "$units/"

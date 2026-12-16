@@ -29,6 +29,7 @@ ExecStart=/opt/clungus/current/bin/node dist/packages/runtime/src/clungcraft.js 
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
+ReadWritePaths=-/var/lib/clungus/apps/data/clungcraft/deaths
 ProtectHome=yes
 UMask=0077
 KillMode=control-group

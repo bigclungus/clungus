@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { createWatchServer } from './server.mjs'
@@ -24,6 +24,18 @@ test('public spectator keeps votes local and only relays the HUD and stream', as
   await once(app,'listening')
   const get = (path,method='GET')=>fetch('http://127.0.0.1:'+app.address().port+path,
     {method,headers:{Authorization:'private',Cookie:'test=private'}})
+  const history='/api/watch/deaths'
+  assert.deepEqual(await (await get(history)).json(),{total:0,entries:[]})
+  assert.equal((await get(history,'POST')).status,405)
+  await mkdir(dir+'/deaths')
+  await writeFile(dir+'/deaths/log.json',JSON.stringify({total:2,rows:[
+    {id:'private',at:100,turn:538,cause:'lava',pos:[1,2,3]}, {at:10,turn:3,cause:'untrusted text'}
+  ]}))
+  assert.deepEqual(await (await get(history)).json(),{total:2,entries:[
+    {at:100,turn:538,cause:'lava'}, {at:10,turn:3,cause:'unknown'}
+  ]})
+  await writeFile(dir+'/deaths/log.json','{')
+  assert.equal((await get(history)).status,503)
   const page = await get('/?utm_source=test')
   assert.equal(await page.text(),'index.html')
   assert.match(page.headers.get('content-security-policy'),/media-src 'self' blob:/)

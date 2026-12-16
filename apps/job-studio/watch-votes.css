@@ -35,3 +35,9 @@
 .entries summary {font-weight:600;cursor:pointer;color:var(--accent)}
 .entries ol {padding-left:20px;margin:5px 0;line-height:1.6}
 @media(pointer:coarse) {.watch-panel textarea {font-size:16px}}
+.death-log summary span {margin-left:auto;font-size:13px;font-weight:400;color:var(--muted)}
+.death-log p,.death-log time {font-size:12px;color:var(--muted)}
+.death-log p:empty {display:none}
+.death-log ol {max-height:220px;overflow:auto;scrollbar-width:thin}
+.death-log li {display:grid;grid-template-columns:1fr auto;gap:3px 8px}
+.death-log time {grid-column:1/-1}

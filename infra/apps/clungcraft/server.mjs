@@ -12,6 +12,22 @@ const assets = new Map([
 const feedPath = /^\/api\/watch\/(?:state|planner|live\/(?:index\.m3u8|\d{1,20}\.ts))$/
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
+const causes = new Set(['lava','fall','drowning','fire','burning','suffocation','void','starvation','freezing','explosion'])
+async function deaths(file,res) {
+  try {
+    const {total,rows}=JSON.parse(await readFile(file,'utf8'))
+    if (!Array.isArray(rows) || !Number.isSafeInteger(total) || total<rows.length) throw Error()
+    const entries=rows.slice(0,50).map(({turn,at,cause})=>{
+      if (!Number.isSafeInteger(turn) || turn<0 || !Number.isSafeInteger(at) || at<=0 || at>8640000000000000) throw Error()
+      return {turn,at,cause:causes.has(cause)?cause:'unknown'}
+    })
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({total,entries}))
+  } catch(error) {
+    if (error.code==='ENOENT') return res.writeHead(200,{'Content-Type':'application/json'}).end('{"total":0,"entries":[]}')
+    res.writeHead(503).end()
+  }
+}
+
 export async function createWatchServer(directory, socketPath) {
   const files = new Map()
   for (const [path,[filename,type]] of assets) {
@@ -26,6 +42,7 @@ export async function createWatchServer(directory, socketPath) {
     if (req.url === '/api/watch/questions') return votes.handle(req,res,true)
     if (req.url === '/api/watch/votes') return votes.handle(req,res)
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405,{Allow:'GET, HEAD'}).end()
+    if (req.url === '/api/watch/deaths') return deaths(join(dirname(socketPath),'deaths','log.json'),res)
     if (req.url === '/healthz') return res.writeHead(204).end()
     const file = files.get(req.url.split('?',1)[0])
     if (file) {

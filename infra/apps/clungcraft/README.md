@@ -4,6 +4,12 @@ Anyone can open [Watch Clungus](https://apps.clung.us/clungcraft/) without a Dis
 
 **Treat the picture, suggestions, goals, plan, questions, answers, planner traces and action labels as public.** They can contain user text or coordinates. The HUD omits the structured player position, internal run ID, raw command fields and error details. The public viewer has no direct game, server console or dashboard controls. Discord Activity access remains separate.
 
+## Death log
+
+The public Mission panel polls `GET api/watch/deaths` every 15 seconds while visible. It shows the running count and the latest 50 confirmed deaths, newest first. Times are when the worker recorded each death, displayed in the viewer’s time zone. Turns belong to their respective missions. The history spans missions and world resets until the data directory is cleared. The public API returns only time, turn and a recognized cause or “unknown”.
+
+The worker writes `deaths/log.json` atomically beside the voting data. The installer creates the directory. Install the matching worker unit in both the active and work-disk craft bundles and restart the worker after creating the directory so its systemd sandbox can write only that subdirectory. The game continues if logging is unavailable.
+
 ## Player inventory
 
 The grid button toggles the overlay and remembers the preference on this device. The belt mirrors Java slots 36–44, including the selected slot, stack sizes and tool wear. The lower-left grid shows equipped armor and offhand, the backpack, the belt and any occupied crafting inputs or result. Hover or tap a cell to inspect its name. The original pixel icons are illustrative. Unrecognized items use initials. The overlay follows the observation timing of the other game data. Native video PiP shows only the camera.
