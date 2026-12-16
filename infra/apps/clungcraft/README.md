@@ -12,7 +12,7 @@ The worker writes `deaths/log.json` atomically beside the voting data. The insta
 
 ## Player inventory
 
-The grid button toggles the overlay and remembers the preference on this device. The belt mirrors Java slots 36–44, including the selected slot, stack sizes and tool wear. The lower-left grid shows equipped armor and offhand, the backpack, the belt and any occupied crafting inputs or result. Hover or tap a cell to inspect its name. The original pixel icons are illustrative. Unrecognized items use initials. The overlay follows the observation timing of the other game data. Native video PiP shows only the camera.
+The grid button toggles the overlay and remembers the preference on this device. The belt mirrors Java slots 36–44, including the selected slot, stack sizes and tool wear. The lower-left grid shows equipped armor and offhand, the backpack, the belt and any occupied crafting inputs or result. Hover or tap a cell to inspect its name. The viewer uses adapted [Pixel Perfection Legacy 25.4-75.1](https://modrinth.com/resourcepack/pixel-perfection-legacy/version/M282MZlX) textures by XSSheep and Nova Wostra. The pack is listed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The original Pixel Perfection textures and the adapted icon set in `watch-icons.json` use [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Icons use the first animation frame, re-encoded PNGs and shaded isometric projections of block faces. Missing sprites use original fallback art or initials. The overlay follows the observation timing of the other game data. Native video PiP shows only the camera.
 
 ## Viewer ideas
 
@@ -24,7 +24,7 @@ The app saves rounds in `votes.sqlite` in its persistent data directory. It clos
 
 The latest unexpired winner sets the active objective at the next safe batch boundary. Qwen chooses its steps. The five-minute limit applies to pickup. Once accepted, the objective survives replanning until the bot verifies the outcome, a newer vote wins or Discord steers the mission. Paused games stay paused. An explicit mission stop condition still applies.
 
-The panel matches the winning round to the bot's own status. A queued result has no matching receipt yet. In progress means the planner has selected an active step. Replanning means the plan needs another attempt. Plan finished means the game's observations or action receipts verified the plan. The expandable inventory shows item counts from the latest observation. The held item is marked when present.
+The panel matches the winning round to the bot's own status. A queued result has no matching receipt yet. In progress means the planner has selected an active step. Replanning means the plan needs another attempt. Plan finished means the game's observations or action receipts verified the plan.
 
 ## Planner questions
 
@@ -89,3 +89,7 @@ SH
 ```
 
 This removes the public route and stops the feed. It preserves release snapshots and app data, and leaves the game and Discord Activity running. Previously delivered video segments can remain cached for 15 seconds.
+
+## Regenerating the item artwork
+
+Normal builds use the committed icons and never fetch textures. For an art update, extract the [source archive](https://cdn.modrinth.com/data/6w3F4SEu/versions/M282MZlX/Pixel%20Perfection%20Legacy%2025.4-75.1.zip) into a temporary directory. The published SHA-512 is `cf21aef22ccd0516905ed5c7b2089d7a205b2359dd4ece8d7ecbe9dfdbe20345bdeafe245af34372cb9ddcf86a0dba06198f8afa7dd8dd3f1b30a4e92e54bdb2`. From a directory with minecraft-data 3.109.0 installed, generate the list of registry names with `node -e 'console.log(JSON.stringify(require("minecraft-data")("1.21.11").itemsArray.map(i=>i.name)))' > registry.json`. From the repository root run `node scripts/build-watch-icons.mjs /path/to/assets/minecraft/textures /path/to/registry.json` with Node 22 and ImageMagick 7.

@@ -1,4 +1,8 @@
-// Small, original pixel marks. Only known shapes and palette colors become
+// Pixel Perfection Legacy by XSSheep and Nova Wostra. See the public
+// viewer README for attribution, licensing and regeneration instructions.
+import icons from './watch-icons.json' with {type:'json'}
+
+// Original fallback marks for items absent from the texture pack. Only known shapes and palette colors become
 // SVG. Keep the precise registry name available on every occupied slot.
 const colors={
   wooden:'#bb8344',stone:'#999b9b',iron:'#e6eaef',golden:'#ffce39',gold:'#ffce39',
@@ -99,6 +103,6 @@ function draw(id) {
   return 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">'+svg+'</svg>')
 }
 export function sprite(id) {
-  if (!cache.has(id)) cache.set(id,draw(id))
+  if (!cache.has(id)) cache.set(id,Object.hasOwn(icons,id)?'data:image/png;base64,'+icons[id]:draw(id))
   return cache.get(id)
 }

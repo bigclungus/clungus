@@ -121,19 +121,17 @@ a {color:var(--accent)}
 .hud h1 {font-size:15px;line-height:1.4;margin:7px 0 0;font-weight:550;text-wrap:pretty}
 .target {display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px;margin-top:10px}
 .target progress {min-width:0;flex:1;height:7px;accent-color:var(--accent)}
-.hud :is(.agenda,.queue,.history,.inventory,footer) {margin-top:18px;padding-top:15px;border-top:1px solid var(--line)}
-.hud h2,.hud summary,#bag-toggle {font-size:14px;line-height:1.6;font-weight:620;margin:0}
-#bag-toggle,.hud summary {display:flex;align-items:center;gap:8px;width:100%;list-style:none;cursor:pointer}
+.hud :is(.agenda,.queue,.history,footer) {margin-top:18px;padding-top:15px;border-top:1px solid var(--line)}
+.hud h2,.hud summary {font-size:14px;line-height:1.6;font-weight:620;margin:0}
+.hud summary {display:flex;align-items:center;gap:8px;width:100%;list-style:none;cursor:pointer}
 .hud summary::-webkit-details-marker {display:none}
-#bag-toggle:enabled:hover,.hud summary:hover {color:var(--accent)}
-#bag-toggle:disabled {opacity:1;cursor:default}
-#plan-count,#bag-toggle span {margin-left:auto;font-size:13px;color:var(--muted);font-weight:400}
-.hud summary:after,#bag-toggle:enabled:after {
+.hud summary:hover {color:var(--accent)}
+#plan-count {margin-left:auto;font-size:13px;color:var(--muted);font-weight:400}
+.hud summary:after {
   content:'';display:block;height:6px;width:6px;margin:0 2px 3px 3px;color:var(--muted);
   border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);
 }
-.agenda[open] summary:after,#bag-toggle[aria-expanded=true]:after {transform:rotate(-135deg);margin-block:3px 0}
-#bag-toggle[aria-expanded=false]+#bag li:nth-child(n+3) {display:none}
+.agenda[open] summary:after {transform:rotate(-135deg);margin-block:3px 0}
 .hud ol,.hud ul {margin:7px 0 0;padding:0;list-style:none}
 .hud li {display:flex;align-items:baseline;gap:9px;padding:5px 0}
 .hud li span {margin-right:auto;min-width:0}
@@ -142,7 +140,7 @@ a {color:var(--accent)}
   background:var(--soft);color:var(--accent);border-radius:5px;font-weight:580;
   padding-inline:9px;margin-inline:-9px;
 }
-.hud li:is([data-state=running],[data-state=active]) small,#bag small:not(:last-child) {color:var(--accent)}
+.hud li:is([data-state=running],[data-state=active]) small {color:var(--accent)}
 .hud li:is([data-state=blocked],[data-state=unknown]) small {color:var(--warning)}
 .hud li[data-state=failed] small {color:var(--error)}
 #checklist li[data-state=done] {color:var(--muted)}
@@ -154,6 +152,9 @@ a {color:var(--accent)}
 #checklist li[data-state=done]:before {
   height:4px;border-width:0 0 2px 2px;border-radius:0;transform:rotate(-45deg);border-color:var(--accent)
 }
+.art-credit {color:var(--muted);font-size:12px;line-height:1.5}
+.art-credit a {color:inherit;text-underline-offset:2px}
+#telemetry:not(:empty)+.art-credit {margin-top:8px}
 #telemetry {font:12px var(--mono);color:var(--muted)}
 #telemetry:empty,.hud-message,.unavailable .vitals,.unavailable .hud>:not(.hud-message) {display:none}
 .unavailable .goal {visibility:hidden}

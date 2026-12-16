@@ -36,19 +36,18 @@ const template=`
         ${Object.entries(panels).map(([id,label])=>`
           <button role="tab" id="${id}-tab" aria-controls="${id}" aria-selected="${id==='hud'}" tabindex="${id==='hud'?0:-1}">${label}${id==='vote-panel'?' <span id="vote-clock"></span>':''}</button>`).join('')}
       </div>
-      <div class="hud watch-panel" id="hud" aria-label="Mission, inventory and actions" tabindex="0">
+      <div class="hud watch-panel" id="hud" aria-label="Mission and actions" tabindex="0">
         <div class="hud-message">Waiting for mission…</div>
         <header><span id="mission-status"></span><span id="turn"></span></header>
         <h1 id="mission"></h1>
         <div class="target"><span></span><progress aria-label="Items gathered"></progress></div>
         <details class="agenda" open><summary>Plan <span id="plan-count"></span></summary><ol id="checklist"></ol></details>
         <div class="queue"><h2>Action queue</h2><ol id="queue"></ol></div>
-        <section class="inventory" id="inventory" aria-label="Inventory" hidden>
-          <button id="bag-toggle" aria-expanded="false" aria-controls="bag">Inventory <span></span></button>
-          <ul id="bag"></ul>
-        </section>
         <div class="history"><h2>Recent actions</h2><ol id="recent"></ol></div>
-        <footer id="telemetry"></footer>
+        <footer>
+          <div id="telemetry"></div>
+          <div class="art-credit">Icons adapted from <a target="_blank" rel="noopener noreferrer" href="https://modrinth.com/resourcepack/pixel-perfection-legacy">Pixel Perfection Legacy</a> by XSSheep and Nova Wostra · <a target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></div>
+        </footer>
       </div>
       ${Object.keys(panels).slice(1).map(id=>`<div class="watch-panel" role="tabpanel" id="${id}" aria-labelledby="${id}-tab" tabindex="0" hidden></div>`).join('')}
     </aside>
@@ -67,48 +66,6 @@ function rows(list,actions) {
     tag.textContent=states[action.status]||'Unknown'
     row.dataset.state=action.status
     row.append(name,tag)
-    return row
-  }))
-}
-
-// The collapsed inventory shows two items. Keep the held item first, then
-// the current target and supplies relevant to the active objective.
-export function inventoryRows({world,target,objective,currentGoal,goal}) {
-  const bag=world?.inventory
-  if (!bag || typeof bag!=='object' || Array.isArray(bag)) return
-  const focus=new Set((objective || currentGoal || goal || '').toLowerCase().match(/[a-z0-9]+/g))
-  function priority(id) {
-    if (id===world.held) return 4
-    if (id===target?.item) return 3
-    if (id.split('_').some(word=>word.length>=3 && focus.has(word))) return 2
-    return Number(/(_pickaxe|_ingot|^raw_iron|^diamond|^coal|^torch)$/.test(id))
-  }
-  return Object.entries(bag)
-    .filter(([id,n])=>/^[a-z][a-z0-9_]*$/.test(id) && Number.isSafeInteger(n) && n>0)
-    .sort(([a,x],[b,y])=>priority(b)-priority(a) || y-x || a.localeCompare(b))
-    .map(([id,count])=>({name:id[0].toUpperCase()+id.slice(1).replaceAll('_',' '),count,held:id===world.held}))
-}
-
-function renderInventory(root,state) {
-  const items=inventoryRows(state)
-  root.hidden=!items
-  if (!items) return
-  const button=root.querySelector('button')
-  button.disabled=items.length<=2
-  button.firstElementChild.textContent=items.length ? items.length+(items.length===1?' type':' types') : 'Empty'
-  root.querySelector('ul').replaceChildren(...items.map(({name,count,held})=>{
-    const row=document.createElement('li')
-    const label=document.createElement('span')
-    const amount=document.createElement('small')
-    label.textContent=name
-    amount.textContent='×'+count
-    row.append(label)
-    if (held) {
-      const hand=document.createElement('small')
-      hand.textContent='Held'
-      row.append(hand)
-    }
-    row.append(amount)
     return row
   }))
 }
@@ -139,7 +96,6 @@ function render(root,state) {
   }
   get('focus').hidden=!purpose || !focus
   get('focus').textContent=purpose && focus ? 'Now · '+focus : ''
-  renderInventory(get('inventory'),state)
   get('gear-toggle').hidden=!world?.loadout
   renderLoadout(root.querySelector('.game-hud'),world)
   get('plan-count').textContent=checklist.filter(step=>step.status==='done').length+' / '+checklist.length
@@ -255,8 +211,6 @@ function mountPlayer(root,{status,onState,denied,presentation,live,headers,media
   })
   overlay(!!presentation.hideHud)
   listen(toggle,'click',()=>overlay(!presentation.hideHud))
-  const bag=find('#bag-toggle')
-  listen(bag,'click',()=>bag.setAttribute('aria-expanded',String(bag.getAttribute('aria-expanded')!=='true')))
   expand.hidden=!document.fullscreenEnabled && !webkitFullscreen
   listen(expand,'click',async()=>{
     try {
