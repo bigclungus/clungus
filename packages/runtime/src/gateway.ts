@@ -6,6 +6,7 @@ import type { DiscordActionActivities } from '../../discord/src/actions.js'
 import { renderEmojiSpriteActivity } from '../../discord/src/emoji-sprite.js'
 import { attachmentActivity } from './attachment.js'
 import { startDiscord } from '../../discord/src/index.js'
+import { unfurlContent } from '../../discord/src/links.js'
 import { assertAllowed } from '../../operator/src/control.js'
 import { dispatchOne } from './dispatch.js'
 import { jobCardsService } from './job-cards.js'
@@ -58,7 +59,7 @@ async function main() {
       }}}),
       onCard: cards.interact,
       onDelivery: (route,nonce,id) => services.store.confirmDiscordSend(route,nonce,id),
-      onMessage: message => services.store.ingest(message) })
+      onMessage: async message => services.store.ingest({ ...message, content: await unfurlContent(message.content) }) })
     dashboard = await startDashboard({db: services.control, temporal: client,
       privateAccess: origin && owner ? {origin, owner, socket: '/run/clungus-dashboard/http.sock'} : undefined,
       webAccess: webOrigin && team && audience && email ? {origin: webOrigin, team, audience, email, allowInvited} : undefined})
