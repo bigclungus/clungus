@@ -71,6 +71,15 @@ test('the shared inference route keeps credentials out of state and validates tr
       model: 'pool:clungcraft:Qwen4-35B-A3B', stream: false, reasoning_effort: 'none',
     },
   }])
+  await worker.run(AbortSignal.timeout(5000), async (config, signal) => {
+    assert.equal(config.lowEffortContext,4096)
+    assert.equal(config.context,1024)
+    return config.complete({...chat, max_tokens:1280, reasoning_effort:'low'},signal)
+  })
+  const planner=requests.pop().body
+  assert.equal(planner.reasoning_effort,'low')
+  assert.equal(planner.max_tokens,1280)
+  assert.deepEqual(planner.messages,messages)
   assert.equal(messages.length, 2)
   status = 401
   await assert.rejects(submit(), error => error instanceof InferenceConfigError &&

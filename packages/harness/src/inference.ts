@@ -18,7 +18,9 @@ export interface LocalInferenceConfig {
   model: string;
   context: number;
   portable: boolean;
+  lowEffortContext?: number;
   complete?: (request: {
+    reasoning_effort?: 'low';
     messages: { role: "system" | "user"; content: string }[];
     max_tokens: number;
     temperature: number;
@@ -33,15 +35,17 @@ function relayCompletion(endpoint: Backend): LocalInferenceConfig["complete"] {
   if (!key || !/^[!-~]+$/.test(key)) throw new InferenceConfigError("Set RELAYPOOL_API_KEY for the local router");
   const url = endpoint.model.baseUrl + "/chat/completions";
   const model = `pool:${endpoint.relayPool}:${endpoint.model.id}`;
-  return async ({ messages, max_tokens, temperature }, signal) => {
+  const qwen4 = /\bqwen4\b/i.test(endpoint.model.id);
+  return async ({ messages, max_tokens, temperature, reasoning_effort }, signal) => {
+    const thinking = qwen4 && reasoning_effort === 'low';
     // On Qwen4's llama.cpp template reasoning_effort alone keeps thinking on.
     // A nonempty assistant prefill starts content after the closed thinking block.
-    const wire = /\bqwen4\b/i.test(endpoint.model.id)
+    const wire = qwen4 && !thinking
       ? [...messages, { role: "assistant", content: "\n" }] : messages;
     const response = await fetch(url, {
       method: "POST", signal, redirect: "error",
       headers: { "content-type": "application/json", authorization: "Bearer " + key },
-      body: JSON.stringify({ model, messages: wire, max_tokens, temperature, stream: false, reasoning_effort: "none" }),
+      body: JSON.stringify({ model, messages: wire, max_tokens, temperature, stream: false, reasoning_effort: thinking ? "low" : "none" }),
     });
     // Never copy upstream bodies into Temporal failure messages or overlay state.
     if (!response.ok) {
@@ -73,6 +77,9 @@ export function createLocalInference(options: LocalInferenceOptions) {
         context: backend.model.contextWindow,
         portable: !!complete,
         ...(complete && { complete }),
+        // Separate planner allowance for the shared Qwen4 worker. The actor
+        // and compact choices keep the configured context and assistant prefill.
+        ...(complete && /\bqwen4\b/i.test(backend.model.id) && { lowEffortContext: 4096 }),
       }, admitted));
     },
   };
