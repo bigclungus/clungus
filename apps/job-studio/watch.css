@@ -88,7 +88,7 @@ a {color:var(--accent)}
 .vitals {gap:16px;font-weight:550;font-size:13px;text-transform:capitalize}
 .vitals>span {gap:6px}
 #world-time {padding-left:16px;border-left:1px solid var(--line);color:var(--muted)}
-#hud-toggle {margin-left:auto}
+#gear-toggle,#gear-toggle[hidden]+#hud-toggle {margin-left:auto}
 /* Reserve the same player space across objectives, action updates and reconnects. */
 .goal {
   flex:none;padding:10px 22px;min-width:0;overflow-wrap:anywhere;
@@ -207,3 +207,71 @@ body:has(.broadcast.game-only) .topbar,
 }
 .broadcast.game-only .video-alert {font-size:11px;padding:6px}
 .broadcast.game-only .video-alert:has(button:not([hidden])) span {display:none}
+
+/* The overlay uses the video box as its sizing reference, even in fullscreen. */
+.scene {container-type:inline-size}
+.game-hud {
+  --unit:clamp(22px,4.35cqw,52px);
+  --small:clamp(13px,2.55cqw,31px);
+  --edge:clamp(4px,1cqw,16px);
+  position:absolute;inset:0;color:white;pointer-events:none;user-select:none;
+  font:700 12px/1 var(--mono);text-shadow:1px 1px 0 #111;
+}
+.unavailable .game-hud,.game-only .game-hud,.no-gear .game-hud,.scene:has(.video-alert:not([hidden])) .game-hud {display:none}
+.game-hud :is(.pack,.quick,.equipment,.craft-grid) {display:grid;grid-template-columns:repeat(9,var(--cell))}
+.game-hud .equipment {display:flex;gap:1px;margin-bottom:3px}
+.game-hud .equipment>.cell:last-of-type {margin-left:4px}
+.game-hud .craft-grid {margin-left:auto;grid-template-columns:repeat(2,calc(var(--cell)/2)) var(--cell)}
+.game-hud .craft-grid .cell {width:calc(var(--cell)/2);height:calc(var(--cell)/2)}
+.game-hud .craft-grid .cell:last-child {grid-area:1/3/3/4;width:var(--cell);height:var(--cell)}
+.game-hud .pocket,.game-hud .belt {position:absolute;bottom:var(--edge)}
+.game-hud .pocket {
+  --cell:var(--small);left:var(--edge);padding:4px;
+  background:#17181bcc;border:1px solid #ffffff50;box-shadow:0 1px 3px #0008;
+}
+.game-hud .pocket .quick {margin-top:3px}
+.game-hud .belt {--cell:var(--unit);width:calc(var(--unit)*9);left:50%;transform:translateX(-50%)}
+.game-hud .cell {
+  position:relative;display:grid;place-items:center;width:var(--cell);height:var(--cell);
+  background:#14141794;border:1px solid #b1b0ac;box-shadow:inset 1px 1px #0009,inset -1px -1px #ffffff35;
+  pointer-events:auto;cursor:help;font-size:calc(var(--cell)*.32);
+}
+.game-hud .pocket .cell {background:#ffffff20;border-color:#252528;box-shadow:inset -1px -1px #ffffff32}
+.game-hud .cell img {width:84%;height:84%;image-rendering:pixelated;pointer-events:none}
+.game-hud .cell.placeholder img {filter:grayscale(1);opacity:.4}
+.game-hud .cell b {position:absolute;right:1px;bottom:0;font-size:clamp(8px,calc(var(--cell)*.45),23px);text-shadow:1px 1px 0 black,-1px -1px 0 #111}
+.game-hud .belt .quick {outline:2px solid #151515;box-shadow:0 2px 6px #0009}
+.game-hud .belt .cell {border-width:2px}
+.game-hud .cell.selected {outline:1px solid white;outline-offset:-1px;z-index:1}
+.game-hud .belt .selected {outline:3px solid #fff;outline-offset:0;box-shadow:0 0 0 4px #191919,inset 0 0 0 1px #141414}
+.game-hud .cell:hover {background:#9999}
+.game-hud progress {appearance:none;height:100%;width:100%;display:block;background:#171515;border:none;--fill:#89ec41}
+.game-hud progress::-webkit-progress-bar {background:#171515}
+.game-hud progress::-webkit-progress-value {background:var(--fill)}
+.game-hud progress::-moz-progress-bar {background:var(--fill)}
+.game-hud .cell progress {position:absolute;width:75%;bottom:8%;height:max(2px,calc(var(--cell)*.08));outline:1px solid #141414}
+.game-hud progress.used {--fill:#f0c329}
+.game-hud progress.worn {--fill:#f35d44}
+.game-hud .xp {position:relative;height:max(4px,calc(var(--cell)*.15));border:1px solid #111;margin:2px 0 6px}
+.game-hud .xp b {position:absolute;left:50%;bottom:0;transform:translateX(-50%);color:#94fc4b;font-size:calc(var(--cell)*.5);-webkit-text-stroke:2px #151515;paint-order:stroke fill}
+.game-hud .meters {display:flex;justify-content:space-between;margin-bottom:3px}
+.game-hud .meters div {display:flex;width:44%}
+.game-hud .meters svg {width:10%;display:block;overflow:hidden}
+.game-hud .hearts {color:#ff4848}
+.game-hud .hunger {color:#e39652;flex-direction:row-reverse}
+.game-hud .slot-tip {
+  position:absolute;bottom:calc(var(--unit)*1.7 + var(--edge));left:50%;transform:translateX(-50%);
+  width:max-content;max-width:90%;padding:6px 9px;background:#121018ed;border:1px solid #ffffff61;line-height:1.3;
+}
+@container (max-width:560px) {
+  .game-hud {--small:clamp(10px,3.3cqw,15px);--unit:clamp(18px,5.7cqw,29px)}
+  .game-hud .pocket {bottom:calc(var(--unit)*1.7 + 13px);padding:2px}
+  .game-hud .belt .cell {border-width:1px}
+  .game-hud .belt .selected {outline-width:2px}
+  .game-hud .slot-tip {bottom:auto;top:5px;font-size:11px}
+}
+@media(max-width:380px) {
+  .watch-controls button {min-width:30px}
+  .vitals {font-size:11px;gap:4px}
+  .vitals svg {width:14px}
+}

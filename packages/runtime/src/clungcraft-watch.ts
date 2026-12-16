@@ -37,13 +37,29 @@ function snapshot(data:Buffer,includeRunId:boolean) {
     ? Object.fromEntries(Object.entries(world.inventory).filter(([id,n])=>
       item(id) && typeof n==='number' && Number.isSafeInteger(n) && n>0 && n<=65536).slice(0,64))
     : undefined
+  // Java player slots only. Never relay custom names, lore, components or NBT.
+  const gear=world?.loadout
+  const seen=new Set<number>()
+  const bounded=(v:number,max:number)=>Number.isSafeInteger(v) && v>=0 && v<=max
+  const loadout=Array.isArray(gear?.slots) ? {
+    selected:bounded(gear.selected,8)?gear.selected:undefined,
+    level:bounded(gear.level,2147483647)?gear.level:undefined,
+    progress:Number.isFinite(gear.progress) && gear.progress>=0 && gear.progress<=1 ? gear.progress:undefined,
+    slots:gear.slots.slice(0,46).flatMap((row:typeof gear.slots[number])=>{
+      if (!row) return []
+      const {slot,name,count,max,durability}=row
+      if (!bounded(slot,45) || seen.has(slot) || !item(name) || !bounded(count,99) || !count) return []
+      seen.add(slot)
+      return [{slot,name,count,...(max && bounded(max,65535) && bounded(durability,max) && {durability,max})}]
+    }),
+  } : undefined
   return Buffer.from(JSON.stringify({
     ...fields(state,'version','seq','at','status','goal','currentGoal','turn'),
     ...(includeRunId && fields(state,'runId')),
     ...craftAgenda(state),
     target:typeof target?.item==='string' ? fields(target,'item','count','have') : undefined,
     inference:inference && fields(inference,'input','output','elapsedMs'),
-    world:world && {...fields(world,'hp','food','oxygen','time'),inventory,
+    world:world && {...fields(world,'hp','food','oxygen','time'),inventory,loadout,
       held:item(world.held) ? world.held : undefined},
     viewer:Number.isSafeInteger(viewer?.endedAt) && ['planning','active','retrying','complete','expired'].includes(viewer.status)
       ? {...fields(viewer,'endedAt','status'),label:typeof viewer.label==='string' ? viewer.label.slice(0,100) : undefined} : undefined,

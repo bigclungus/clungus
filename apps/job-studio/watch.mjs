@@ -1,3 +1,4 @@
+import {loadoutMarkup,renderLoadout} from './watch-loadout.mjs'
 import Hls,{FetchLoader} from 'hls.js/light'
 
 const icon=path=>`<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${path}"/></svg>`
@@ -7,6 +8,7 @@ const template=`
     <div class="player">
       <div class="scene">
         <video muted playsinline autoplay aria-label="Clungus's first-person Minecraft view"></video>
+        ${loadoutMarkup}
         <div class="video-alert" role="status"><span></span><button class="button" hidden>Play video</button></div>
       </div>
       <div class="watch-controls">
@@ -16,6 +18,7 @@ const template=`
           <span id="air"></span>
           <span id="world-time"></span>
         </div>
+        <button id="gear-toggle" hidden aria-label="Hide inventory overlay" aria-pressed="true" title="Hide inventory overlay">${icon('M3 4H21V20H3ZM3 12H21M9 4V20M15 4V20')}</button>
         <button id="hud-toggle" aria-controls="sidebar" aria-expanded="true" aria-label="Hide sidebar">${icon('M3 5H21V19H3ZM15 5V19')}</button>
         <button id="watch-pip" aria-label="Picture in picture" hidden>${icon('M2 4H22V20H2ZM12 11H19V17H12Z')}</button>
         <button id="expand" aria-label="Full screen" title="Full screen">${icon('M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15')}</button>
@@ -137,6 +140,8 @@ function render(root,state) {
   get('focus').hidden=!purpose || !focus
   get('focus').textContent=purpose && focus ? 'Now · '+focus : ''
   renderInventory(get('inventory'),state)
+  get('gear-toggle').hidden=!world?.loadout
+  renderLoadout(root.querySelector('.game-hud'),world)
   get('plan-count').textContent=checklist.filter(step=>step.status==='done').length+' / '+checklist.length
   rows(get('checklist'),checklist)
   rows(get('queue'),actions)
@@ -234,6 +239,20 @@ function mountPlayer(root,{status,onState,denied,presentation,live,headers,media
     label(toggle,hide?'Show sidebar':'Hide sidebar')
     toggle.setAttribute('aria-expanded',String(!hide))
   }
+  const gearToggle=find('#gear-toggle')
+  function showGear(visible) {
+    broadcast.classList.toggle('no-gear',!visible)
+    gearToggle.setAttribute('aria-pressed',String(visible))
+    label(gearToggle,(visible?'Hide':'Show')+' inventory overlay')
+  }
+  let visible=true
+  try { visible=localStorage.getItem('clungcraft.gear')!=='off' } catch {}
+  showGear(visible)
+  listen(gearToggle,'click',()=>{
+    visible=!visible
+    showGear(visible)
+    try { localStorage.setItem('clungcraft.gear',visible?'on':'off') } catch {}
+  })
   overlay(!!presentation.hideHud)
   listen(toggle,'click',()=>overlay(!presentation.hideHud))
   const bag=find('#bag-toggle')

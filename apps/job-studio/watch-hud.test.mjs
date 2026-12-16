@@ -39,3 +39,23 @@ test('winning ideas are queued until a matching planner acknowledgment arrives',
     assert.equal(winnerProgress(winner,{...state,objective:'Mine iron'}).focus,'')
   }
 })
+
+import {playerSlots} from './watch-loadout.mjs'
+import {sprite} from './watch-items.mjs'
+
+test('HUD slot positions include worn equipment, offhand and a selected empty hand',()=>{
+  const items=playerSlots({selected:2,slots:[
+    {slot:5,name:'iron_helmet',count:1},{slot:45,name:'shield',count:1},
+    {slot:9,name:'oak_log',count:64},{slot:36,name:'oak_log',count:5},
+    {slot:37,name:'iron_pickaxe',count:1,durability:19,max:250},
+  ]})
+  assert.equal(items[5].title,'Head · iron helmet')
+  assert.equal(items[45].title,'Offhand · shield')
+  assert.equal(items[36].title,'Hotbar 1 · oak log × 5')
+  assert.equal(items[9].item.count,64)
+  assert.equal(items[37].title,'Hotbar 2 · iron pickaxe · 19/250')
+  assert.deepEqual(items[38],{active:true,title:'Hotbar 3 · empty',item:undefined})
+  assert.equal(items.filter(i=>i.active).length,1)
+  assert.match(sprite('iron_pickaxe'),/^data:image\/svg/)
+  assert.equal(sprite('unknown_item'),undefined)
+})

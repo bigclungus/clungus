@@ -4,6 +4,10 @@ Anyone can open [Watch Clungus](https://apps.clung.us/clungcraft/) without a Dis
 
 **Treat the picture, suggestions, goals, plan, questions, answers, planner traces and action labels as public.** They can contain user text or coordinates. The HUD omits the structured player position, internal run ID, raw command fields and error details. The public viewer has no direct game, server console or dashboard controls. Discord Activity access remains separate.
 
+## Player inventory
+
+The grid button toggles the overlay and remembers the preference on this device. The belt mirrors Java slots 36–44, including the selected slot, stack sizes and tool wear. The lower-left grid shows equipped armor and offhand, the backpack, the belt and any occupied crafting inputs or result. Hover or tap a cell to inspect its name. The original pixel icons are illustrative. Unrecognized items use initials. The overlay follows the observation timing of the other game data. Native video PiP shows only the camera.
+
 ## Viewer ideas
 
 The first suggestion or vote starts a one-minute round. A round already in progress keeps its original deadline across updates. Each viewer gets one proposal (up to 100 characters) and one vote that they can switch. Proposing an idea votes for it. A single proposal can win with one vote. Two or more proposals require at least two votes for the winner. Every round starts with a separate “Do nothing” option at zero votes. It does not count as a proposal. Ties, insufficient votes and a “Do nothing” win leave the current mission alone. There are up to eight ideas and 2,048 votes per round.

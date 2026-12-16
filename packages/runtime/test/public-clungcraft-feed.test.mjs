@@ -158,3 +158,15 @@ test('public planner projects only recent Qwen traces and answers',()=>{
     {...trace,at:1}, {...answer,at:999999}, {turn:8,at:900001,raw:'secret'}])
   assert.deepEqual(publicPlanner(raw,900002),[trace,answer])
 })
+
+test('public player slots are bounded and strip private data',async t=>{
+  const tool={slot:36,name:'stone_axe',count:1,max:131,durability:71}
+  const loadout={selected:0,level:2,progress:0.2,slots:[
+    {...tool,nbt:'private'},tool,{...tool,slot:46},{...tool,slot:2,count:0},{...tool,slot:5,name:'<html>'},null,
+    {slot:45,name:'shield',count:1,max:100,durability:200},
+  ]}
+  const upstream=await listen(t,(req,res)=>res.end(JSON.stringify({...state,world:{loadout}})))
+  const url=await listen(t,createPublicFeed(upstream))
+  const view=await (await fetch(url+'/state')).json()
+  assert.deepEqual(view.world.loadout,{selected:0,level:2,progress:0.2,slots:[tool,{slot:45,name:'shield',count:1}]})
+})
