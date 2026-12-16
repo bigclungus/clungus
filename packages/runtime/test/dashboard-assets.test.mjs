@@ -48,4 +48,10 @@ test('dashboard HTML references content-versioned assets that survive cached scr
   assert.equal(styles.status, 200)
   assert.equal(styles.headers['content-type'], 'text/css; charset=utf-8')
   assert.deepEqual(styles.body, readFileSync(new URL('studio.css', web)))
+
+  assert.match(html, /<link rel="icon" href="\.\/fav\.ico" type="image\/x-icon">/)
+  const icon = await get(port, '/fav.ico')
+  assert.equal(icon.status, 200)
+  assert.equal(icon.headers['content-type'], 'image/x-icon')
+  assert.deepEqual(icon.body, readFileSync(new URL('fav.ico', web)))
 })

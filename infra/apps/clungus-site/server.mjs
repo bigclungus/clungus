@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const svg = fs.readFileSync(new URL('./chungus.svg', import.meta.url))
+const favicon = fs.readFileSync(new URL('./fav.ico', import.meta.url))
 const shamanRoot = fileURLToPath(new URL('./shaman', import.meta.url))
 const gemRoot = fileURLToPath(new URL('./gem', import.meta.url))
 const haikuDirectory = path.join(process.env.DATA_DIR ?? '.', 'haikus')
@@ -59,6 +60,7 @@ function dailyHaiku() {
 const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="fav.ico" type="image/x-icon">
 <title>clungus</title>
 <style>
 body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#111;color:#ddd;max-width:42rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
@@ -83,6 +85,7 @@ http.createServer((req,res)=>{
   const pathname = (req.url || '/').split('?')[0]
   if(pathname==='/healthz') return res.writeHead(204).end()
   if(pathname==='/chungus.svg'||pathname==='/chungus.svg/'){res.setHeader('Content-Type','image/svg+xml');return res.end(svg)}
+  if(pathname==='/fav.ico'||pathname==='/favicon.ico'){res.setHeader('Content-Type','image/x-icon');res.setHeader('Cache-Control','public, max-age=3600');return res.end(req.method==='HEAD'?undefined:favicon)}
   if(serveStatic(req,res,pathname,'/shaman',shamanRoot)) return
   if(serveStatic(req,res,pathname,'/gem',gemRoot)) return
   res.setHeader('Content-Type','text/html; charset=utf-8')

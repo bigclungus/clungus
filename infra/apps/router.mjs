@@ -14,7 +14,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/') {
       const names = (await readdir(root + '/routes')).filter(name => slug.test(name)).sort()
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      return res.end('<title>Clungus apps</title><h1>Clungus apps</h1><ul>' +
+      return res.end('<link rel="icon" href="/clungus/fav.ico" type="image/x-icon"><title>Clungus apps</title><h1>Clungus apps</h1><ul>' +
         names.map(name => `<li><a href="/${name}/">${name}</a></li>`).join('') + '</ul>')
     }
     const [, name] = pathname.split('/')

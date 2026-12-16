@@ -22,6 +22,8 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/studio.css', ['studio.css', 'text/css; charset=utf-8']],
   ['/studio.js', ['studio.js', 'text/javascript; charset=utf-8']],
+  ['/fav.ico', ['fav.ico', 'image/x-icon']],
+  ['/favicon.ico', ['fav.ico', 'image/x-icon']],
 ])
 const assetVersion = (content: Buffer) => createHash('sha256').update(content).digest('hex').slice(0, 12)
 // Cloudflare caches the unversioned assets for hours past a deploy. Version the references in the
