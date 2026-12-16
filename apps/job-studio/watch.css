@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme:light;
   --bg:#f7f7f5;
   --panel:#fff;
   --text:#1b201f;
@@ -17,19 +17,18 @@
   background:var(--bg);
   color:var(--text);
 }
-@media (prefers-color-scheme:dark) {
-  :root {
-    --bg:#121414;
-    --panel:#1a1c1c;
-    --text:#f1f2ef;
-    --muted:#a8afac;
-    --line:#333836;
-    --accent:#8cccbc;
-    --accent-ink:#101917;
-    --soft:#272d2b;
-    --warning:#eabd7d;
-    --error:#ff9890;
-  }
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --bg:#121414;
+  --panel:#1a1c1c;
+  --text:#f1f2ef;
+  --muted:#a8afac;
+  --line:#333836;
+  --accent:#8cccbc;
+  --accent-ink:#101917;
+  --soft:#272d2b;
+  --warning:#eabd7d;
+  --error:#ff9890;
 }
 * {box-sizing:border-box}
 body {margin:0}
@@ -51,7 +50,13 @@ a {color:var(--accent)}
 }
 .brand {font-weight:700;font-size:18px;letter-spacing:-.035em;gap:10px}
 .brand svg {color:var(--accent)}
-.connection {gap:8px;font-weight:550;font-size:13px}
+.connection {margin-left:auto;gap:8px;font-weight:550;font-size:13px}
+#theme-toggle {
+  display:grid;place-items:center;flex:none;width:40px;height:40px;margin:0 -10px 0 10px;
+  border-radius:50%;color:var(--text);
+}
+#theme-toggle:hover {background:var(--soft)}
+:root[data-theme=dark] .moon,:root[data-theme=light] .sun {display:none}
 .dot {width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .live .dot {background:#36906d}
 .offline .dot {background:var(--warning)}

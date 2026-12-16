@@ -1,3 +1,4 @@
+import './watch-theme.mjs'
 import {mountPublicWatch} from './watch.mjs'
 import {mountVotes} from './watch-votes.mjs'
 

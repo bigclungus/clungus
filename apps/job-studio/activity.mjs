@@ -1,3 +1,4 @@
+import './watch-theme.mjs'
 import {Common,DiscordSDK,Events,RPCErrorCodes} from '@discord/embedded-app-sdk'
 import {watchSession} from './watch-session.mjs'
 import {mountWatch} from './watch.mjs'
