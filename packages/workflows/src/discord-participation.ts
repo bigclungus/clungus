@@ -1,14 +1,19 @@
 import type { HarnessMessage } from "../../harness/src/index.js";
 import { bytes, excerpt } from "./context.js";
 
-interface Line { seq:number; kind?:string; authorName:string; content:string; sourceId?:string; metadata?:unknown }
+interface Line { seq:number; kind?:string; authorName:string; content:string; sourceId?:string; repliesToClungus?:boolean; metadata?:unknown }
+
+function addressedToClungus(row: Line) {
+  const metadata = row.metadata as { addressedToClungus?: boolean } | null | undefined;
+  return row.repliesToClungus === true || metadata?.addressedToClungus === true;
+}
 
 // Reading the group conversation is cheap enough to decide before supplying the
 // general-purpose tool catalog, archive retrieval and job state to the model.
 export function participationTranscript(current:Line[], recent:Line[], references:Line[]=[]): string | undefined {
   if (current.some(row=>row.kind!=="inbound") || new Set(current.map(row=>row.authorName)).size < 2) return;
-  // A direct address or immediate follow-up gets the full chat turn immediately.
-  if (current.some(row=>/\bclung(?:us)?\b/i.test(row.content)) || recent.at(-1)?.kind==="delivered") return;
+  // Only a real Discord reply or direct @mention opens ordinary chat without the gate.
+  if (current.some(addressedToClungus)) return;
   if (current.reduce((n,r)=>n+bytes(r.content),0)>2000) return;
   const conversation = recent.filter(r=>r.kind==="delivered" || r.kind==="inbound").slice(-16);
   const earlier = conversation.slice(-5);
@@ -30,13 +35,13 @@ export function participationTranscript(current:Line[], recent:Line[], reference
 
 const mark = {name:"mark_addressee",description:"Identify the outstanding invitation to Clungus after reading the whole exchange.",
   parameters:{type:"object",properties:{
-    invitationSeq:{type:"integer",description:"Sequence of an outstanding message for Clungus, including feedback on his own recent work or offer. Zero if none."},
-    respondsToSeq:{type:"integer",description:"For a response or feedback, identify the earlier message introducing the work, offer, or question being answered, regardless of speaker. Use 0 for a fresh request."},
+    invitationSeq:{type:"integer",description:"Sequence of an outstanding message that actually invites Clungus to speak or act, including feedback or a follow-up aimed at its recent work or offer. Zero for side conversation, passing mentions, or when no one is waiting on Clungus."},
+    respondsToSeq:{type:"integer",description:"For a response or feedback, identify the earlier message introducing the work, offer, or question being answered, regardless of speaker. Use 0 for a fresh request or when there is no source."},
   },required:["invitationSeq","respondsToSeq"],additionalProperties:false}};
 
 export function participationChoice(transcript:string) {
   const messages: HarnessMessage[] = [
-    {role:"system",content:"Track reply relationships in this Discord transcript. Each row starts [seq, speaker, message], including the earlier rows. First identify the source of the work, offer or question under discussion, and record its seq in respondsToSeq. Feedback belongs to the person who presented the work even if several other people comment. For example, if Lee posts a new calendar and Bea says a date is missing, the target is Lee's earlier post. A fresh invitation or request has respondsToSeq 0. Set invitationSeq to the pending message's seq only if Clungus is the addressee: someone is asking it to act, inviting it into a joke, or responding to its recent work or offer. Use invitationSeq 0 for a human-to-human exchange and when a member already supplied the answer. Only rows in botSequences were spoken by Clungus."},
+    {role:"system",content:"Decide whether Clungus is actually invited into this Discord transcript. Each row starts [seq, speaker, message]; the earlier rows give context and only rows in botSequences were spoken by Clungus. Read the whole exchange because another member may already have answered. Two people talking to each other is not an invitation, even if they mention Clungus in passing, discuss its earlier message, or post immediately after it. A joke Clungus could add to or a topic it knows about is also not an invitation. Set invitationSeq to the pending message's seq only when someone is addressing Clungus directly by name, mention or reply, asking it a direct question, asking it to act, or following up on its recent work or offer with feedback meant for Clungus. Use invitationSeq 0 for a human-to-human exchange and whenever no one is actually waiting on Clungus; when unsure, prefer 0. First identify the source of the work, offer or question under discussion and record its seq in respondsToSeq regardless of speaker: feedback belongs to the person who presented the work even if several other people comment. For example, if Lee posts a new calendar and Bea says a date is missing, the target is Lee's earlier post. A fresh invitation or request has respondsToSeq 0. If two members are only discussing Clungus's work with each other, use the human source or 0 rather than a Clungus message."},
     {role:"user",content:transcript}
   ];
   return {purpose:"participation" as const,messages,tools:[mark]};
