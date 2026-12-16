@@ -1,6 +1,6 @@
 import {sprite} from './watch-items.mjs'
 
-const gear=['helmet','chestplate','leggings','boots','shield']
+const gear=new Map([[5,'helmet'],[6,'chestplate'],[7,'leggings'],[8,'boots'],[45,'shield']])
 const range=(start,n)=>Array.from({length:n},(_,i)=>i+start)
 const quick=range(36,9), pack=range(9,27), equip=[5,6,7,8,45]
 const slots=ids=>ids.map(i=>'<span class="cell" data-slot="'+i+'"></span>').join('')
@@ -42,8 +42,7 @@ function paint(cell,slot,{item,title,active}) {
   cell.dataset.title=title
   cell.setAttribute('role','img')
   cell.setAttribute('aria-label',title)
-  const empty=slot===45?gear[4]:gear[slot-5]
-  const id=item?.name || empty
+  const id=item?.name || gear.get(slot)
   cell.classList.toggle('placeholder',!item)
   cell.replaceChildren()
   if (!id) return
