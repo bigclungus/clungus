@@ -121,8 +121,8 @@ export function localJobBackend(options: LocalInferenceOptions): Backend {
     throw new InferenceConfigError("Expected a loopback HTTP(S) API root for local inference");
   if (config.relayPool !== undefined) {
     const pool = string(config.relayPool, "relayPool");
-    if (!/^[A-Za-z0-9_-]{1,96}$/.test(pool) || pool === "auto")
-      throw new InferenceConfigError("Specify a named RelayPool pool");
+    if (!/^[A-Za-z0-9_-]{1,96}$/.test(pool))
+      throw new InferenceConfigError("Specify a RelayPool pool name or auto");
     if (!/^[\w./:+-]{1,160}$/.test(endpoint.model.id) || endpoint.model.id === "auto" || endpoint.model.id.startsWith("pool:"))
       throw new InferenceConfigError("Specify an exact RelayPool model ID");
     if (endpoint.model.baseUrl !== url.origin + "/v1")

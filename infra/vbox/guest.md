@@ -27,7 +27,7 @@ An optional RelayPool router listens at `http://127.0.0.1:11458/v1`. Store the v
 
 ## Optional Clungcraft services
 
-The camera, Temporal worker and overlay use the existing work VDI and local Temporal service. The MacBook Pro only supplies inference through the guest’s RelayPool router. Set up a dedicated pool containing the Mac’s model and leave `TEMPORAL_ADDRESS` unset in the main worker environment. See [Clungcraft operations](../../docs/clungcraft.md#flatcar-guest-services) for mission commands and service paths.
+The camera, Temporal worker and overlay use the existing work VDI and local Temporal service. The guest’s RelayPool router balances inference across backends advertising `Qwen4-35B-A3B`. Leave `TEMPORAL_ADDRESS` unset in the main worker environment. See [Clungcraft operations](../../docs/clungcraft.md#flatcar-guest-services) for mission commands and service paths.
 
 Provisioning opts in when `/var/lib/clungus/private/craft/enabled` exists. On a full deployment or replacement root, `guest.sh` checks the bundle before stopping the current stack, installs the three services and enables them under `clungus.target`. The regular `runtime` promotion leaves these services running. The craft runtime has its own compiled code and Linux dependencies on the VDI. Keep the main release’s Node binary compatible with them.
 
@@ -38,7 +38,7 @@ Stage the private files using [stage-craft.sh](stage-craft.sh) and [install-craf
 | `clungus-camera.service` | Trusted unit matching the selected camera filesystem |
 | [`clungus-craft-worker.service`](clungus-craft-worker.service), [`clungus-craft-overlay.service`](clungus-craft-overlay.service) | Native guest services |
 | `camera.tar.gz`, `camera.id` | Docker mode only. Gzipped Docker save of the Linux amd64 tag `clungcraft-camera:1.21.11` and its `docker image inspect --format '{{.Id}}'` value |
-| `worker.env` | Optional overrides for the named pool, local router URL and exact model ID |
+| `worker.env` | Optional overrides for the pool selector, local router URL and exact model ID |
 | `gateway.env` | Optional Discord Activity watch origin and channel allowlist |
 | `chat.env` | Optional Discord channel allowlist for status, steering, pause and resume, with an optional console grant |
 | `compact-swap` | Optional request for compressed swap on small guests |
@@ -91,7 +91,7 @@ The guest rejects a malformed filesystem, symlink or mismatched unit before star
 Each override file uses one unquoted assignment per line. The worker accepts only these three settings. The defaults are shown below.
 
 ```dotenv
-CLUNGCRAFT_RELAY_POOL=clungcraft
+CLUNGCRAFT_RELAY_POOL=auto
 CLUNGCRAFT_RELAY_URL=http://127.0.0.1:11458/v1
 CLUNGCRAFT_MODEL=Qwen4-35B-A3B
 ```

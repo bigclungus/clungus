@@ -19,8 +19,8 @@ pnpm craft overlay [--port 8765]
 
 Use TEMPORAL_ADDRESS and TEMPORAL_NAMESPACE for Temporal. CLUNGCRAFT_BOT selects one
 workflow and task queue per daemon. CLUNGCRAFT_DIR defaults to ~/dev/clungcraft.
---relay-pool or CLUNGCRAFT_RELAY_POOL selects a named pool on the local RelayPool
-router. Supply RELAYPOOL_API_KEY in the worker environment.`
+--relay-pool or CLUNGCRAFT_RELAY_POOL selects auto or a named pool on the local
+RelayPool router. Use an exact model ID with either route. Supply RELAYPOOL_API_KEY in the worker environment.`
 
 function integer(value: string, name: string, max: number, min = 1) {
   const n = Number(value)

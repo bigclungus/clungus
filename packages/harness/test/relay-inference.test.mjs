@@ -26,7 +26,7 @@ test('RelayPool requires explicit local endpoint, pool, exact model and bearer',
     { url: 'http://remote.invalid/v1' }, { url: 'http://localhost:11458/admin' },
     { url: 'http://name@localhost/v1' }, { url: 'http://localhost/v1?secret' },
     { model: 'pool:elsewhere:qwen' }, { model: 'auto' },
-    { relayPool: 'auto' }, { relayPool: '' }, { relayPool: 'foo:bar' },
+    { relayPool: 'auto', model: 'auto' }, { relayPool: 'auto', model: 'pool:other:qwen' }, { relayPool: '' }, { relayPool: 'foo:bar' },
   ]) assert.throws(() => createLocalInference({ ...base, ...invalid }), InferenceConfigError)
   delete process.env.RELAYPOOL_API_KEY
   assert.throws(() => createLocalInference(base), /RELAYPOOL_API_KEY/)
@@ -55,6 +55,7 @@ test('the shared inference route keeps credentials out of state and validates tr
   t.after(() => { server.close(); server.closeAllConnections() })
   const url = 'http://127.0.0.1:' + server.address().port + '/v1'
   const worker = createLocalInference({ ...base, url })
+  const balanced = createLocalInference({ ...base, url, relayPool: 'auto' })
   delete process.env.RELAYPOOL_API_KEY
   function submit(signal = AbortSignal.timeout(5000)) {
     return worker.run(signal, async (config, admitted) => {
@@ -81,6 +82,13 @@ test('the shared inference route keeps credentials out of state and validates tr
   assert.equal(planner.max_tokens,1280)
   assert.deepEqual(planner.messages,messages)
   assert.equal(messages.length, 2)
+  for (const effort of ['none', 'low']) {
+    await balanced.run(AbortSignal.timeout(5000), (config, signal) =>
+      config.complete({ ...chat, model: 'override', ...(effort === 'low' && { reasoning_effort: effort }) }, signal))
+    const body = requests.pop().body
+    assert.equal(body.model, 'pool:auto:Qwen4-35B-A3B')
+    assert.equal(body.reasoning_effort, effort)
+  }
   status = 401
   await assert.rejects(submit(), error => error instanceof InferenceConfigError &&
     /401/.test(error.message) && !error.message.includes(key))

@@ -94,7 +94,7 @@ check_craft_env() {
       gateway:CLUNGCRAFT_WATCH_CHANNEL_IDS|chat:CLUNGCRAFT_CHAT_CHANNEL_IDS)
         [[ $value =~ ^[1-9][0-9]{14,19}(,[1-9][0-9]{14,19})*$ ]] ;;
       worker:CLUNGCRAFT_RELAY_URL) [[ $value =~ ^http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/v1$ ]] && (( BASH_REMATCH[1] <= 65535 )) ;;
-      worker:CLUNGCRAFT_RELAY_POOL) [[ $value =~ ^[A-Za-z0-9_-]{1,96}$ && $value != auto ]] ;;
+      worker:CLUNGCRAFT_RELAY_POOL) [[ $value =~ ^[A-Za-z0-9_-]{1,96}$ ]] ;;
       worker:CLUNGCRAFT_MODEL) [[ $value =~ ^[A-Za-z0-9_./:+-]{1,160}$ && $value != auto && $value != pool:* ]] ;;
       *) die "Unexpected setting in $file" ;;
     esac || die "Invalid setting in $file"
