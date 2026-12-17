@@ -1,14 +1,50 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en" class="wa-theme-default wa-palette-default wa-dark" data-webawesome="../webawesome"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="../fav.ico" type="image/x-icon">
 <title>type shamans</title>
+<link rel="stylesheet" href="../webawesome/styles/webawesome.css">
+<script type="module" src="../webawesome/webawesome.loader.js"></script>
+<script type="module">
+import { setIconPath } from '../webawesome/webawesome.loader.js';
+setIconPath(new URL('../webawesome/icons', document.baseURI).href);
+</script>
 <style>
+:root{
+  --wa-font-family-body:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --wa-color-surface-default:#15120f;
+  --wa-color-surface-raised:#1e1915;
+  --wa-color-surface-lowered:#0e0c0a;
+  --wa-color-surface-border:#3a2f24;
+  --wa-color-text-normal:#e4dccf;
+  --wa-color-text-quiet:#9b8c79;
+  --wa-color-text-link:#d0a36a;
+  --wa-color-neutral-fill-normal:#1e1915;
+  --wa-color-neutral-border-normal:#3a2f24;
+  --wa-color-neutral-on-normal:#d9cebd;
+  --wa-color-neutral-fill-loud:#2b2118;
+  --wa-color-brand-fill-loud:#4a3722;
+  --wa-color-brand-border-loud:#b07a42;
+  --wa-color-brand-on-loud:#f4e6cf;
+  --wa-color-focus:#d0a36a;
+  --wa-border-radius-medium:8px;
+  --wa-border-radius-small:5px;
+}
 body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#111;color:#ddd;max-width:64rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
-h1{color:#fff;font-size:1.5rem}
-a{color:#7fb3ff}
+h1{color:#fff;font-size:1.5rem;display:flex;align-items:center;gap:.5rem}
+h1 wa-icon{color:#d0a36a;font-size:1.4rem}
+a{color:#d0a36a}
 p.note{color:#999;font-size:.9rem}
-.stage{position:relative;width:100%;max-width:64rem;height:min(76vh,660px);min-height:500px;margin:1.5rem 0;border:1px solid #222;background:#111}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:1rem 0 .6rem;padding:.55rem .65rem;border:1px solid #2b2219;border-radius:10px;background:#15120f}
+.toolbar .spacer{flex:1}
+.toolbar wa-dropdown-item wa-icon{color:#d0a36a;margin-right:.35rem}
+.stage{position:relative;width:100%;max-width:64rem;height:min(76vh,660px);min-height:500px;margin:.6rem 0 1rem;border:1px solid #2b2219;background:#111}
+.info{max-width:64rem;margin-top:1rem;font-size:.9rem;color:#b8ad9b}
+.info ul{margin:.35rem 0 0;padding-left:1.15rem}
+.info li{margin:.12rem 0}
+.info code{color:#e4dccf}
+.info .back{margin-top:.6rem}
+.info wa-tab-group{--indicator-color:#b07a42}
 canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
 #shaman-status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:1rem;text-align:center;color:#8fd18f;background:#111}
 #shaman-status[hidden]{display:none}
@@ -16,23 +52,88 @@ canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
 footer{margin-top:3rem;color:#777;font-size:.85rem}
 footer .land{margin-top:1rem}
 </style></head><body>
-<h1>type shamans</h1>
-<p>a small bevy wasm oracle: a palette of ten implements for divination and type checking, in grug voice. drag a tool from the palette onto the canvas: pebbles throw and bounce, the knotted cord shakes and dangles, the forked stick tumbles, the shell spins with a nacreous inside and plain rim, the clod crumbles into dirt, the ember glows, smokes and sheds sparks, the feather drifts on the air, the obsidian mirror skids, the drum booms, and the flute sings. the reading appears once a tool settles. cord and stick burn when they touch the fire, and clear canvas sweeps everything away. a small fire crackles over logs and coals on the right, a stream burbles along the bottom, and now and then a fish jumps or a bird crosses the canvas (sound starts after your first click). press space to cast at random, c to clear.</p>
+<h1><wa-icon name="wand-magic-sparkles" aria-hidden="true"></wa-icon>type shamans</h1>
+<p>a small bevy wasm oracle: a palette of ten implements for divination and type checking, in grug voice.</p>
+<div class="toolbar" aria-label="oracle controls">
+<wa-dropdown id="tool-menu" placement="bottom-start">
+<wa-button slot="trigger" size="s" appearance="filled" with-caret>
+<wa-icon slot="start" name="shapes"></wa-icon>cast a tool
+</wa-button>
+<wa-dropdown-item value="0">pebble · i32</wa-dropdown-item>
+<wa-dropdown-item value="1">knotted cord · String</wa-dropdown-item>
+<wa-dropdown-item value="2">forked stick · Option&lt;T&gt;</wa-dropdown-item>
+<wa-dropdown-item value="3">shell · Result&lt;T, E&gt;</wa-dropdown-item>
+<wa-dropdown-item value="4">clod of dirt · &amp;str</wa-dropdown-item>
+<wa-dropdown-item value="5">ember · u8</wa-dropdown-item>
+<wa-dropdown-item value="6">feather · Cow&lt;str&gt;</wa-dropdown-item>
+<wa-dropdown-item value="7">obsidian mirror · &amp;mut T</wa-dropdown-item>
+<wa-dropdown-item value="8">drum · fn()</wa-dropdown-item>
+<wa-dropdown-item value="9">flute · Iterator&lt;Item = T&gt;</wa-dropdown-item>
+<wa-dropdown-item value="random"><wa-icon name="dice" aria-hidden="true"></wa-icon>random · space</wa-dropdown-item>
+</wa-dropdown>
+<wa-button id="cast-random" size="s" appearance="outlined">
+<wa-icon slot="start" name="dice"></wa-icon>random
+</wa-button>
+<wa-tooltip for="cast-random">cast a random implement. same as pressing space.</wa-tooltip>
+<wa-button id="clear-canvas" size="s" appearance="outlined">
+<wa-icon slot="start" name="broom"></wa-icon>clear canvas
+</wa-button>
+<wa-tooltip for="clear-canvas">sweep all implements, remains and effects away. same as pressing c.</wa-tooltip>
+<div class="spacer"></div>
+<wa-switch id="sound" size="s" checked>sound</wa-switch>
+<wa-tooltip for="sound">ambience and oracle cues. audio unlocks on your first click or key.</wa-tooltip>
+</div>
 <div class="stage">
 <canvas id="shaman-canvas" width="900" height="640" aria-label="type shamans interactive oracle"></canvas>
 <div id="shaman-status" role="status">summoning wasm oracle...</div>
 </div>
-<p class="note">rust, bevy, wesl shaders, and webgl2 compiled to wasm. <a href="./">back to clungus</a></p>
+<div class="info">
+<wa-tab-group>
+<wa-tab slot="nav" panel="how">how to play</wa-tab>
+<wa-tab slot="nav" panel="types">what it checks</wa-tab>
+<wa-tab slot="nav" panel="about">about</wa-tab>
+<wa-tab-panel name="how">
+<p>drag a tool from the palette onto the canvas, or pick one from <strong>cast a tool</strong> above: pebbles throw and bounce, the knotted cord shakes and dangles, the forked stick tumbles, the shell spins with a nacreous inside and plain rim, the clod crumbles into dirt, the ember glows, smokes and sheds sparks, the feather drifts on the air, the obsidian mirror skids, the drum booms, and the flute sings. the reading appears once a tool settles. cord and stick burn when they touch the fire, and clear canvas sweeps everything away. a small fire crackles over logs and coals on the right, a stream burbles along the bottom, and now and then a fish jumps or a bird crosses the canvas. press space to cast at random, c to clear.</p>
+</wa-tab-panel>
+<wa-tab-panel name="types">
+<p>each implement checks a type and answers in grug voice once it settles:</p>
+<ul>
+<li><code>pebble</code> — <code>i32</code></li>
+<li><code>knotted cord</code> — <code>String</code></li>
+<li><code>forked stick</code> — <code>Option&lt;T&gt;</code></li>
+<li><code>shell</code> — <code>Result&lt;T, E&gt;</code></li>
+<li><code>clod of dirt</code> — <code>&amp;str</code></li>
+<li><code>ember</code> — <code>u8</code></li>
+<li><code>feather</code> — <code>Cow&lt;str&gt;</code></li>
+<li><code>obsidian mirror</code> — <code>&amp;mut T</code></li>
+<li><code>drum</code> — <code>fn()</code></li>
+<li><code>flute</code> — <code>Iterator&lt;Item = T&gt;</code></li>
+</ul>
+</wa-tab-panel>
+<wa-tab-panel name="about">
+<p>rust, bevy, wesl shaders, and webgl2 compiled to wasm. a playful, abstract type-shaman toy made on unceded Lisjan Ohlone land; it does not reproduce or represent Ohlone ceremony, regalia, or language.</p>
+<p class="back"><a href="../">back to clungus</a></p>
+</wa-tab-panel>
+</wa-tab-group>
+</div>
 <footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
 <script>
 (() => {
   let ctx = null;
+  let master = null;
+  let muted = false;
   let ambienceStarted = false;
   function audioCtx() {
     if (!ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
-      try { ctx = new AC(); } catch (e) { return null; }
+      try {
+        const c = new AC();
+        master = c.createGain();
+        master.gain.value = muted ? 0 : 1;
+        master.connect(c.destination);
+        ctx = c;
+      } catch (e) { ctx = null; master = null; return null; }
     }
     if (ctx.state === 'suspended') { ctx.resume().catch(() => {}); }
     return ctx;
@@ -47,7 +148,7 @@ footer .land{margin-top:1rem}
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(gainv, t0 + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(c.destination);
+    o.connect(g); g.connect(master);
     o.start(t0); o.stop(t0 + dur + 0.03);
   }
   function noiseBurst(c, dur, f0, f1, gainv, type, when, q) {
@@ -66,7 +167,7 @@ footer .land{margin-top:1rem}
     const g = c.createGain();
     g.gain.setValueAtTime(gainv, t0);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filt); filt.connect(g); g.connect(c.destination);
+    src.connect(filt); filt.connect(g); g.connect(master);
     src.start(t0);
   }
   let streamSrc = null;
@@ -90,7 +191,7 @@ footer .land{margin-top:1rem}
     streamSrc.loop = true;
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 720; lp.Q.value = 0.7;
     const sg = c.createGain(); sg.gain.value = 0.05;
-    streamSrc.connect(lp); lp.connect(sg); sg.connect(c.destination);
+    streamSrc.connect(lp); lp.connect(sg); sg.connect(master);
     streamSrc.start();
     // fire crackles: scheduled irregular noise bursts
     function crackle() {
@@ -183,7 +284,7 @@ footer .land{margin-top:1rem}
           g.gain.exponentialRampToValueAtTime(0.055, now + 0.035);
           g.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
           const g2 = c.createGain(); g2.gain.setValueAtTime(0.012, now); g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-          o1.connect(g); o2.connect(g2); g.connect(c.destination); g2.connect(c.destination);
+          o1.connect(g); o2.connect(g2); g.connect(master); g2.connect(master);
           o1.start(now); o2.start(now); lfo.start(now);
           o1.stop(now + 0.55); o2.stop(now + 0.4); lfo.stop(now + 0.55);
           noiseBurst(c, 0.13, 1900, 900, 0.014, 'highpass', now, 0.7);
@@ -191,13 +292,44 @@ footer .land{margin-top:1rem}
         break;
     }
   };
+  globalThis.shamanSetSound = function (on) {
+    muted = !on;
+    if (master && ctx) {
+      const t = ctx.currentTime;
+      master.gain.cancelScheduledValues(t);
+      master.gain.setTargetAtTime(muted ? 0 : 1, t, 0.02);
+    }
+  };
+  globalThis.shamanSoundOn = function () { return !muted; };
 })();
 </script>
 <script type="module">
-import init from './shaman.js';
+import init, { shamanCast, shamanCastRandom, shamanClear } from './shaman.js';
 const status = document.getElementById('shaman-status');
+const toolMenu = document.getElementById('tool-menu');
+const randomButton = document.getElementById('cast-random');
+const clearButton = document.getElementById('clear-canvas');
+const soundSwitch = document.getElementById('sound');
+await Promise.all(['wa-dropdown', 'wa-dropdown-item', 'wa-button', 'wa-switch', 'wa-tooltip', 'wa-tab-group', 'wa-tab', 'wa-tab-panel', 'wa-icon'].map(tag => customElements.whenDefined(tag)));
+soundSwitch.addEventListener('change', () => { if (globalThis.shamanSetSound) globalThis.shamanSetSound(soundSwitch.checked); });
+function readyCall(fn) {
+  if (!window.__shamanReady) return;
+  try { fn(); } catch (error) { console.error(error); }
+}
+toolMenu.addEventListener('wa-select', (event) => {
+  const value = event.detail && event.detail.item ? event.detail.item.value : '';
+  if (!value) return;
+  if (value === 'random') readyCall(shamanCastRandom);
+  else {
+    const index = Number(value);
+    if (Number.isInteger(index) && index >= 0 && index < 10) readyCall(() => shamanCast(index));
+  }
+});
+randomButton.addEventListener('click', () => readyCall(shamanCastRandom));
+clearButton.addEventListener('click', () => readyCall(shamanClear));
 try {
   await init();
+  window.__shamanReady = true;
   status.hidden = true;
 } catch (error) {
   console.error(error);

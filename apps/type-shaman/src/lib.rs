@@ -3,6 +3,8 @@
 
 mod materials;
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use bevy::ecs::hierarchy::ChildOf;
 use bevy::prelude::*;
 use bevy::ui::Overflow;
@@ -196,6 +198,56 @@ extern "C" {
 
 fn cue(kind: &str) {
     shaman_cue(kind);
+}
+
+#[derive(Clone, Copy)]
+enum ExternalCmd {
+    Cast(Option<usize>),
+    Clear,
+}
+
+thread_local! {
+    static EXTERNAL_CMDS: RefCell<VecDeque<ExternalCmd>> = RefCell::new(VecDeque::new());
+}
+
+fn push_external(cmd: ExternalCmd) {
+    EXTERNAL_CMDS.with(|queue| queue.borrow_mut().push_back(cmd));
+}
+
+/// Cast a specific implement from the page's Web Awesome tool palette.
+#[wasm_bindgen(js_name = shamanCast)]
+pub fn shaman_cast(index: u32) {
+    push_external(ExternalCmd::Cast(Some(index as usize)));
+}
+
+/// Cast the round-robin random implement, like pressing space.
+#[wasm_bindgen(js_name = shamanCastRandom)]
+pub fn shaman_cast_random() {
+    push_external(ExternalCmd::Cast(None));
+}
+
+/// Sweep the canvas clean, like pressing c or the in-canvas clear button.
+#[wasm_bindgen(js_name = shamanClear)]
+pub fn shaman_clear() {
+    push_external(ExternalCmd::Clear);
+}
+
+#[derive(Resource, Default)]
+struct ExternalState {
+    clear: bool,
+    casts: VecDeque<Option<usize>>,
+}
+
+fn drain_external(mut external: ResMut<ExternalState>) {
+    EXTERNAL_CMDS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        while let Some(cmd) = queue.pop_front() {
+            match cmd {
+                ExternalCmd::Cast(kind) => external.casts.push_back(kind),
+                ExternalCmd::Clear => external.clear = true,
+            }
+        }
+    });
 }
 
 #[derive(Component)]
@@ -719,6 +771,7 @@ pub fn start() {
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.043, 0.039, 0.035)))
         .insert_resource(CastCount::default())
+        .insert_resource(ExternalState::default())
         .insert_resource(IdGen(1))
         .insert_resource(CanvasMetrics::default())
         .insert_resource(PointerState::default())
@@ -747,6 +800,7 @@ pub fn start() {
             (
                 update_metrics,
                 update_pointer,
+                drain_external,
                 (
                     handle_pointer,
                     spawn_critters,
@@ -2053,10 +2107,12 @@ fn handle_pointer(
     nodes: Res<SceneNodes>,
     mut oracle: Query<(&mut Text, &mut TextColor), With<OracleText>>,
     mut count: ResMut<CastCount>,
+    mut external: ResMut<ExternalState>,
 ) {
     if !metrics.ready {
         return;
     }
+    let external_clear = std::mem::take(&mut external.clear);
     let canvas_pos = ptr.pos_log - metrics.origin_log;
     let in_canvas = canvas_pos.x >= 0.0
         && canvas_pos.y >= 0.0
@@ -2070,7 +2126,7 @@ fn handle_pointer(
             clear_hit = true;
         }
     }
-    if keyboard.just_pressed(KeyCode::KeyC) || (ptr.just_down && clear_hit) {
+    if keyboard.just_pressed(KeyCode::KeyC) || external_clear || (ptr.just_down && clear_hit) {
         for (e, _tool) in &mut tools {
             commands.entity(e).despawn();
         }
@@ -3526,20 +3582,35 @@ fn cast_on_space(
     mut commands: Commands,
     mut oracle: Query<(&mut Text, &mut TextColor), With<OracleText>>,
     mut count: ResMut<CastCount>,
+    mut external: ResMut<ExternalState>,
 ) {
-    if !keyboard.just_pressed(KeyCode::Space) || !metrics.ready {
+    if !metrics.ready {
         return;
     }
-    let pick = ((count.0 as usize).wrapping_mul(5).wrapping_add(1)) % Implement::ALL.len();
-    let kind = Implement::ALL[pick];
-    let pos = clamp_drop(
-        kind,
-        Vec2::new(metrics.size_log.x * 0.40, metrics.size_log.y * 0.36),
-        &metrics,
-    );
-    let sway = ((count.0 % 3) as f32 - 1.0) * 260.0;
-    let vel = Vec2::new(sway, if kind == Implement::Cord { 0.0 } else { -140.0 });
-    spawn_tool(&mut commands, &nodes, &assets, &mut id_gen, kind, pos, vel, &metrics);
+    let mut requests: Vec<Option<Implement>> = Vec::new();
+    if keyboard.just_pressed(KeyCode::Space) {
+        requests.push(None);
+    }
+    while let Some(kind) = external.casts.pop_front() {
+        requests.push(kind.and_then(|index| Implement::ALL.get(index).copied()));
+    }
+    for requested in requests {
+        let kind = match requested {
+            Some(kind) => kind,
+            None => {
+                let pick = ((count.0 as usize).wrapping_mul(5).wrapping_add(1)) % Implement::ALL.len();
+                Implement::ALL[pick]
+            }
+        };
+        let pos = clamp_drop(
+            kind,
+            Vec2::new(metrics.size_log.x * 0.40, metrics.size_log.y * 0.36),
+            &metrics,
+        );
+        let sway = ((count.0 % 3) as f32 - 1.0) * 260.0;
+        let vel = Vec2::new(sway, if kind == Implement::Cord { 0.0 } else { -140.0 });
+        spawn_tool(&mut commands, &nodes, &assets, &mut id_gen, kind, pos, vel, &metrics);
+        cue("drop");
+    }
     let _ = (&mut oracle, &mut count);
-    cue("drop");
 }
