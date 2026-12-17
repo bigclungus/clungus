@@ -14,11 +14,19 @@ use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use std::sync::atomic::{AtomicU32, Ordering};
 use wasm_bindgen::prelude::*;
 
+mod shape_data;
+
 const MAX_PLANES: usize = 128;
 const DEFAULT_IOR: f32 = 2.42;
 const MIN_IOR: f32 = 1.0;
 const MAX_IOR: f32 = 3.0;
-const CUT_COUNT: u32 = 4;
+/// Number of shapes in the dropdown: 4 gem cuts, 5 platonic solids, a geodesic
+/// sphere, and convex-hull approximations of the Utah teapot and Stanford bunny.
+const SHAPE_COUNT: u32 = 12;
+/// Bit pattern of 1.0 f32. The color atomics start at 1.0 (white / no
+/// absorption) because 0.0f32 also has bit pattern 0 and is a real, meaningful
+/// color channel, not an "unset" sentinel.
+const ONE_BITS: u32 = 0x3f80_0000;
 /// Internal path length (gem-local units) through which the picked linear RGB
 /// color is the transmitted body color. Used to convert picked color to a
 /// per-channel absorption coefficient: alpha = -ln(color) / REFERENCE_PATH.
@@ -33,13 +41,20 @@ const DEFAULT_SAMPLES: u32 = 5;
 
 /// Written by the HTML slider through wasm-bindgen; read by the Bevy update system.
 static IOR_BITS: AtomicU32 = AtomicU32::new(0);
-/// Cut geometry index, 0 = round brilliant.
+/// Shape geometry index, 0 = round brilliant.
 static CUT_INDEX: AtomicU32 = AtomicU32::new(0);
-/// Linear RGB body color at REFERENCE_PATH; 0 bits means unset -> 1.0.
-static COLOR_BITS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
-/// Linear RGB key light color; 0 bits means unset -> 1.0.
-static LIGHT_COLOR_BITS: [AtomicU32; 3] =
-    [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// Linear RGB body color at REFERENCE_PATH; initialized to 1.0 (white).
+static COLOR_BITS: [AtomicU32; 3] = [
+    AtomicU32::new(ONE_BITS),
+    AtomicU32::new(ONE_BITS),
+    AtomicU32::new(ONE_BITS),
+];
+/// Linear RGB key light color; initialized to 1.0 (white).
+static LIGHT_COLOR_BITS: [AtomicU32; 3] = [
+    AtomicU32::new(ONE_BITS),
+    AtomicU32::new(ONE_BITS),
+    AtomicU32::new(ONE_BITS),
+];
 /// Key light azimuth and elevation in degrees (0 bits is a valid angle, so
 /// these are initialized to the defaults rather than used as sentinels).
 static LIGHT_AZ_BITS: AtomicU32 = AtomicU32::new(DEFAULT_LIGHT_AZ.to_bits());
@@ -54,7 +69,7 @@ pub fn set_ior(value: f32) {
 
 #[wasm_bindgen]
 pub fn set_cut(index: u32) {
-    CUT_INDEX.store(index.min(CUT_COUNT - 1), Ordering::Relaxed);
+    CUT_INDEX.store(index.min(SHAPE_COUNT - 1), Ordering::Relaxed);
 }
 
 /// Linear RGB transmittance of the gem body over REFERENCE_PATH. The page
@@ -99,18 +114,11 @@ pub fn ior_value() -> f32 {
 }
 
 fn cut_value() -> usize {
-    CUT_INDEX.load(Ordering::Relaxed).min(CUT_COUNT - 1) as usize
+    CUT_INDEX.load(Ordering::Relaxed).min(SHAPE_COUNT - 1) as usize
 }
 
 fn light_color_value() -> Vec3 {
-    let load = |slot: &AtomicU32| {
-        let bits = slot.load(Ordering::Relaxed);
-        if bits == 0 {
-            1.0
-        } else {
-            f32::from_bits(bits).clamp(0.0, 1.0)
-        }
-    };
+    let load = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     Vec3::new(
         load(&LIGHT_COLOR_BITS[0]),
         load(&LIGHT_COLOR_BITS[1]),
@@ -132,14 +140,7 @@ fn sample_count() -> u32 {
 }
 
 fn color_value() -> Vec3 {
-    let load = |slot: &AtomicU32| {
-        let bits = slot.load(Ordering::Relaxed);
-        if bits == 0 {
-            1.0
-        } else {
-            f32::from_bits(bits).clamp(0.0, 1.0)
-        }
-    };
+    let load = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     Vec3::new(load(&COLOR_BITS[0]), load(&COLOR_BITS[1]), load(&COLOR_BITS[2]))
 }
 
@@ -222,7 +223,8 @@ fn push_rect_ring(points: &mut Vec<Vec3>, a: f32, b: f32, c: f32, y: f32) {
 }
 
 /// Convex vertex sets whose supporting planes become the facet table in the
-/// ray tracer. Each cut is a closed convex faceted solid in gem-local space.
+/// ray tracer. Shapes 0..=3 are gem cuts, each a closed convex faceted solid
+/// in gem-local space.
 fn gem_vertices(cut: usize) -> Vec<Vec3> {
     let mut points = Vec::new();
     match cut {
@@ -270,6 +272,135 @@ fn gem_vertices(cut: usize) -> Vec<Vec3> {
         }
     }
     points
+}
+
+/// Common framing radius for the non-cut shapes. The gem cuts reach about 1.0
+/// from the origin in their widest ring, so every added shape is scaled to
+/// roughly the same on-screen size.
+const SHAPE_RADIUS: f32 = 1.05;
+
+/// Vertices of the five platonic solids (shapes 4..=8), centered at the origin
+/// with circumradius SHAPE_RADIUS. Exact coordinates in the standard
+/// constructions, scaled so all vertices sit on the same sphere.
+fn platonic_vertices(shape: usize) -> Vec<Vec3> {
+    let r = SHAPE_RADIUS;
+    let phi = (1.0 + 5.0_f32.sqrt()) / 2.0;
+    match shape {
+        // Tetrahedron: alternate corners of a cube.
+        4 => {
+            let k = r / 3.0_f32.sqrt();
+            vec![
+                Vec3::new(k, k, k),
+                Vec3::new(k, -k, -k),
+                Vec3::new(-k, k, -k),
+                Vec3::new(-k, -k, k),
+            ]
+        }
+        // Cube.
+        5 => {
+            let k = r / 3.0_f32.sqrt();
+            let mut v = Vec::new();
+            for &x in &[-k, k] {
+                for &y in &[-k, k] {
+                    for &z in &[-k, k] {
+                        v.push(Vec3::new(x, y, z));
+                    }
+                }
+            }
+            v
+        }
+        // Octahedron: six axis vertices.
+        6 => vec![
+            Vec3::new(r, 0.0, 0.0),
+            Vec3::new(-r, 0.0, 0.0),
+            Vec3::new(0.0, r, 0.0),
+            Vec3::new(0.0, -r, 0.0),
+            Vec3::new(0.0, 0.0, r),
+            Vec3::new(0.0, 0.0, -r),
+        ],
+        // Dodecahedron: the 8 cube corners plus 3 golden-ratio rectangles.
+        7 => {
+            let inv = 1.0 / phi;
+            let k = r / 3.0_f32.sqrt();
+            let mut v = Vec::new();
+            for &x in &[-1.0f32, 1.0] {
+                for &y in &[-1.0f32, 1.0] {
+                    for &z in &[-1.0f32, 1.0] {
+                        v.push(Vec3::new(x, y, z) * k);
+                    }
+                }
+            }
+            for &a in &[-1.0f32, 1.0] {
+                for &b in &[-1.0f32, 1.0] {
+                    v.push(Vec3::new(0.0, a * inv, b * phi) * k);
+                    v.push(Vec3::new(a * inv, b * phi, 0.0) * k);
+                    v.push(Vec3::new(a * phi, 0.0, b * inv) * k);
+                }
+            }
+            v
+        }
+        // Icosahedron: three orthogonal golden-ratio rectangles.
+        8 => {
+            let k = r / (1.0 + phi * phi).sqrt();
+            let mut v = Vec::new();
+            for &a in &[-1.0f32, 1.0] {
+                for &b in &[-1.0f32, 1.0] {
+                    v.push(Vec3::new(0.0, a, b * phi) * k);
+                    v.push(Vec3::new(a, b * phi, 0.0) * k);
+                    v.push(Vec3::new(a * phi, 0.0, b) * k);
+                }
+            }
+            v
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Geodesic sphere vertex set: an icosahedron subdivided once (each edge
+/// split at its midpoint, all vertices pushed onto the sphere), giving 42
+/// vertices whose convex hull has 80 triangular facets. Feeding this to
+/// build_gem_planes gives an 80-plane polyhedron that reads as a smooth orb
+/// and stays inside MAX_PLANES.
+fn sphere_vertices(radius: f32) -> Vec<Vec3> {
+    let phi = (1.0 + 5.0_f32.sqrt()) / 2.0;
+    let k = radius / (1.0 + phi * phi).sqrt();
+    let mut base = Vec::new();
+    for &a in &[-1.0f32, 1.0] {
+        for &b in &[-1.0f32, 1.0] {
+            base.push(Vec3::new(0.0, a, b * phi) * k);
+            base.push(Vec3::new(a, b * phi, 0.0) * k);
+            base.push(Vec3::new(a * phi, 0.0, b) * k);
+        }
+    }
+    // An icosahedron with circumradius r has edge length 2r/sqrt(1+phi^2).
+    let edge2 = (2.0 * k).powi(2);
+    let mut pts = base.clone();
+    for i in 0..base.len() {
+        for j in (i + 1)..base.len() {
+            if (base[i] - base[j]).length_squared() < edge2 * 1.15 {
+                pts.push((base[i] + base[j]).normalize() * radius);
+            }
+        }
+    }
+    pts
+}
+
+/// Renormalize the generated mesh plane tables: the generator writes rounded
+/// normals and offsets, so restore unit normals and scale the offset by the
+/// same factor to keep the exact same half-space.
+fn normalize_plane_table(table: &[[f32; 4]]) -> Vec<Vec4> {
+    table
+        .iter()
+        .filter_map(|p| {
+            let n = Vec3::new(p[0], p[1], p[2]);
+            let len = n.length();
+            if len > 1e-6 {
+                Some(Vec4::new(n.x / len, n.y / len, n.z / len, p[3] / len))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Brute-force supporting-plane extraction for each small convex vertex set.
@@ -337,8 +468,15 @@ fn build_gem_planes(pts: &[Vec3]) -> Vec<Vec4> {
 }
 
 fn build_all_cut_planes() -> Vec<Vec<Vec4>> {
-    (0..CUT_COUNT as usize)
-        .map(|cut| build_gem_planes(&gem_vertices(cut)))
+    (0..SHAPE_COUNT as usize)
+        .map(|shape| match shape {
+            0..=3 => build_gem_planes(&gem_vertices(shape)),
+            4..=8 => build_gem_planes(&platonic_vertices(shape)),
+            9 => build_gem_planes(&sphere_vertices(SHAPE_RADIUS)),
+            10 => normalize_plane_table(shape_data::TEAPOT_PLANES),
+            11 => normalize_plane_table(shape_data::BUNNY_PLANES),
+            _ => Vec::new(),
+        })
         .collect()
 }
 
@@ -379,7 +517,7 @@ fn setup(
 ) {
     let cut_planes = build_all_cut_planes();
     for (i, planes) in cut_planes.iter().enumerate() {
-        info!("gem-raytracer: cut {} -> {} supporting facet planes", i, planes.len());
+        info!("gem-raytracer: shape {} -> {} supporting facet planes", i, planes.len());
     }
     let cut = cut_value();
     let planes = cut_planes[cut].clone();

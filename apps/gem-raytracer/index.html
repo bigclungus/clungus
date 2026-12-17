@@ -1,11 +1,38 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en" class="wa-theme-default wa-palette-default wa-dark" data-webawesome="../webawesome"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="../fav.ico" type="image/x-icon">
 <title>gem raytracer</title>
+<link rel="stylesheet" href="../webawesome/styles/webawesome.css">
+<script type="module" src="../webawesome/webawesome.loader.js"></script>
+<script type="module">
+import { setIconPath } from '../webawesome/webawesome.loader.js';
+setIconPath(new URL('../webawesome/icons', document.baseURI).href);
+</script>
 <style>
+:root{
+  --wa-font-family-body:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --wa-color-surface-default:#111;
+  --wa-color-surface-raised:#1b1d23;
+  --wa-color-surface-lowered:#0c0d10;
+  --wa-color-surface-border:#333846;
+  --wa-color-text-normal:#dfe6ff;
+  --wa-color-text-quiet:#8f99ad;
+  --wa-color-text-link:#7fb3ff;
+  --wa-color-neutral-fill-normal:#1b1d23;
+  --wa-color-neutral-border-normal:#333846;
+  --wa-color-neutral-on-normal:#cfd6e6;
+  --wa-color-neutral-fill-loud:#2b3348;
+  --wa-color-brand-fill-loud:#2b3348;
+  --wa-color-brand-border-loud:#8ea3d9;
+  --wa-color-brand-on-loud:#ffffff;
+  --wa-color-focus:#8ea3d9;
+  --wa-border-radius-medium:6px;
+  --wa-border-radius-small:4px;
+}
 body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#111;color:#ddd;max-width:56rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
-h1{color:#fff;font-size:1.5rem}
+h1{color:#fff;font-size:1.5rem;display:flex;align-items:center;gap:.5rem}
+h1 wa-icon{color:#8ea3d9;font-size:1.4rem}
 a{color:#7fb3ff}
 p.note{color:#999;font-size:.9rem}
 .stage{position:relative;width:100%;max-width:56rem;aspect-ratio:16/9;margin:1.5rem 0;border:1px solid #222;background:#111}
@@ -14,62 +41,74 @@ canvas:active{cursor:grabbing}
 #gem-status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:1rem;text-align:center;color:#8fd18f;background:#111}
 #gem-status[hidden]{display:none}
 #gem-status[data-error]{color:#e08b7a}
-.controls{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem;margin:.75rem 0 1rem}
-.controls label{display:flex;align-items:center;gap:.6rem;flex:1 1 18rem;min-width:0}
-.controls input[type=range]{flex:1;min-width:8rem;accent-color:#9fb7ff}
-.controls output{min-width:4.2rem;color:#dfe6ff;font-variant-numeric:tabular-nums}
-.presets,.cuts{display:flex;flex-wrap:wrap;gap:.4rem}
-.presets button,.cuts button{font:inherit;font-size:.82rem;color:#cfd6e6;background:#1b1d23;border:1px solid #333846;border-radius:6px;padding:.28rem .55rem;cursor:pointer}
-.presets button:hover,.cuts button:hover{background:#242834;border-color:#4a5265}
-.presets button[aria-pressed=true],.cuts button[aria-pressed=true]{background:#2b3348;border-color:#8ea3d9;color:#fff}
-.controls input[type=color]{width:2.4rem;height:1.7rem;padding:0;border:1px solid #333846;border-radius:6px;background:#1b1d23;cursor:pointer;accent-color:#9fb7ff}
-.controls .color-label{flex:0 0 auto}
+.controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.8rem 1.1rem;margin:.75rem 0 1rem}
+.controls wa-slider{flex:1 1 16rem;min-width:12rem}
+.controls wa-select{flex:0 1 13rem;min-width:10rem}
+.controls wa-color-picker{flex:0 0 auto}
+.controls output{min-width:4.2rem;color:#dfe6ff;font-variant-numeric:tabular-nums;font-size:.85rem;padding-bottom:.35rem}
+.controls .hint{color:#8f99ad;font-size:.8rem;padding-bottom:.35rem}
+.field-note{color:#9aa4b8;font-size:.85rem;display:flex;align-items:center;gap:.4rem}
+.field-note wa-icon{color:#8ea3d9}
 footer{margin-top:3rem;color:#777;font-size:.85rem}
 footer .land{margin-top:1rem}
 </style></head><body>
-<h1>gem raytracer</h1>
+<h1><wa-icon name="gem" aria-hidden="true"></wa-icon>gem raytracer</h1>
 <p>drag the gem to rotate it. light enters each facet, refracts with fresnel reflectance and wavelength-dependent dispersion, bounces by total internal reflection, and exits into the studio again.</p>
 <div class="stage">
 <canvas id="gem-canvas" width="960" height="540" aria-label="raytraced faceted gem, drag to rotate"></canvas>
 <div id="gem-status" role="status">summoning wasm gem...</div>
 </div>
 <div class="controls">
-<label for="ior">index of refraction (n) <input id="ior" type="range" min="1" max="3" step="0.001" value="2.42" aria-label="index of refraction"><output id="ior-value" for="ior">2.420</output></label>
-<div class="presets" role="group" aria-label="gem presets">
-<button type="button" data-ior="1.54">quartz 1.54</button>
-<button type="button" data-ior="2.16">cubic zirconia 2.16</button>
-<button type="button" data-ior="2.42">diamond 2.42</button>
-<button type="button" data-ior="2.65">moissanite 2.65</button>
-</div>
-</div>
-<div class="controls">
-<div class="cuts" role="group" aria-label="cut geometry">
-<button type="button" data-cut="0" aria-pressed="true">round brilliant</button>
-<button type="button" data-cut="1" aria-pressed="false">emerald step</button>
-<button type="button" data-cut="2" aria-pressed="false">princess</button>
-<button type="button" data-cut="3" aria-pressed="false">oval</button>
-</div>
-<label class="color-label" for="gem-color">gem color <input id="gem-color" type="color" value="#ffffff" aria-label="gem color"></label>
+<wa-select id="preset" label="gem preset" with-label value="2.42">
+<wa-option value="1.54">quartz · n 1.54</wa-option>
+<wa-option value="2.16">cubic zirconia · n 2.16</wa-option>
+<wa-option value="2.42">diamond · n 2.42</wa-option>
+<wa-option value="2.65">moissanite · n 2.65</wa-option>
+<wa-option value="custom">custom</wa-option>
+</wa-select>
+<wa-slider id="ior" label="index of refraction (n)" with-label with-tooltip min="1" max="3" step="0.001" value="2.42"></wa-slider>
+<output id="ior-value" for="ior">2.420</output>
 </div>
 <div class="controls">
-<label class="color-label" for="light-color">light color <input id="light-color" type="color" value="#fff3e0" aria-label="light color"></label>
-<label for="light-az">light azimuth <input id="light-az" type="range" min="0" max="360" step="1" value="307" aria-label="light azimuth"><output id="light-az-value" for="light-az">307°</output></label>
-<label for="light-el">light elevation <input id="light-el" type="range" min="-80" max="80" step="1" value="46" aria-label="light elevation"><output id="light-el-value" for="light-el">46°</output></label>
+<wa-select id="cut" label="shape" with-label value="0">
+<wa-option value="0">round brilliant</wa-option>
+<wa-option value="1">emerald step</wa-option>
+<wa-option value="2">princess</wa-option>
+<wa-option value="3">oval</wa-option>
+<wa-option value="4">tetrahedron</wa-option>
+<wa-option value="5">cube</wa-option>
+<wa-option value="6">octahedron</wa-option>
+<wa-option value="7">dodecahedron</wa-option>
+<wa-option value="8">icosahedron</wa-option>
+<wa-option value="9">sphere (80 facets)</wa-option>
+<wa-option value="10">teapot (convex hull)</wa-option>
+<wa-option value="11">bunny (convex hull)</wa-option>
+</wa-select>
+<wa-color-picker id="gem-color" label="gem color" with-label value="#ffffff" size="s" without-format-toggle></wa-color-picker>
+<wa-color-picker id="light-color" label="light color" with-label value="#fff3e0" size="s" without-format-toggle></wa-color-picker>
 </div>
 <div class="controls">
-<label for="quality">dispersion quality <input id="quality" type="range" min="1" max="5" step="1" value="2" aria-label="dispersion quality"><output id="quality-value" for="quality">5 wavelengths</output></label>
+<wa-slider id="light-az" label="light azimuth" with-label with-tooltip min="0" max="360" step="1" value="307"></wa-slider>
+<output id="light-az-value" for="light-az">307°</output>
+<wa-slider id="light-el" label="light elevation" with-label with-tooltip min="-80" max="80" step="1" value="46"></wa-slider>
+<output id="light-el-value" for="light-el">46°</output>
 </div>
-<p class="note">rust, bevy, and webgl2 compiled to wasm. the internal trace is per-pixel: fresnel reflection/refraction, total internal reflection, rgb dispersion, and studio lighting with a movable colorable key softbox. body color is beer-lambert absorption T = exp(-alpha L) per wavelength along the internal path length; the picked color is the linear transmittance at a 2.2-unit reference path, so longer internal paths deepen the color. dispersion quality sets how many wavelengths from 650 to 450 nm are traced and cied-weighted per pixel. <a href="../">back to clungus</a></p>
+<div class="controls">
+<wa-slider id="quality" label="dispersion quality" with-label with-tooltip min="1" max="5" step="1" value="2"></wa-slider>
+<output id="quality-value" for="quality">5 wavelengths</output>
+<span class="field-note"><wa-icon name="circle-info" aria-hidden="true"></wa-icon><wa-tooltip for="quality">1–5: how many wavelengths from 650 to 450 nm get traced and CIED-weighted per pixel.</wa-tooltip></span>
+</div>
+<p class="note">rust, bevy, and webgl2 compiled to wasm. the internal trace is per-pixel: fresnel reflection/refraction, total internal reflection, rgb dispersion, and studio lighting with a movable colorable key softbox. body color is beer-lambert absorption T = exp(-alpha L) per wavelength along the internal path length; the picked color is the linear transmittance at a 2.2-unit reference path, so longer internal paths deepen the color. shapes are convex polyhedra (gem cuts, platonic solids, an 80-facet sphere) or reduced convex hulls of the utah teapot and stanford bunny. dispersion quality sets how many wavelengths from 650 to 450 nm are traced and cied-weighted per pixel. <a href="../">back to clungus</a></p>
 <footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
 <script type="module">
 import init, { set_ior, set_cut, set_color, set_light, set_light_angle, set_quality } from './gem.js';
 const status = document.getElementById('gem-status');
 const slider = document.getElementById('ior');
 const output = document.getElementById('ior-value');
-const buttons = [...document.querySelectorAll('.presets button')];
-const cutButtons = [...document.querySelectorAll('.cuts button')];
-const colorInput = document.getElementById('gem-color');
-const lightColorInput = document.getElementById('light-color');
+const preset = document.getElementById('preset');
+const cutSelect = document.getElementById('cut');
+const colorPicker = document.getElementById('gem-color');
+const lightColorPicker = document.getElementById('light-color');
 const azInput = document.getElementById('light-az');
 const elInput = document.getElementById('light-el');
 const azOutput = document.getElementById('light-az-value');
@@ -77,18 +116,34 @@ const elOutput = document.getElementById('light-el-value');
 const qualityInput = document.getElementById('quality');
 const qualityOutput = document.getElementById('quality-value');
 const QUALITY_SAMPLES = [3, 5, 7, 9, 12];
+const PRESETS = ['1.54', '2.16', '2.42', '2.65'];
+await Promise.all(['wa-select', 'wa-option', 'wa-slider', 'wa-color-picker', 'wa-tooltip', 'wa-icon'].map(tag => customElements.whenDefined(tag)));
+function normalizeHex(value) {
+  const s = String(value || '').trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/i.test(s)) return '#' + [...s.slice(1)].map(c => c + c).join('');
+  if (/^#[0-9a-f]{8}$/i.test(s)) return s.slice(0, 7);
+  return '#ffffff';
+}
+function syncPreset(n) {
+  if (!preset) return;
+  const match = PRESETS.find(v => Math.abs(Number(v) - n) < 0.0005);
+  const value = match || 'custom';
+  if (preset.value !== value) preset.value = value;
+}
 function apply(value) {
   const n = Math.min(3, Math.max(1, Number(value)));
-  slider.value = String(n);
+  if (Number(slider.value) !== n) slider.value = n;
   output.textContent = n.toFixed(3);
-  for (const b of buttons) b.setAttribute('aria-pressed', String(Math.abs(Number(b.dataset.ior) - n) < 0.0005));
+  syncPreset(n);
   if (window.__gemReady) set_ior(n);
 }
 function srgbToLinear(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 function linearFromHex(hex) {
-  const n = parseInt(hex.slice(1), 16);
+  const clean = normalizeHex(hex);
+  const n = parseInt(clean.slice(1), 16);
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255].map(srgbToLinear);
 }
 function applyColor(hex) {
@@ -112,27 +167,35 @@ function applyQuality() {
   if (window.__gemReady) set_quality(samples);
 }
 function applyCut(value) {
-  const index = Math.min(3, Math.max(0, Math.trunc(Number(value)) || 0));
-  for (const b of cutButtons) b.setAttribute('aria-pressed', String(Number(b.dataset.cut) === index));
+  const maxShape = cutSelect.querySelectorAll('wa-option').length - 1;
+  const index = Math.min(maxShape, Math.max(0, Math.trunc(Number(value)) || 0));
+  const next = String(index);
+  if (cutSelect.value !== next) cutSelect.value = next;
   if (window.__gemReady) set_cut(index);
 }
 slider.addEventListener('input', () => apply(slider.value));
-for (const b of buttons) b.addEventListener('click', () => apply(b.dataset.ior));
-for (const b of cutButtons) b.addEventListener('click', () => applyCut(b.dataset.cut));
-colorInput.addEventListener('input', () => applyColor(colorInput.value));
-colorInput.addEventListener('change', () => applyColor(colorInput.value));
-lightColorInput.addEventListener('input', () => applyLightColor(lightColorInput.value));
-lightColorInput.addEventListener('change', () => applyLightColor(lightColorInput.value));
+slider.addEventListener('change', () => apply(slider.value));
+preset.addEventListener('change', () => {
+  if (preset.value && preset.value !== 'custom') apply(Number(preset.value));
+});
+cutSelect.addEventListener('change', () => applyCut(cutSelect.value));
+colorPicker.addEventListener('input', () => applyColor(colorPicker.value));
+colorPicker.addEventListener('change', () => applyColor(colorPicker.value));
+lightColorPicker.addEventListener('input', () => applyLightColor(lightColorPicker.value));
+lightColorPicker.addEventListener('change', () => applyLightColor(lightColorPicker.value));
 azInput.addEventListener('input', applyLightAngle);
+azInput.addEventListener('change', applyLightAngle);
 elInput.addEventListener('input', applyLightAngle);
+elInput.addEventListener('change', applyLightAngle);
 qualityInput.addEventListener('input', applyQuality);
+qualityInput.addEventListener('change', applyQuality);
 try {
   await init();
   window.__gemReady = true;
   apply(slider.value);
-  applyCut(0);
-  applyColor(colorInput.value);
-  applyLightColor(lightColorInput.value);
+  applyCut(cutSelect.value);
+  applyColor(colorPicker.value);
+  applyLightColor(lightColorPicker.value);
   applyLightAngle();
   applyQuality();
   status.hidden = true;
