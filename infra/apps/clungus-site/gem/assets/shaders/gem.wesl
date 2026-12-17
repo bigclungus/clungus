@@ -242,7 +242,9 @@ fn dispersion_ior(base_ior: f32, t: f32) -> f32 {
     if (t > 0.5) {
         shift = mix(0.0, 0.70, (t - 0.5) * 2.0);
     }
-    return max(1.0001, base_ior + spread * shift);
+    // Floor at 1.0 so n = 1 stays exactly vacuum: every wavelength passes
+    // straight through with no Fresnel reflection and no dispersion.
+    return max(1.0, base_ior + spread * shift);
 }
 
 // Beer-Lambert absorption per wavelength, interpolated between the picked
@@ -379,19 +381,11 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let origin_world = vec3<f32>(0.0, -0.06, CAMERA_Z);
     let dir_world = normalize(vec3<f32>(ndc.x * aspect * TAN_HALF_FOV, ndc.y * TAN_HALF_FOV, -1.0));
 
-    // Neutral floating-studio backdrop with a soft contact shadow under the gem.
-    let screen = vec2<f32>(ndc.x * aspect, ndc.y);
-    let radial = length(vec2<f32>(screen.x * 0.62, screen.y));
-    let halo = exp(-radial * radial * 1.6);
-    var color = mix(
-        vec3<f32>(0.010, 0.012, 0.018),
-        vec3<f32>(0.095, 0.108, 0.140),
-        halo,
-    );
-    color += vec3<f32>(0.030, 0.026, 0.022) * smoothstep(-0.7, 0.8, screen.y) * halo;
-    let shadow = exp(-screen.x * screen.x * 3.2 - (screen.y + 0.60) * (screen.y + 0.60) * 22.0);
-    color *= 1.0 - 0.30 * shadow;
-    color *= 1.0 - 0.28 * smoothstep(0.75, 1.55, length(screen));
+    // The backdrop is the same studio environment the gem's rays sample. A ray
+    // that misses the gem (or passes straight through at n = 1) sees the exact
+    // same radiance, so the silhouette has no seam and fades out continuously
+    // as the index approaches 1.
+    var color = environment(dir_world);
 
     let q = normalize(material.quat);
     let o_local = rotate_inv(q, origin_world);
