@@ -1,0 +1,12 @@
+[
+  {
+    "path": "shaman/",
+    "title": "type shamans",
+    "description": "a small bevy wasm oracle of implements for divination and type checking."
+  },
+  {
+    "path": "gem/",
+    "title": "gem raytracer",
+    "description": "a bevy wasm faceted gem with real Fresnel, total internal reflection and dispersion. drag it, change its index of refraction."
+  }
+]

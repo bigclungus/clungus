@@ -26,6 +26,12 @@ The router strips the app prefix before forwarding HTTP requests. Use relative l
 
 The Clungus homepage lives in `infra/apps/clungus-site`. Publish it with `clungus-app publish clungus infra/apps/clungus-site`. Its daily haiku is read from persistent app data. Temporal's `haiku-daily` schedule generates and publishes one dated file in that directory per Pacific calendar day.
 
+### Homepage app index
+
+The homepage lists published apps and its own pages from generated data, not hand-edited HTML. `node infra/apps/app-index.mjs --write` reads the active route for every app under `/var/lib/clungus/apps/routes`, optional `app-index.json` (`{"title", "description"}`) in the active release, and the homepage release's `pages.json` subpage list. It writes `/var/lib/clungus/apps/data/clungus/index.json`, which the homepage server reads from its `DATA_DIR` and renders. Pages in `pages.json` whose directory has no `index.html` are omitted. Apps without metadata fall back to `infra/apps/app-index-registry.json` and then to their name.
+
+`infra/apps/install-app-index.sh` installs and enables the `clungus-app-index.path` user unit, which runs the generator whenever `/var/lib/clungus/apps/routes` changes. The repo copy of `clungus-app` also calls the generator after publish, rollback and remove; that hook takes effect on the next operator install. Until then the installed `clungus-app` relies on the path unit, which sees the same route writes.
+
 | Command | Effect |
 | --- | --- |
 | `clungus-app publish NAME DIR` | Snapshot the directory, start a candidate, health-check it, then switch the public route. |

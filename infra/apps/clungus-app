@@ -14,6 +14,12 @@ route="$root/routes/$name"
 current= previous=
 if [[ -f $route ]]; then read -r current previous <"$route"; fi
 unit() { echo "clungus-app-$name-$1.service"; }
+refresh_index() {
+  local script=/var/lib/clungus/workspace/clungus/infra/apps/app-index.mjs
+  if [[ -f $script ]]; then
+    /opt/clungus/current/bin/node "$script" --write >/dev/null || echo 'Published, but the homepage index refresh failed.' >&2
+  fi
+}
 stop() { if [[ -n $1 ]]; then systemctl --user disable --now "$(unit "$1")" >/dev/null; fi; }
 activate() {
   local id=$1 socket="$root/sockets/$1/http.sock"
@@ -29,6 +35,7 @@ activate() {
   printf '%s %s\n' "$id" "$current" >"$root/locks/$name.next"
   mv -T "$root/locks/$name.next" "$route"
   stop "$current"
+  refresh_index
   echo "https://apps.clung.us/$name/"
 }
 case "$verb" in
@@ -66,7 +73,7 @@ WantedBy=default.target
 EOF
     activate "$id" ;;
   rollback) [[ -n $previous ]] || { echo 'No previous release.' >&2; exit 1; }; activate "$previous" ;;
-  remove) rm -f -- "$route"; stop "$current" ;;
+  remove) rm -f -- "$route"; stop "$current"; refresh_index ;;
   status) [[ -n $current ]] || { echo 'Unpublished'; exit 1; }; echo "active=$current previous=$previous"; systemctl --user is-active "$(unit "$current")" ;;
   *) echo 'Expected publish, rollback, remove or status.' >&2; exit 2 ;;
 esac

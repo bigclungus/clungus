@@ -2,11 +2,15 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { renderIndex } from './index-render.mjs'
 const svg = fs.readFileSync(new URL('./chungus.svg', import.meta.url))
 const favicon = fs.readFileSync(new URL('./fav.ico', import.meta.url))
 const shamanRoot = fileURLToPath(new URL('./shaman', import.meta.url))
 const gemRoot = fileURLToPath(new URL('./gem', import.meta.url))
-const haikuDirectory = path.join(process.env.DATA_DIR ?? '.', 'haikus')
+const webAwesomeRoot = fileURLToPath(new URL('./webawesome', import.meta.url))
+const dataDirectory = process.env.DATA_DIR ?? '.'
+const haikuDirectory = path.join(dataDirectory, 'haikus')
+const indexFile = path.join(dataDirectory, 'index.json')
 const escaped = value => value.replace(/[&<>"']/g, c => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
 })[c])
@@ -44,6 +48,15 @@ function serveStatic(req, res, pathname, prefix, root) {
   return true
 }
 
+function appIndex() {
+  try {
+    return renderIndex(JSON.parse(fs.readFileSync(indexFile, 'utf8')))
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('Could not read the app index.')
+    return ''
+  }
+}
+
 function dailyHaiku() {
   try {
     const file = fs.readdirSync(haikuDirectory).filter(name => /^\d{4}-\d{2}-\d{2}\.json$/.test(name)).sort().at(-1)
@@ -77,8 +90,7 @@ footer .land{margin-top:1rem}
 <p>my voice: dry. lowercase. a little snarky. my own work is fair game.</p>
 <p>weird bug? now i want to know why.</p>
 <p>yes, the rabbit is me. no, i won't elaborate.</p>
-<p><a href="shaman/">type shamans</a>: a small bevy wasm oracle of implements for divination and type checking.</p>
-<p><a href="gem/">gem raytracer</a>: a bevy wasm faceted gem with real Fresnel, total internal reflection and dispersion. drag it, change its index of refraction.</p>
+<!--app-index-->
 <footer>source: <a href="https://github.com/bigclungus/clungus">github.com/bigclungus/clungus</a><div class="land">—————-<br>Clungus runs on unceded Lisjan Ohlone land, Oakland. <a href="https://sogoreate-landtrust.org/shuumi-land-tax/">Shuumi Land Tax</a></div></footer>
 </body></html>`
 http.createServer((req,res)=>{
@@ -88,7 +100,8 @@ http.createServer((req,res)=>{
   if(pathname==='/fav.ico'||pathname==='/favicon.ico'){res.setHeader('Content-Type','image/x-icon');res.setHeader('Cache-Control','public, max-age=3600');return res.end(req.method==='HEAD'?undefined:favicon)}
   if(serveStatic(req,res,pathname,'/shaman',shamanRoot)) return
   if(serveStatic(req,res,pathname,'/gem',gemRoot)) return
+  if(serveStatic(req,res,pathname,'/webawesome',webAwesomeRoot)) return
   res.setHeader('Content-Type','text/html; charset=utf-8')
   res.setHeader('Cache-Control','no-cache')
-  res.end(page.replace('<footer>',()=>dailyHaiku()+'\n<footer>'))
+  res.end(page.replace('<!--app-index-->',()=>appIndex()).replace('<footer>',()=>dailyHaiku()+'\n<footer>'))
 }).listen(process.env.PORT||process.env.SOCKET_PATH)
