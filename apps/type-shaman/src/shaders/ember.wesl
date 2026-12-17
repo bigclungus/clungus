@@ -1,7 +1,7 @@
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 import bevy_render::view::View;
 import bevy_render::globals::Globals;
-import type_shaman::shaders::common::{fbm, hash11, energy_flicker};
+import type_shaman::shaders::common::{fbm, hash11, energy_flicker, edge_fade};
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> globals: Globals;
@@ -76,6 +76,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    rgb = rgb * mix(vec3<f32>(1.0, 1.0, 1.0), material.tint.rgb, 0.18);
-    return vec4<f32>(rgb, clamp(alpha, 0.0, 1.0));
+    let ef: f32 = edge_fade(in.uv);
+    rgb = rgb * mix(vec3<f32>(1.0, 1.0, 1.0), material.tint.rgb, 0.18) * ef;
+    return vec4<f32>(rgb, clamp(alpha * ef, 0.0, 1.0));
 }

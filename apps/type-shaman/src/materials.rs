@@ -62,6 +62,20 @@ impl UiMaterial for EmberMaterial {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct MirrorMaterial {
+    #[uniform(0)]
+    pub tint: LinearRgba,
+    #[uniform(0)]
+    pub params: Vec4,
+}
+
+impl UiMaterial for MirrorMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://type_shaman/shaders/mirror.wesl".into()
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct LightMaterial {
     #[uniform(0)]
     pub tint: LinearRgba,
@@ -86,6 +100,7 @@ impl Plugin for ShamanMaterialPlugin {
         embedded_asset!(app, "shaders/shell.wesl");
         embedded_asset!(app, "shaders/ember.wesl");
         embedded_asset!(app, "shaders/light.wesl");
+        embedded_asset!(app, "shaders/mirror.wesl");
 
         app.add_plugins((
             UiMaterialPlugin::<WaterMaterial>::default(),
@@ -93,6 +108,7 @@ impl Plugin for ShamanMaterialPlugin {
             UiMaterialPlugin::<ShellMaterial>::default(),
             UiMaterialPlugin::<EmberMaterial>::default(),
             UiMaterialPlugin::<LightMaterial>::default(),
+            UiMaterialPlugin::<MirrorMaterial>::default(),
         ));
     }
 }

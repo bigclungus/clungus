@@ -17,7 +17,7 @@ footer{margin-top:3rem;color:#777;font-size:.85rem}
 footer .land{margin-top:1rem}
 </style></head><body>
 <h1>type shamans</h1>
-<p>a small bevy wasm oracle: a palette of six implements for divination and type checking, in grug voice. drag a tool from the palette onto the canvas: pebbles throw and bounce, the knotted cord shakes and dangles, the forked stick tumbles, the shell spins with a nacreous sheen, the clod crumbles into dirt, and the ember glows, smokes and sheds sparks. a small fire crackles on the right and a stream burbles along the bottom (sound starts after your first click). press space to cast at random. nothing here is real divination or real Ohlone ceremony; it is a made-up toy made on unceded Lisjan Ohlone land.</p>
+<p>a small bevy wasm oracle: a palette of ten implements for divination and type checking, in grug voice. drag a tool from the palette onto the canvas: pebbles throw and bounce, the knotted cord shakes and dangles, the forked stick tumbles, the shell spins with a nacreous inside and plain rim, the clod crumbles into dirt, the ember glows, smokes and sheds sparks, the feather drifts on the air, the obsidian mirror skids, the drum booms, and the flute sings. the reading appears once a tool settles. cord and stick burn when they touch the fire, and clear canvas sweeps everything away. a small fire crackles over logs and coals on the right, a stream burbles along the bottom, and now and then a fish jumps or a bird crosses the canvas (sound starts after your first click). press space to cast at random, c to clear.</p>
 <div class="stage">
 <canvas id="shaman-canvas" width="900" height="640" aria-label="type shamans interactive oracle"></canvas>
 <div id="shaman-status" role="status">summoning wasm oracle...</div>
@@ -136,7 +136,58 @@ footer .land{margin-top:1rem}
         noiseBurst(c, 0.26, 760, 150, 0.085, 'bandpass', undefined, 0.7);
         noiseBurst(c, 0.14, 2000, 500, 0.035, 'highpass', undefined, 0.7);
         break;
+      case 'drop':
+        blip(c, 240, 0.07, 'triangle', 0.018, 180);
+        break;
+      case 'sweep':
+        noiseBurst(c, 0.22, 380, 1900, 0.045, 'bandpass', undefined, 0.5);
+        blip(c, 170, 0.12, 'sine', 0.02, 110);
+        break;
+      case 'burn':
+        noiseBurst(c, 0.3, 900, 180, 0.055, 'bandpass', undefined, 0.6);
+        noiseBurst(c, 0.16, 2200, 700, 0.035, 'highpass', undefined, 0.7);
+        noiseBurst(c, 0.12, 600, 200, 0.04, 'bandpass', c.currentTime + 0.18, 1.0);
+        noiseBurst(c, 0.1, 1400, 400, 0.028, 'bandpass', c.currentTime + 0.34, 1.1);
+        break;
+      case 'burn_out':
+        noiseBurst(c, 0.2, 300, 90, 0.045, 'lowpass', undefined, 0.5);
+        break;
+      case 'slide':
+        noiseBurst(c, 0.14, 520, 1050, 0.035, 'bandpass', undefined, 0.8);
+        break;
+      case 'flutter':
+        noiseBurst(c, 0.08, 700, 1200, 0.02, 'bandpass', undefined, 0.5);
+        noiseBurst(c, 0.07, 900, 1500, 0.016, 'bandpass', c.currentTime + 0.07, 0.5);
+        break;
+      case 'drum':
+        blip(c, 146, 0.26, 'sine', 0.16, 52);
+        blip(c, 220, 0.12, 'triangle', 0.045, 90);
+        noiseBurst(c, 0.09, 240, 80, 0.05, 'lowpass', undefined, 0.6);
+        break;
+      case 'splash':
+        noiseBurst(c, 0.18, 1400, 520, 0.035, 'bandpass', undefined, 0.7);
+        break;
       default:
+        if (kind.indexOf('flute:') === 0) {
+          const notes = [523.25, 587.33, 659.25, 783.99, 880.0];
+          const f = notes[Number(kind.slice(6)) % notes.length] || 523.25;
+          const now = c.currentTime;
+          const o1 = c.createOscillator(); const o2 = c.createOscillator();
+          const g = c.createGain();
+          o1.type = 'sine'; o2.type = 'triangle';
+          o1.frequency.setValueAtTime(f, now); o2.frequency.setValueAtTime(f * 2.0, now);
+          const lfo = c.createOscillator(); const lg = c.createGain();
+          lfo.frequency.setValueAtTime(5.2, now); lg.gain.setValueAtTime(f * 0.006, now);
+          lfo.connect(lg); lg.connect(o1.frequency);
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.exponentialRampToValueAtTime(0.055, now + 0.035);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+          const g2 = c.createGain(); g2.gain.setValueAtTime(0.012, now); g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
+          o1.connect(g); o2.connect(g2); g.connect(c.destination); g2.connect(c.destination);
+          o1.start(now); o2.start(now); lfo.start(now);
+          o1.stop(now + 0.55); o2.stop(now + 0.4); lfo.stop(now + 0.55);
+          noiseBurst(c, 0.13, 1900, 900, 0.014, 'highpass', now, 0.7);
+        }
         break;
     }
   };

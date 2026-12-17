@@ -34,6 +34,16 @@ fn fbm(p: vec2<f32>) -> f32 {
     return sum;
 }
 
+// Feathers a full-quad UI material to zero alpha (and zero rgb) inside its UV edges so the
+// axis-aligned quad silhouette never shows up as a faint rectangle around halos or smoke.
+fn edge_fade(uv: vec2<f32>) -> f32 {
+    let mx: f32 = 0.14;
+    let my: f32 = 0.14;
+    let fx: f32 = smoothstep(0.0, mx, uv.x) * smoothstep(0.0, mx, 1.0 - uv.x);
+    let fy: f32 = smoothstep(0.0, my, uv.y) * smoothstep(0.0, my, 1.0 - uv.y);
+    return fx * fy;
+}
+
 fn energy_flicker(t: f32) -> f32 {
     return 0.86 + 0.09 * sin(t * 7.3) + 0.06 * sin(t * 11.9 + 0.8) + 0.04 * sin(t * 18.1 + 2.1);
 }

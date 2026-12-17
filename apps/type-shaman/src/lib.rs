@@ -25,16 +25,24 @@ enum Implement {
     Shell,
     Clod,
     Ember,
+    Feather,
+    Mirror,
+    Drum,
+    Flute,
 }
 
 impl Implement {
-    const ALL: [Implement; 6] = [
+    const ALL: [Implement; 10] = [
         Implement::Pebble,
         Implement::Cord,
         Implement::Stick,
         Implement::Shell,
         Implement::Clod,
         Implement::Ember,
+        Implement::Feather,
+        Implement::Mirror,
+        Implement::Drum,
+        Implement::Flute,
     ];
 
     fn label(self) -> &'static str {
@@ -45,6 +53,10 @@ impl Implement {
             Implement::Shell => "shell",
             Implement::Clod => "clod of dirt",
             Implement::Ember => "ember",
+            Implement::Feather => "feather",
+            Implement::Mirror => "obsidian mirror",
+            Implement::Drum => "drum",
+            Implement::Flute => "flute",
         }
     }
 
@@ -56,6 +68,10 @@ impl Implement {
             Implement::Shell => "Result<T, E>",
             Implement::Clod => "&str",
             Implement::Ember => "u8",
+            Implement::Feather => "Cow<str>",
+            Implement::Mirror => "&mut T",
+            Implement::Drum => "fn()",
+            Implement::Flute => "Iterator<Item = T>",
         }
     }
 
@@ -67,6 +83,10 @@ impl Implement {
             Implement::Shell => Color::srgb(0.76, 0.68, 0.55),
             Implement::Clod => Color::srgb(0.56, 0.45, 0.34),
             Implement::Ember => Color::srgb(0.82, 0.48, 0.30),
+            Implement::Feather => Color::srgb(0.86, 0.84, 0.78),
+            Implement::Mirror => Color::srgb(0.30, 0.34, 0.44),
+            Implement::Drum => Color::srgb(0.64, 0.36, 0.25),
+            Implement::Flute => Color::srgb(0.72, 0.58, 0.38),
         }
     }
 
@@ -130,6 +150,38 @@ impl Implement {
                     "ember flicker. u8 flicker. shaman type check say: valid. grug still not put hand in ember.",
                 ],
             ),
+            Implement::Feather => (
+                "type check: Cow<str>. ok. feather borrow or own? shaman not know until run. feather clone cheap.",
+                [
+                    "Cow<str> is clone-on-write. feather float. if shaman change feather, feather grow new quill. else just borrow wing.",
+                    "feather is borrowed word or owned word. grug not care. grug blow feather. feather land when wind tired.",
+                    "Cow<str> deref to str. shaman read feather like cord. grug chase feather across canvas. good exercise.",
+                ],
+            ),
+            Implement::Mirror => (
+                "type check: &mut T. ok. exclusive borrow. shaman promise not look away.",
+                [
+                    "mirror is &mut T. only one shaman hold mirror. grug look in mirror, see self. grug see one mutable grug.",
+                    "&mut T cannot alias. if two shaman hold mirror same time, compiler come. compiler bring second mirror? no.",
+                    "obsidian mirror slide far. shaman scry borrow. grug see future: borrow checker. future say: reborrow.",
+                ],
+            ),
+            Implement::Drum => (
+                "type check: fn(). ok. drum callable. zero arguments, no return. shaman beat drum, drum not beat back.",
+                [
+                    "drum is fn(). fn pointer. shaman call drum. grug call drum many time. drum always return (). unit is silence.",
+                    "fn() not closure. wait, closure also fn. shaman not fuss. grug hit skin. skin say: boom. type check ok.",
+                    "drum skin is FnMut? shaman say: stop. drum is fn(). tap drum, oracle listen. grug already drumming.",
+                ],
+            ),
+            Implement::Flute => (
+                "type check: Iterator<Item = T>. ok. flute yield one note at a time. shaman call next().",
+                [
+                    "flute is Iterator. blow, yield Note. blow again, yield next Note. when breath gone, return None. grug encore until None.",
+                    "Iterator lazy. flute not play song until shaman blow. grug like lazy flute. grug also lazy.",
+                    "Iterator<Item = T> can adapter. shaman map note, filter note, take 3 note. grug take 12 note. luck is 12.",
+                ],
+            ),
         };
         let line = lines[(roll as usize) % lines.len()];
         format!("grug pick up {}. {}\n{}\nroll: {}. luck is 12.", self.label(), check, line, roll % 12 + 1)
@@ -152,10 +204,80 @@ struct PaletteCard {
 }
 
 #[derive(Component)]
+struct ClearButton;
+
+#[derive(Component)]
+struct Remains;
+
+#[derive(Component)]
+struct Ripple {
+    pos: Vec2,
+    age: f32,
+    life: f32,
+    r0: f32,
+    r1: f32,
+    color: Color,
+}
+
+#[derive(Component)]
+struct NoteParticle {
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+    max_life: f32,
+    glyph: &'static str,
+    color: Color,
+}
+
+#[derive(Component)]
+struct Fish {
+    pos: Vec2,
+    vx: f32,
+    vy: f32,
+    t: f32,
+    swim: f32,
+    jumped: bool,
+    seed: f32,
+}
+
+#[derive(Component)]
+struct Bird {
+    pos: Vec2,
+    vx: f32,
+    t: f32,
+    base_y: f32,
+    seed: f32,
+}
+
+#[derive(Resource)]
+struct CritterClock {
+    fish_t: f32,
+    bird_t: f32,
+    next_fish: f32,
+    next_bird: f32,
+    rng: u32,
+}
+
+impl Default for CritterClock {
+    fn default() -> Self {
+        Self {
+            fish_t: 0.0,
+            bird_t: 0.0,
+            next_fish: 2.4,
+            next_bird: 5.0,
+            rng: 0x9e3779b9,
+        }
+    }
+}
+
+#[derive(Component)]
 struct CanvasArea;
 
 #[derive(Component)]
 struct ToolsLayer;
+
+#[derive(Component)]
+struct CritterLayer;
 
 #[derive(Component)]
 struct FxLayer;
@@ -183,7 +305,12 @@ struct Tool {
     kind: Implement,
     state: ToolState,
     held: bool,
-    cast_cd: f32,
+    /// A reading is owed once this implement settles (not on every wall bounce).
+    pending: bool,
+    settle_t: f32,
+    burning: bool,
+    burn_t: f32,
+    burn_tick: f32,
     seed: f32,
 }
 
@@ -201,6 +328,7 @@ enum ToolState {
         anchor: Vec2,
         pts: [Vec2; CORD_N],
         prev: [Vec2; CORD_N],
+        frame_prev: [Vec2; CORD_N],
         grabbed: Option<usize>,
         sway: f32,
     },
@@ -232,6 +360,40 @@ enum ToolState {
         phase: f32,
         spark_cd: f32,
     },
+    Feather {
+        pos: Vec2,
+        vel: Vec2,
+        angle: f32,
+        ang_vel: f32,
+        grounded: bool,
+        drift: f32,
+    },
+    Mirror {
+        pos: Vec2,
+        vel: Vec2,
+        angle: f32,
+        ang_vel: f32,
+        grounded: bool,
+        glint_cd: f32,
+    },
+    Drum {
+        pos: Vec2,
+        vel: Vec2,
+        angle: f32,
+        ang_vel: f32,
+        grounded: bool,
+        pulse: f32,
+        hit_cd: f32,
+    },
+    Flute {
+        pos: Vec2,
+        vel: Vec2,
+        angle: f32,
+        ang_vel: f32,
+        grounded: bool,
+        note_cd: f32,
+        note_i: u32,
+    },
 }
 
 impl ToolState {
@@ -241,7 +403,11 @@ impl ToolState {
             | ToolState::Stick { pos, .. }
             | ToolState::Shell { pos, .. }
             | ToolState::Clod { pos, .. }
-            | ToolState::Ember { pos, .. } => *pos,
+            | ToolState::Ember { pos, .. }
+            | ToolState::Feather { pos, .. }
+            | ToolState::Mirror { pos, .. }
+            | ToolState::Drum { pos, .. }
+            | ToolState::Flute { pos, .. } => *pos,
             ToolState::Cord { anchor, .. } => *anchor,
         }
     }
@@ -286,12 +452,14 @@ struct ShamanAssets {
     light: Handle<LightMaterial>,
     shell: Handle<ShellMaterial>,
     ember: Handle<EmberMaterial>,
+    mirror: Handle<MirrorMaterial>,
 }
 
 #[derive(Resource)]
 struct SceneNodes {
     canvas: Entity,
     tools_layer: Entity,
+    critter_layer: Entity,
     fx_layer: Entity,
     overlay: Entity,
 }
@@ -499,6 +667,50 @@ fn spawn_implement_visual(parent: &mut ChildSpawnerCommands, implement: Implemen
                 oval(stage, 88.0, 44.0, 6.0, 6.0, lighten(base, 0.10), 0.0);
                 oval(stage, 33.0, 46.0, 5.0, 5.0, darken(base, 0.12), 0.0);
             }
+            Implement::Feather => {
+                capsule(stage, 46.0, 42.0, 60.0, 4.0, darken(base, 0.28), -28.0);
+                oval(stage, 26.0, 8.0, 48.0, 22.0, base, -32.0);
+                oval(stage, 44.0, 12.0, 44.0, 18.0, lighten(base, 0.06), -28.0);
+                oval(stage, 32.0, 28.0, 44.0, 16.0, darken(base, 0.05), -30.0);
+                capsule(stage, 62.0, 36.0, 32.0, 3.0, darken(base, 0.18), -30.0);
+                capsule(stage, 70.0, 44.0, 26.0, 3.0, darken(base, 0.10), -32.0);
+                oval(stage, 34.0, 12.0, 10.0, 8.0, Color::srgb(0.78, 0.62, 0.52), -30.0);
+                oval(stage, 50.0, 20.0, 9.0, 7.0, Color::srgb(0.86, 0.72, 0.56), -30.0);
+            }
+            Implement::Mirror => {
+                oval(stage, 30.0, 8.0, 66.0, 50.0, darken(base, 0.14), -3.0);
+                oval(stage, 32.0, 7.0, 64.0, 48.0, base, -2.0);
+                oval(stage, 37.0, 11.0, 54.0, 40.0, darken(base, 0.12), -2.0);
+                capsule(stage, 43.0, 19.0, 42.0, 6.0, Color::srgb(0.62, 0.72, 0.86), -22.0);
+                capsule(stage, 52.0, 24.0, 32.0, 4.0, Color::srgb(0.82, 0.88, 0.96), -22.0);
+                oval(stage, 70.0, 34.0, 14.0, 7.0, Color::srgb(0.90, 0.64, 0.38), -8.0);
+                oval(stage, 39.0, 36.0, 8.0, 5.0, Color::srgb(0.5, 0.62, 0.78), 10.0);
+                oval(stage, 86.0, 44.0, 8.0, 8.0, lighten(base, 0.16), 0.0);
+            }
+            Implement::Drum => {
+                piece(stage, 40.0, 24.0, 46.0, 34.0, darken(base, 0.26), Val::Px(8.0), 0.0);
+                piece(stage, 38.0, 22.0, 50.0, 34.0, darken(base, 0.12), Val::Px(9.0), 0.0);
+                oval(stage, 36.0, 15.0, 54.0, 19.0, darken(base, 0.30), 0.0);
+                oval(stage, 38.0, 14.0, 50.0, 17.0, base, 0.0);
+                oval(stage, 41.0, 16.0, 44.0, 13.0, lighten(base, 0.28), 0.0);
+                capsule(stage, 42.0, 24.0, 6.0, 28.0, Color::srgb(0.84, 0.74, 0.52), 12.0);
+                capsule(stage, 84.0, 24.0, 6.0, 28.0, Color::srgb(0.84, 0.74, 0.52), -12.0);
+                capsule(stage, 46.0, 48.0, 5.0, 26.0, Color::srgb(0.84, 0.74, 0.52), -68.0);
+                capsule(stage, 84.0, 48.0, 5.0, 26.0, Color::srgb(0.84, 0.74, 0.52), 68.0);
+                oval(stage, 46.0, 52.0, 32.0, 8.0, darken(base, 0.34), 0.0);
+            }
+            Implement::Flute => {
+                capsule(stage, 17.0, 28.0, 90.0, 13.0, darken(base, 0.22), -8.0);
+                capsule(stage, 19.0, 26.0, 88.0, 12.0, base, -8.0);
+                capsule(stage, 22.0, 27.0, 7.0, 13.0, Color::srgb(0.48, 0.34, 0.22), -8.0);
+                capsule(stage, 48.0, 23.0, 4.0, 13.0, Color::srgb(0.88, 0.78, 0.56), -8.0);
+                capsule(stage, 78.0, 19.0, 4.0, 13.0, Color::srgb(0.88, 0.78, 0.56), -8.0);
+                oval(stage, 40.0, 33.0, 7.0, 5.0, darken(base, 0.36), -8.0);
+                oval(stage, 55.0, 31.0, 7.0, 5.0, darken(base, 0.36), -8.0);
+                oval(stage, 70.0, 29.0, 7.0, 5.0, darken(base, 0.36), -8.0);
+                oval(stage, 86.0, 25.0, 9.0, 9.0, darken(base, 0.14), 0.0);
+                oval(stage, 96.0, 21.0, 9.0, 9.0, darken(base, 0.10), 0.0);
+            }
         });
 }
 
@@ -511,6 +723,7 @@ pub fn start() {
         .insert_resource(CanvasMetrics::default())
         .insert_resource(PointerState::default())
         .insert_resource(ActiveDrag::default())
+        .insert_resource(CritterClock::default())
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -536,8 +749,12 @@ pub fn start() {
                 update_pointer,
                 (
                     handle_pointer,
+                    spawn_critters,
                     simulate_tools,
+                    simulate_critters,
                     simulate_particles,
+                    simulate_ripples,
+                    simulate_notes,
                     sync_tool_roots,
                     update_rope_segments,
                     update_ghost,
@@ -557,6 +774,7 @@ fn setup(
     mut light_mats: ResMut<Assets<LightMaterial>>,
     mut shell_mats: ResMut<Assets<ShellMaterial>>,
     mut ember_mats: ResMut<Assets<EmberMaterial>>,
+    mut mirror_mats: ResMut<Assets<MirrorMaterial>>,
 ) {
     commands.spawn(Camera2d);
 
@@ -581,12 +799,17 @@ fn setup(
         tint: LinearRgba::new(1.0, 0.86, 0.68, 1.0),
         params: Vec4::new(0.0, 0.0, 0.0, 0.0),
     });
+    let mirror = mirror_mats.add(MirrorMaterial {
+        tint: LinearRgba::new(0.82, 0.86, 1.0, 1.0),
+        params: Vec4::new(0.37, 0.0, 0.0, 0.0),
+    });
     commands.insert_resource(ShamanAssets {
         water: water.clone(),
         fire: fire.clone(),
         light: light.clone(),
         shell: shell.clone(),
         ember: ember.clone(),
+        mirror: mirror.clone(),
     });
 
 
@@ -608,10 +831,11 @@ fn setup(
                     height: Val::Percent(100.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
-                    row_gap: Val::Px(7.0),
-                    padding: UiRect::all(Val::Px(9.0)),
+                    row_gap: Val::Px(5.0),
+                    padding: UiRect::all(Val::Px(8.0)),
                     border_radius: BorderRadius::all(Val::Px(12.0)),
                     flex_shrink: 0.0,
+                    overflow: Overflow::scroll_y(),
                     ..default()
                 },
                 BackgroundColor(PANEL),
@@ -623,17 +847,40 @@ fn setup(
                     TextColor(Color::srgb(0.94, 0.91, 0.84)),
                 ));
                 palette.spawn((
-                    Text::new("drag a tool out onto the canvas to use it. they do things. throw them, shake them, spin them."),
-                    TextFont { font_size: FontSize::Px(11.0), ..default() },
+                    Text::new("drag a tool out onto the canvas. throw, shake, strike, blow. cord and stick burn in the fire. clear sweeps the canvas."),
+                    TextFont { font_size: FontSize::Px(10.0), ..default() },
+                    Node { flex_shrink: 0.0, ..default() },
                     TextColor(Color::srgb(0.58, 0.54, 0.48)),
                 ));
+                palette
+                    .spawn((
+                        ClearButton,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(24.0),
+                            flex_shrink: 0.0,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.17, 0.145, 0.115)),
+                        Outline::new(Val::Px(1.0), Val::Px(0.0), Color::srgb(0.46, 0.38, 0.28)),
+                    ))
+                    .with_children(|b| {
+                        b.spawn((
+                            Text::new("clear canvas"),
+                            TextFont { font_size: FontSize::Px(11.0), ..default() },
+                            TextColor(Color::srgb(0.91, 0.84, 0.70)),
+                        ));
+                    });
                 palette
                     .spawn(Node {
                         display: Display::Flex,
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(6.0),
-                        row_gap: Val::Px(6.0),
+                        column_gap: Val::Px(5.0),
+                        row_gap: Val::Px(5.0),
                         ..default()
                     })
                     .with_children(|grid| {
@@ -642,12 +889,12 @@ fn setup(
                                 PaletteCard { kind: implement },
                                 Node {
                                     width: Val::Px(108.0),
-                                    height: Val::Px(116.0),
+                                    height: Val::Px(80.0),
                                     flex_direction: FlexDirection::Column,
                                     align_items: AlignItems::Center,
                                     justify_content: JustifyContent::Center,
-                                    row_gap: Val::Px(1.0),
-                                    padding: UiRect::all(Val::Px(4.0)),
+                                    row_gap: Val::Px(0.0),
+                                    padding: UiRect::all(Val::Px(3.0)),
                                     border_radius: BorderRadius::all(Val::Px(8.0)),
                                     ..default()
                                 },
@@ -662,7 +909,7 @@ fn setup(
                                         flex_shrink: 0.0,
                                         ..default()
                                     },
-                                    UiTransform { scale: Vec2::splat(0.62), ..default() },
+                                    UiTransform { scale: Vec2::splat(0.44), ..default() },
                                 ))
                                 .with_children(|v| spawn_implement_visual(v, implement));
                                 card.spawn((
@@ -679,8 +926,9 @@ fn setup(
                         }
                     });
                 palette.spawn((
-                    Text::new("space: cast a random implement.\nmade up toy, not Ohlone ceremony. grug and shaman live on unceded Lisjan Ohlone land."),
-                    TextFont { font_size: FontSize::Px(9.5), ..default() },
+                    Text::new("space: cast a random implement. c: clear canvas.\nmade up toy, not Ohlone ceremony. grug and shaman live on unceded Lisjan Ohlone land."),
+                    TextFont { font_size: FontSize::Px(8.5), ..default() },
+                    Node { flex_shrink: 0.0, ..default() },
                     TextColor(Color::srgb(0.47, 0.44, 0.40)),
                 ));
             });
@@ -762,6 +1010,53 @@ fn setup(
                         },
                         ZIndex(3),
                     ));
+                    // logs and coals under the fire so it sits on fuel instead of floating
+                    canvas
+                        .spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: Val::Px(30.0),
+                                bottom: Val::Px(STREAM_H - 6.0),
+                                width: Val::Px(140.0),
+                                height: Val::Px(164.0),
+                                ..default()
+                            },
+                            ZIndex(5),
+                        ))
+                        .with_children(|base| {
+                            // charred stone ring
+                            oval(base, 12.0, 145.0, 22.0, 13.0, Color::srgb(0.17, 0.15, 0.13), 0.0);
+                            oval(base, 104.0, 146.0, 24.0, 13.0, Color::srgb(0.20, 0.17, 0.14), 0.0);
+                            oval(base, 30.0, 153.0, 22.0, 11.0, Color::srgb(0.14, 0.12, 0.11), 0.0);
+                            oval(base, 84.0, 154.0, 20.0, 10.0, Color::srgb(0.16, 0.13, 0.12), 0.0);
+                            // crossed logs
+                            capsule(base, 22.0, 140.0, 92.0, 14.0, Color::srgb(0.27, 0.17, 0.10), 8.0);
+                            capsule(base, 26.0, 136.0, 90.0, 13.0, Color::srgb(0.35, 0.23, 0.13), -12.0);
+                            capsule(base, 36.0, 145.0, 70.0, 11.0, Color::srgb(0.22, 0.14, 0.085), -3.0);
+                            oval(base, 24.0, 133.0, 12.0, 12.0, Color::srgb(0.50, 0.36, 0.20), 0.0);
+                            oval(base, 102.0, 126.0, 12.0, 12.0, Color::srgb(0.46, 0.32, 0.18), 0.0);
+                            oval(base, 32.0, 145.0, 10.0, 10.0, Color::srgb(0.40, 0.27, 0.15), 0.0);
+                            // glowing coals between the logs
+                            oval(base, 50.0, 147.0, 15.0, 9.0, Color::srgb(0.78, 0.24, 0.05), 8.0);
+                            oval(base, 66.0, 142.0, 17.0, 10.0, Color::srgb(0.92, 0.36, 0.08), -6.0);
+                            oval(base, 82.0, 148.0, 13.0, 8.0, Color::srgb(0.66, 0.19, 0.04), 10.0);
+                            oval(base, 60.0, 150.0, 10.0, 6.0, Color::srgb(1.0, 0.62, 0.20), 0.0);
+                        });
+                    // rare fish and birds visit the canvas (under tools, never blocking drags)
+                    canvas
+                        .spawn((
+                            CritterLayer,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                top: Val::Px(0.0),
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            ZIndex(4),
+                        ))
+                        .with_children(|_| {});
                     // tools
                     canvas
                         .spawn((
@@ -823,7 +1118,7 @@ fn setup(
                 .with_children(|panel| {
                     panel.spawn((
                         OracleText,
-                        Text::new("drag a tool from the palette onto the canvas.\npebble throws and bounces. cord shakes and dangles. stick tumbles. shell spins. clod crumbles. ember smokes and sparks."),
+                        Text::new("drag a tool from the palette onto the canvas. the reading arrives once it settles.\npebble bounces, cord dangles, stick tumbles, shell spins, clod crumbles, ember smokes. feather drifts, mirror skids, drum booms, flute sings. cord and stick burn in the fire."),
                         TextFont { font_size: FontSize::Px(14.0), ..default() },
                         TextColor(Color::srgb(0.56, 0.82, 0.56)),
                         Node { max_width: Val::Percent(100.0), ..default() },
@@ -900,17 +1195,19 @@ fn init_scene_nodes(
     mut commands: Commands,
     canvas: Query<Entity, With<CanvasArea>>,
     tools: Query<Entity, With<ToolsLayer>>,
+    critters: Query<Entity, With<CritterLayer>>,
     fx: Query<Entity, With<FxLayer>>,
     overlay: Query<Entity, With<OverlayLayer>>,
 ) {
-    let (Ok(canvas), Ok(tools_layer), Ok(fx_layer), Ok(overlay)) =
-        (canvas.single(), tools.single(), fx.single(), overlay.single())
+    let (Ok(canvas), Ok(tools_layer), Ok(critter_layer), Ok(fx_layer), Ok(overlay)) =
+        (canvas.single(), tools.single(), critters.single(), fx.single(), overlay.single())
     else {
         return;
     };
     commands.insert_resource(SceneNodes {
         canvas,
         tools_layer,
+        critter_layer,
         fx_layer,
         overlay,
     });
@@ -983,6 +1280,34 @@ fn tool_hit(tool: &Tool, p: Vec2, _metrics: &CanvasMetrics) -> Hit {
                 Hit::No
             }
         }
+        ToolState::Feather { pos, .. } => {
+            if p.distance(*pos) < 28.0 {
+                Hit::Body
+            } else {
+                Hit::No
+            }
+        }
+        ToolState::Mirror { pos, .. } => {
+            if p.distance(*pos) < 34.0 {
+                Hit::Body
+            } else {
+                Hit::No
+            }
+        }
+        ToolState::Drum { pos, .. } => {
+            if p.distance(*pos) < 36.0 {
+                Hit::Body
+            } else {
+                Hit::No
+            }
+        }
+        ToolState::Flute { pos, .. } => {
+            if p.distance(*pos) < 42.0 {
+                Hit::Body
+            } else {
+                Hit::No
+            }
+        }
     }
 }
 
@@ -1017,7 +1342,11 @@ fn set_tool_pos(state: &mut ToolState, p: Vec2) {
         | ToolState::Stick { pos, .. }
         | ToolState::Shell { pos, .. }
         | ToolState::Clod { pos, .. }
-        | ToolState::Ember { pos, .. } => *pos = p,
+        | ToolState::Ember { pos, .. }
+        | ToolState::Feather { pos, .. }
+        | ToolState::Mirror { pos, .. }
+        | ToolState::Drum { pos, .. }
+        | ToolState::Flute { pos, .. } => *pos = p,
         ToolState::Cord { anchor, .. } => *anchor = p,
     }
 }
@@ -1045,6 +1374,27 @@ fn set_tool_vel(state: &mut ToolState, v: Vec2) {
         }
         ToolState::Ember { vel, .. } => {
             *vel = v * 0.7;
+        }
+        ToolState::Feather { vel, ang_vel, grounded, .. } => {
+            *vel = v * 0.72;
+            *grounded = false;
+            *ang_vel = v.x * 0.012;
+        }
+        ToolState::Mirror { vel, ang_vel, grounded, .. } => {
+            *vel = v * 0.90;
+            *grounded = false;
+            *ang_vel = v.x * 0.012;
+        }
+        ToolState::Drum { vel, ang_vel, grounded, pulse, .. } => {
+            *vel = v * 0.86;
+            *grounded = false;
+            *ang_vel = v.x * 0.012;
+            *pulse = 0.0;
+        }
+        ToolState::Flute { vel, ang_vel, grounded, .. } => {
+            *vel = v * 0.82;
+            *grounded = false;
+            *ang_vel = v.x * 0.03;
         }
         ToolState::Cord { .. } => {}
     }
@@ -1111,6 +1461,7 @@ fn spawn_tool(
                 anchor: pos,
                 pts,
                 prev: pts,
+                frame_prev: pts,
                 grabbed: None,
                 sway: 0.0,
             }
@@ -1142,6 +1493,40 @@ fn spawn_tool(
             vel: vel * 0.7,
             phase: seed * 6.283,
             spark_cd: 0.0,
+        },
+        Implement::Feather => ToolState::Feather {
+            pos,
+            vel: vel * 0.72,
+            angle: seed * 1.7,
+            ang_vel: (seed - 0.5) * 3.0,
+            grounded: false,
+            drift: seed * 6.283,
+        },
+        Implement::Mirror => ToolState::Mirror {
+            pos,
+            vel: vel * 0.90,
+            angle: 0.0,
+            ang_vel: vel.x * 0.012,
+            grounded: false,
+            glint_cd: 0.0,
+        },
+        Implement::Drum => ToolState::Drum {
+            pos,
+            vel: vel * 0.86,
+            angle: 0.0,
+            ang_vel: vel.x * 0.012,
+            grounded: false,
+            pulse: 0.0,
+            hit_cd: 0.0,
+        },
+        Implement::Flute => ToolState::Flute {
+            pos,
+            vel: vel * 0.82,
+            angle: 0.0,
+            ang_vel: vel.x * 0.03,
+            grounded: false,
+            note_cd: 0.0,
+            note_i: 0,
         },
     };
     let root_node = match kind {
@@ -1177,7 +1562,11 @@ fn spawn_tool(
                 kind,
                 state,
                 held: false,
-                cast_cd: 0.0,
+                pending: true,
+                settle_t: 0.0,
+                burning: false,
+                burn_t: 0.0,
+                burn_tick: 0.0,
                 seed,
             },
             root_node,
@@ -1255,6 +1644,21 @@ fn spawn_tool(
                 ));
             });
         }
+        Implement::Mirror => {
+            commands.entity(entity).with_children(|p| {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(29.0),
+                        top: Val::Px(0.0),
+                        width: Val::Px(68.0),
+                        height: Val::Px(68.0),
+                        ..default()
+                    },
+                    MaterialNode(assets.mirror.clone()),
+                ));
+            });
+        }
         _ => {
             commands.entity(entity).with_children(|p| spawn_implement_visual(p, kind));
         }
@@ -1277,6 +1681,169 @@ fn cast_reading(
             Color::srgb(0.56, 0.82, 0.56)
         };
     }
+}
+
+fn burned_reading(oracle: &mut Query<(&mut Text, &mut TextColor), With<OracleText>>, count: &mut CastCount, implement: Implement) {
+    let roll = count.0.wrapping_mul(7).wrapping_add(3);
+    count.0 = count.0.wrapping_add(1);
+    let (label, line) = match implement {
+        Implement::Cord => (
+            "knotted cord",
+            "cord is String. fire borrow cord as &mut? no. fire take cord by value. String drop here. memory freed, spirit freed. grug blow on ash.\nburned. nothing to unwrap.",
+        ),
+        _ => (
+            "forked stick",
+            "stick is Option<T>. fire turn Option into None. shaman look at ash: None. grug not unwrap. grug not panic. grug respect ash.\nburned. option closed.",
+        ),
+    };
+    if let Ok((mut text, mut color)) = oracle.single_mut() {
+        text.0 = format!("grug pick up {}. fire contact. {}\nroll: {}. luck is 12.", label, line, roll % 12 + 1);
+        color.0 = Color::srgb(0.90, 0.56, 0.34);
+    }
+}
+
+fn set_oracle_message(
+    oracle: &mut Query<(&mut Text, &mut TextColor), With<OracleText>>,
+    msg: &str,
+    col: Color,
+) {
+    if let Ok((mut text, mut tcolor)) = oracle.single_mut() {
+        text.0 = msg.to_string();
+        tcolor.0 = col;
+    }
+}
+
+fn fire_zone(m: &CanvasMetrics) -> (f32, f32, f32, f32) {
+    // interaction rect of the fire on the right, a little wider than the flame tongue
+    let x1 = m.size_log.x - 32.0;
+    let x0 = x1 - 136.0;
+    let y1 = m.floor_y + 2.0;
+    let y0 = m.floor_y - 148.0;
+    (x0, x1, y0, y1)
+}
+
+fn point_in_fire(p: Vec2, m: &CanvasMetrics, pad: f32) -> bool {
+    let (x0, x1, y0, y1) = fire_zone(m);
+    p.x >= x0 - pad && p.x <= x1 + pad && p.y >= y0 - pad && p.y <= y1 + pad
+}
+
+fn spawn_ripple(commands: &mut Commands, fx: Entity, pos: Vec2, r0: f32, r1: f32, life: f32, color: Color, delay: f32) {
+    let _ = delay;
+    commands.spawn((
+        Ripple { pos, age: -delay, life, r0, r1, color },
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(pos.x - r0),
+            top: Val::Px(pos.y - r0),
+            width: Val::Px(r0 * 2.0),
+            height: Val::Px(r0 * 2.0),
+            border_radius: BorderRadius::MAX_ELLIPTICAL,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+        Outline::new(Val::Px(2.0), Val::Px(0.0), color),
+        ChildOf(fx),
+    ));
+}
+
+fn spawn_note(commands: &mut Commands, fx: Entity, pos: Vec2, seed: f32, idx: u32) {
+    let glyphs = ["♪", "♫", "♩", "♬", "♪"];
+    let glyph = glyphs[(idx as usize) % glyphs.len()];
+    let glyph2 = glyphs[((idx as usize) + 2) % glyphs.len()];
+    let col = [
+        Color::srgb(0.92, 0.86, 0.62),
+        Color::srgb(0.74, 0.88, 0.90),
+        Color::srgb(0.90, 0.76, 0.86),
+    ][(idx as usize) % 3];
+    for i in 0..2 {
+        let g = if i == 0 { glyph } else { glyph2 };
+        let a = seed * 5.0 + i as f32 * 1.9;
+        commands.spawn((
+            NoteParticle {
+                pos: pos + Vec2::new((i as f32 - 0.5) * 18.0, -10.0),
+                vel: Vec2::new(a.cos() * 28.0 + (i as f32 - 0.5) * 22.0, -72.0 - i as f32 * 26.0),
+                life: 1.25 + i as f32 * 0.25,
+                max_life: 1.25 + i as f32 * 0.25,
+                glyph: g,
+                color: col,
+            },
+            Text::new(g),
+            TextFont { font_size: FontSize::Px(18.0 + i as f32 * 4.0), ..default() },
+            TextColor(col),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(pos.x),
+                top: Val::Px(pos.y),
+                ..default()
+            },
+            ChildOf(fx),
+        ));
+    }
+}
+
+fn spawn_breath(commands: &mut Commands, fx: Entity, pos: Vec2, seed: f32) {
+    for i in 0..7 {
+        let a = seed * 4.0 + i as f32 * 0.9;
+        let v = Vec2::new((i as f32 - 3.0) * 14.0 + a.cos() * 18.0, -42.0 - (i as f32 % 3.0) * 16.0);
+        let col = if i % 2 == 0 { Color::srgb(0.82, 0.88, 0.86) } else { Color::srgb(0.70, 0.80, 0.84) };
+        spawn_particle(commands, fx, pos + Vec2::new((i as f32 - 3.0) * 4.0, 0.0), v, 0.75 + (i as f32 % 3.0) * 0.14, 5.5 + (i as f32 % 3.0) * 2.0, col, -24.0, 2.2);
+    }
+}
+
+fn drum_strike(
+    tool: &mut Tool,
+    commands: &mut Commands,
+    nodes: &SceneNodes,
+    metrics: &CanvasMetrics,
+) {
+    if let ToolState::Drum { pulse, .. } = &mut tool.state {
+        *pulse = 1.0;
+    }
+    let pos = tool.state.body_pos();
+    let fx = nodes.fx_layer;
+    spawn_ripple(commands, fx, pos + Vec2::new(0.0, 4.0), 20.0, 72.0, 0.55, Color::srgb(0.95, 0.80, 0.54), 0.0);
+    spawn_ripple(commands, fx, pos + Vec2::new(0.0, 4.0), 16.0, 54.0, 0.48, Color::srgb(0.82, 0.58, 0.34), 0.06);
+    let _ = metrics;
+    cue("drum");
+}
+
+fn flute_blow(
+    tool: &mut Tool,
+    commands: &mut Commands,
+    nodes: &SceneNodes,
+) {
+    let pos = tool.state.body_pos();
+    let angle = match &tool.state {
+        ToolState::Flute { angle, .. } => *angle,
+        _ => 0.0,
+    };
+    let mouth = pos + Vec2::new(angle.cos() * 34.0 - angle.sin() * 2.0, angle.sin() * 34.0);
+    let idx;
+    if let ToolState::Flute { note_i, .. } = &mut tool.state {
+        idx = *note_i;
+        *note_i = *note_i + 1;
+    } else {
+        idx = 0;
+    }
+    let fx = nodes.fx_layer;
+    spawn_breath(commands, fx, mouth, tool.seed + idx as f32 * 0.7);
+    spawn_note(commands, fx, mouth, tool.seed + idx as f32, idx);
+    cue(&format!("flute:{}", idx % 5));
+}
+
+fn char_visual(entity: Entity, children: &Query<&Children>, bgs: &mut Query<&mut BackgroundColor>) -> bool {
+    let Ok(ch) = children.get(entity) else {
+        return false;
+    };
+    let mut any = false;
+    for c in ch.iter() {
+        if let Ok(mut bg) = bgs.get_mut(c) {
+            let col = bg.0.to_srgba();
+            bg.0 = Color::srgb(col.red * 0.25 + 0.025, col.green * 0.22 + 0.02, col.blue * 0.19 + 0.015);
+            any = true;
+        }
+    }
+    any
 }
 
 fn spawn_particle(
@@ -1388,13 +1955,23 @@ fn spawn_crumbs(commands: &mut Commands, fx: Entity, pos: Vec2, vel: Vec2, seed:
 fn poke_tool(
     tool: &mut Tool,
     _metrics: &CanvasMetrics,
-    oracle: &mut Query<(&mut Text, &mut TextColor), With<OracleText>>,
-    count: &mut CastCount,
+    _oracle: &mut Query<(&mut Text, &mut TextColor), With<OracleText>>,
+    _count: &mut CastCount,
     commands: &mut Commands,
     nodes: &SceneNodes,
 ) {
     let kind = tool.kind;
     let dir = if tool.seed.fract() > 0.5 { 1.0f32 } else { -1.0f32 };
+    if kind == Implement::Drum {
+        drum_strike(tool, commands, nodes, _metrics);
+        tool.seed += 1.37;
+        return;
+    }
+    if kind == Implement::Flute {
+        flute_blow(tool, commands, nodes);
+        tool.seed += 1.37;
+        return;
+    }
     match &mut tool.state {
         ToolState::Pebble { vel, spin, grounded, dust_cd, .. } => {
             *vel = Vec2::new(dir * 430.0, -700.0);
@@ -1428,6 +2005,18 @@ fn poke_tool(
             }
             let _ = pts;
         }
+        ToolState::Feather { vel, ang_vel, grounded, .. } => {
+            *vel = Vec2::new(dir * 150.0, -235.0);
+            *ang_vel = dir * 7.0;
+            *grounded = false;
+        }
+        ToolState::Mirror { vel, ang_vel, grounded, glint_cd, .. } => {
+            *vel = Vec2::new(dir * 640.0, -55.0);
+            *ang_vel = dir * 5.0;
+            *grounded = false;
+            *glint_cd = 0.0;
+        }
+        ToolState::Drum { .. } | ToolState::Flute { .. } => {}
     }
     let p = tool.state.body_pos();
     let fx = nodes.fx_layer;
@@ -1435,13 +2024,17 @@ fn poke_tool(
         Implement::Pebble | Implement::Stick | Implement::Clod => spawn_dust(commands, fx, p, tool.seed * 7.0),
         Implement::Shell => spawn_sparks(commands, fx, p, tool.seed * 5.0, 8, false),
         Implement::Ember => spawn_sparks(commands, fx, p, tool.seed * 6.0, 11, true),
-        Implement::Cord => {}
+        Implement::Feather => spawn_dust(commands, fx, p, tool.seed * 3.0),
+        Implement::Mirror => {
+            let c = Color::srgb(0.72, 0.82, 0.96);
+            for i in 0..5 {
+                let a = i as f32 * 1.3 + tool.seed * 4.0;
+                spawn_particle(commands, fx, p + Vec2::new(a.cos() * 20.0, a.sin() * 12.0), Vec2::new(a.cos() * 120.0, -a.sin().abs() * 70.0), 0.45, 4.0, c, 120.0, 1.4);
+            }
+        }
+        Implement::Cord | Implement::Drum | Implement::Flute => {}
     }
     tool.seed += 1.37;
-    if kind != Implement::Clod {
-        cast_reading(oracle, count, kind);
-        cue("cast");
-    }
 }
 
 fn handle_pointer(
@@ -1450,6 +2043,10 @@ fn handle_pointer(
     metrics: Res<CanvasMetrics>,
     mut drag: ResMut<ActiveDrag>,
     cards: Query<(&PaletteCard, &ComputedNode, &UiGlobalTransform)>,
+    clear_btns: Query<(&ComputedNode, &UiGlobalTransform), (With<ClearButton>, Without<PaletteCard>)>,
+    remains_ents: Query<Entity, With<Remains>>,
+    fx_ents: Query<Entity, Or<(With<Particle>, With<Crumb>, With<Ripple>, With<NoteParticle>)>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
     mut tools: Query<(Entity, &mut Tool)>,
     mut id_gen: ResMut<IdGen>,
     assets: Res<ShamanAssets>,
@@ -1465,6 +2062,32 @@ fn handle_pointer(
         && canvas_pos.y >= 0.0
         && canvas_pos.x <= metrics.size_log.x
         && canvas_pos.y <= metrics.size_log.y;
+
+    let p_phys_now = ptr.pos_log * metrics.scale;
+    let mut clear_hit = false;
+    for (node, tf) in &clear_btns {
+        if node.contains_point(*tf, p_phys_now) {
+            clear_hit = true;
+        }
+    }
+    if keyboard.just_pressed(KeyCode::KeyC) || (ptr.just_down && clear_hit) {
+        for (e, _tool) in &mut tools {
+            commands.entity(e).despawn();
+        }
+        for e in &remains_ents {
+            commands.entity(e).despawn();
+        }
+        for e in &fx_ents {
+            commands.entity(e).despawn();
+        }
+        if let ActiveDrag::Palette { ghost, .. } = &*drag {
+            commands.entity(*ghost).despawn();
+        }
+        *drag = ActiveDrag::None;
+        set_oracle_message(&mut oracle, "canvas swept clean. grug take broom. type shamans rest.\nspace or drag a tool to cast again.", Color::srgb(0.56, 0.82, 0.56));
+        cue("sweep");
+        return;
+    }
 
     if ptr.just_down {
         let p_phys = ptr.pos_log * metrics.scale;
@@ -1486,7 +2109,7 @@ fn handle_pointer(
         } else if in_canvas {
             let mut best: Option<(u64, Entity, Implement, Option<usize>, Vec2)> = None;
             for (entity, tool) in tools.iter_mut() {
-                if tool.held {
+                if tool.held || tool.burning {
                     continue;
                 }
                 match tool_hit(&tool, canvas_pos, &metrics) {
@@ -1511,6 +2134,9 @@ fn handle_pointer(
                     tool.held = true;
                     if let ToolState::Cord { grabbed, .. } = &mut tool.state {
                         *grabbed = grab;
+                    }
+                    if let ToolState::Flute { note_cd, .. } = &mut tool.state {
+                        *note_cd = 0.22;
                     }
                 }
                 *drag = ActiveDrag::Tool {
@@ -1541,8 +2167,7 @@ fn handle_pointer(
                     let p = clamp_drop(dropped, canvas_pos, &metrics);
                     let vel = ptr.vel_log * 0.35;
                     spawn_tool(&mut commands, &nodes, &assets, &mut id_gen, dropped, p, vel, &metrics);
-                    cast_reading(&mut oracle, &mut count, dropped);
-                    cue("cast");
+                    cue("drop");
                 }
             }
         }
@@ -1551,6 +2176,12 @@ fn handle_pointer(
                 *drag = ActiveDrag::None;
                 return;
             };
+            if tool.burning {
+                if ptr.just_up {
+                    *drag = ActiveDrag::None;
+                }
+                return;
+            }
             let k = *kind;
             let g = *grab;
             if ptr.down {
@@ -1578,7 +2209,7 @@ fn handle_pointer(
                 tool.held = false;
                 if k == Implement::Cord {
                     let release = ptr.vel_log;
-                    if let ToolState::Cord { anchor, pts, prev, grabbed, sway } = &mut tool.state {
+                    if let ToolState::Cord { anchor, pts, prev, grabbed, sway, .. } = &mut tool.state {
                         *grabbed = None;
                         let sdt = 1.0 / 180.0;
                         for i in 1..CORD_N {
@@ -1592,12 +2223,19 @@ fn handle_pointer(
                     }
                     if moved_v <= 6.0 {
                         poke_tool(&mut tool, &metrics, &mut oracle, &mut count, &mut commands, &nodes);
-                    } else {
-                        cast_reading(&mut oracle, &mut count, k);
-                        cue("cast");
                     }
+                    tool.pending = true;
+                    tool.settle_t = 0.0;
                 } else if moved_v <= 6.0 {
-                    poke_tool(&mut tool, &metrics, &mut oracle, &mut count, &mut commands, &nodes);
+                    if k == Implement::Drum {
+                        drum_strike(&mut tool, &mut commands, &nodes, &metrics);
+                    } else if k == Implement::Flute {
+                        flute_blow(&mut tool, &mut commands, &nodes);
+                    } else {
+                        poke_tool(&mut tool, &metrics, &mut oracle, &mut count, &mut commands, &nodes);
+                    }
+                    tool.pending = true;
+                    tool.settle_t = 0.0;
                 } else {
                     let v = ptr.vel_log.clamp_length_max(1550.0) * 0.92;
                     set_tool_vel(&mut tool.state, v);
@@ -1605,10 +2243,16 @@ fn handle_pointer(
                         let p = tool.state.body_pos();
                         spawn_sparks(&mut commands, nodes.fx_layer, p, tool.seed * 4.0, 10, true);
                     }
-                    if moved_v > 8.0 {
-                        cast_reading(&mut oracle, &mut count, k);
-                        cue("cast");
+                    if k == Implement::Mirror {
+                        let p = tool.state.body_pos();
+                        spawn_sparks(&mut commands, nodes.fx_layer, p, tool.seed * 3.0, 5, false);
+                        cue("slide");
                     }
+                    if k == Implement::Feather {
+                        cue("flutter");
+                    }
+                    tool.pending = true;
+                    tool.settle_t = 0.0;
                 }
                 *drag = ActiveDrag::None;
             }
@@ -1624,6 +2268,8 @@ fn simulate_tools(
     mut tools: Query<(Entity, &mut Tool)>,
     mut oracle: Query<(&mut Text, &mut TextColor), With<OracleText>>,
     mut count: ResMut<CastCount>,
+    children_q: Query<&Children>,
+    mut bgs: Query<&mut BackgroundColor>,
 ) {
     if !metrics.ready {
         return;
@@ -1637,15 +2283,50 @@ fn simulate_tools(
 
     for (entity, mut tool) in &mut tools {
         let kind = tool.kind;
-        if tool.held && kind != Implement::Cord {
+        if tool.held && kind != Implement::Cord && kind != Implement::Flute {
             continue;
         }
-        let mut cast_cd = tool.cast_cd;
-        cast_cd = (cast_cd - dt).max(0.0);
         let seed = tool.seed;
         let held_before = tool.held;
         let mut despawn_tool = false;
         let mut did_cast = false;
+
+        // burning cord / stick: emit fire and smoke, char, then leave remains
+        if tool.burning {
+            tool.burn_t -= dt;
+            tool.burn_tick -= dt;
+            let burn_point = match &tool.state {
+                ToolState::Cord { pts, .. } => {
+                    let idx = ((time.elapsed_secs() * 6.0 + seed * 5.0) as usize) % CORD_N;
+                    pts[idx]
+                }
+                _ => tool.state.body_pos(),
+            };
+            if tool.burn_tick <= 0.0 {
+                let a = time.elapsed_secs() * 8.3 + seed * 9.0;
+                spawn_particle(&mut commands, nodes.fx_layer, burn_point + Vec2::new(a.cos() * 8.0, a.sin() * 5.0 - 4.0), Vec2::new(a.cos() * 26.0, -95.0 - a.sin().abs() * 55.0), 0.42, 6.0 + seed * 4.0, Color::srgb(1.0, 0.62, 0.20), -130.0, 1.1);
+                if a.sin().abs() > 0.42 {
+                    spawn_particle(&mut commands, nodes.fx_layer, burn_point + Vec2::new(a.cos() * 10.0, -8.0), Vec2::new(a.cos() * 18.0, -52.0), 1.0, 9.0, Color::srgb(0.36, 0.33, 0.31), -35.0, 1.6);
+                }
+                if a.cos().abs() > 0.55 {
+                    spawn_sparks(&mut commands, nodes.fx_layer, burn_point, seed + a, 2, true);
+                }
+                tool.burn_tick = 0.055 + seed.fract() * 0.03;
+            }
+            if tool.burn_t <= 0.0 {
+                let p = tool.state.body_pos();
+                let angle = match &tool.state {
+                    ToolState::Stick { angle, .. } => *angle,
+                    _ => 0.0,
+                };
+                spawn_remains(&mut commands, &nodes, kind, p, angle, &metrics);
+                commands.entity(entity).despawn();
+                burned_reading(&mut oracle, &mut count, kind);
+                cue("burn_out");
+                continue;
+            }
+            continue;
+        }
 
         match &mut tool.state {
             ToolState::Pebble { pos, vel, angle, spin, grounded, dust_cd } => {
@@ -1729,7 +2410,7 @@ fn simulate_tools(
                     }
                 }
             }
-            ToolState::Cord { anchor, pts, prev, grabbed, sway } => {
+            ToolState::Cord { anchor, pts, prev, grabbed, sway, .. } => {
                 let grabbed_idx = if held_before { *grabbed } else { None };
                 let sub = 3;
                 let sdt = dt / sub as f32;
@@ -2021,6 +2702,296 @@ fn simulate_tools(
                     *spark_cd = 0.09 + seed.fract() * 0.06;
                 }
             }
+            ToolState::Feather { pos, vel, angle, ang_vel, grounded, drift } => {
+                let sub = 2;
+                let sdt = dt / sub as f32;
+                for _ in 0..sub {
+                    let t = time.elapsed_secs();
+                    vel.y += 115.0 * sdt;
+                    vel.y *= (1.0 - 2.3 * sdt).max(0.0);
+                    let wind = (t * 1.35 + *drift).sin() * 44.0 + (t * 0.47 + *drift * 2.0).sin() * 24.0;
+                    vel.x += (wind - vel.x) * (0.9 * sdt).min(1.0);
+                    let flutter = (t * 5.1 + *drift + pos.y * 0.045).sin() * 36.0;
+                    vel.x += flutter * sdt;
+                    vel.y += (t * 4.3 + *drift).sin() * 44.0 * sdt;
+                    pos.x += vel.x * sdt;
+                    pos.y += vel.y * sdt;
+                    *angle += (*ang_vel + flutter * 0.02) * sdt;
+                    let x_min = left + 18.0;
+                    let x_max = right - 18.0;
+                    if pos.x < x_min {
+                        pos.x = x_min;
+                        vel.x = vel.x.abs() * 0.35;
+                    }
+                    if pos.x > x_max {
+                        pos.x = x_max;
+                        vel.x = -vel.x.abs() * 0.35;
+                    }
+                    if pos.y < top + 18.0 {
+                        pos.y = top + 18.0;
+                        vel.y = vel.y.abs() * 0.35;
+                    }
+                    let gy = floor - 14.0;
+                    if pos.y > gy {
+                        pos.y = gy;
+                        if vel.y > 22.0 {
+                            vel.y = -vel.y * 0.18;
+                        } else {
+                            vel.y = 0.0;
+                        }
+                        vel.x *= (1.0 - 2.8 * sdt).max(0.0);
+                        *ang_vel *= (1.0 - 4.0 * sdt).max(0.0);
+                        *grounded = true;
+                    } else if pos.y < gy - 2.0 {
+                        *grounded = false;
+                    }
+                }
+                if *grounded {
+                    *angle -= *angle * (2.4 * dt).min(1.0);
+                    if ang_vel.abs() < 0.15 {
+                        *ang_vel = 0.0;
+                    }
+                    if vel.x.abs() < 7.0 {
+                        vel.x = 0.0;
+                    }
+                }
+            }
+            ToolState::Mirror { pos, vel, angle, ang_vel, grounded, glint_cd } => {
+                *glint_cd = (*glint_cd - dt).max(0.0);
+                let sdt = dt;
+                vel.y += 1500.0 * sdt;
+                pos.x += vel.x * sdt;
+                pos.y += vel.y * sdt;
+                *angle += *ang_vel * sdt;
+                let x_min = left + 30.0;
+                let x_max = right - 30.0;
+                if pos.x < x_min {
+                    pos.x = x_min;
+                    if vel.x < 0.0 {
+                        let imp = -vel.x;
+                        vel.x = imp * 0.28;
+                        *ang_vel = -*ang_vel * 0.5;
+                        if imp > 120.0 {
+                            spawn_dust(&mut commands, nodes.fx_layer, *pos, seed);
+                        }
+                    }
+                }
+                if pos.x > x_max {
+                    pos.x = x_max;
+                    if vel.x > 0.0 {
+                        let imp = vel.x;
+                        vel.x = -imp * 0.28;
+                        *ang_vel = -*ang_vel * 0.5;
+                        if imp > 120.0 {
+                            spawn_dust(&mut commands, nodes.fx_layer, *pos, seed);
+                        }
+                    }
+                }
+                if pos.y < top + 26.0 {
+                    pos.y = top + 26.0;
+                    if vel.y < 0.0 {
+                        vel.y = -vel.y * 0.2;
+                    }
+                }
+                let gy = floor - 26.0;
+                if pos.y > gy {
+                    pos.y = gy;
+                    if vel.y > 0.0 {
+                        let imp = vel.y;
+                        if imp > 55.0 {
+                            vel.y = -imp * 0.16;
+                            *grounded = false;
+                        } else {
+                            vel.y = 0.0;
+                            *grounded = true;
+                        }
+                    }
+                } else if pos.y < gy - 2.0 {
+                    *grounded = false;
+                }
+                if *grounded {
+                    // heavy stone: low friction, long skid, almost no bounce
+                    if vel.x.abs() > 0.5 {
+                        let decel = 172.0 * sdt;
+                        if vel.x.abs() <= decel {
+                            vel.x = 0.0;
+                        } else {
+                            vel.x -= vel.x.signum() * decel;
+                        }
+                    }
+                    *ang_vel *= (1.0 - 2.0 * sdt).max(0.0);
+                    if vel.x.abs() < 6.0 {
+                        *ang_vel *= (1.0 - 6.0 * sdt).max(0.0);
+                        if ang_vel.abs() < 0.12 {
+                            *ang_vel = 0.0;
+                        }
+                    }
+                    if vel.x.abs() > 85.0 && *glint_cd <= 0.0 {
+                        let col = if seed.fract() > 0.5 { Color::srgb(0.78, 0.86, 1.0) } else { Color::srgb(0.96, 0.82, 0.58) };
+                        spawn_particle(&mut commands, nodes.fx_layer, *pos + Vec2::new(-vel.x.signum() * 20.0, 16.0), Vec2::new(-vel.x * 0.08, -26.0), 0.42, 4.5, col, 30.0, 1.1);
+                        *glint_cd = 0.045;
+                    }
+                }
+            }
+            ToolState::Drum { pos, vel, angle, ang_vel, grounded, pulse, hit_cd } => {
+                *pulse = (*pulse - dt * 4.0).max(0.0);
+                *hit_cd = (*hit_cd - dt).max(0.0);
+                let sdt = dt;
+                vel.y += 1500.0 * sdt;
+                pos.x += vel.x * sdt;
+                pos.y += vel.y * sdt;
+                *angle += *ang_vel * sdt;
+                let x_min = left + 31.0;
+                let x_max = right - 31.0;
+                if pos.x < x_min {
+                    pos.x = x_min;
+                    if vel.x < 0.0 {
+                        vel.x = -vel.x * 0.24;
+                        *ang_vel = -*ang_vel * 0.5;
+                    }
+                }
+                if pos.x > x_max {
+                    pos.x = x_max;
+                    if vel.x > 0.0 {
+                        vel.x = -vel.x * 0.24;
+                        *ang_vel = -*ang_vel * 0.5;
+                    }
+                }
+                if pos.y < top + 27.0 {
+                    pos.y = top + 27.0;
+                    if vel.y < 0.0 {
+                        vel.y = -vel.y * 0.22;
+                    }
+                }
+                let gy = floor - 25.0;
+                if pos.y > gy {
+                    pos.y = gy;
+                    if vel.y > 0.0 {
+                        let imp = vel.y;
+                        if imp > 70.0 {
+                            vel.y = -imp * 0.22;
+                            vel.x *= 0.86;
+                            *grounded = false;
+                            if imp > 165.0 && *hit_cd <= 0.0 {
+                                *pulse = 1.0;
+                                *hit_cd = 0.16;
+                                spawn_ripple(&mut commands, nodes.fx_layer, *pos + Vec2::new(0.0, 6.0), 18.0, 66.0, 0.5, Color::srgb(0.95, 0.80, 0.54), 0.0);
+                                cue("drum");
+                            }
+                        } else {
+                            vel.y = 0.0;
+                            *grounded = true;
+                        }
+                    }
+                } else if pos.y < gy - 2.0 {
+                    *grounded = false;
+                }
+                if *grounded {
+                    vel.x *= (1.0 - 4.2 * sdt).max(0.0);
+                    *ang_vel *= (1.0 - 5.0 * sdt).max(0.0);
+                    if vel.x.abs() < 5.0 {
+                        vel.x = 0.0;
+                    }
+                    if ang_vel.abs() < 0.15 {
+                        *ang_vel = 0.0;
+                    }
+                }
+            }
+            ToolState::Flute { pos, vel, angle, ang_vel, grounded, note_cd, note_i } => {
+                *note_cd = (*note_cd - dt).max(0.0);
+                if held_before {
+                    *grounded = false;
+                    *ang_vel = 0.0;
+                    if *note_cd <= 0.0 {
+                        let a = time.elapsed_secs() * 6.0 + seed * 4.0;
+                        let mouth = *pos + Vec2::new(angle.cos() * 34.0 - angle.sin() * 2.0, angle.sin() * 34.0);
+                        let idx = *note_i;
+                        *note_i = idx + 1;
+                        spawn_breath(&mut commands, nodes.fx_layer, mouth, seed + idx as f32 * 0.7);
+                        spawn_note(&mut commands, nodes.fx_layer, mouth, seed + idx as f32, idx);
+                        cue(&format!("flute:{}", idx % 5));
+                        *note_cd = 0.34 + (a.sin().abs() * 0.04);
+                    }
+                } else {
+                    let sdt = dt;
+                    vel.y += 1350.0 * sdt;
+                    pos.x += vel.x * sdt;
+                    pos.y += vel.y * sdt;
+                    *angle += *ang_vel * sdt;
+                    let x_min = left + 36.0;
+                    let x_max = right - 36.0;
+                    if pos.x < x_min {
+                        pos.x = x_min;
+                        if vel.x < 0.0 {
+                            vel.x = -vel.x * 0.35;
+                            *ang_vel = -*ang_vel * 0.5;
+                        }
+                    }
+                    if pos.x > x_max {
+                        pos.x = x_max;
+                        if vel.x > 0.0 {
+                            vel.x = -vel.x * 0.35;
+                            *ang_vel = -*ang_vel * 0.5;
+                        }
+                    }
+                    if pos.y < top + 27.0 {
+                        pos.y = top + 27.0;
+                        if vel.y < 0.0 {
+                            vel.y = -vel.y * 0.32;
+                        }
+                    }
+                    let gy = floor - 24.0;
+                    if pos.y > gy {
+                        pos.y = gy;
+                        if vel.y > 0.0 {
+                            let imp = vel.y;
+                            if imp > 65.0 {
+                                vel.y = -imp * 0.34;
+                                *grounded = false;
+                            } else {
+                                vel.y = 0.0;
+                                *grounded = true;
+                            }
+                        }
+                    } else if pos.y < gy - 2.0 {
+                        *grounded = false;
+                    }
+                    if *grounded {
+                        vel.x *= (1.0 - 3.4 * sdt).max(0.0);
+                        *ang_vel *= (1.0 - 4.0 * sdt).max(0.0);
+                        if vel.x.abs() < 5.0 {
+                            vel.x = 0.0;
+                        }
+                        if ang_vel.abs() < 0.15 {
+                            *ang_vel = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+
+        // cord and stick ignite on contact with the fire
+        if !tool.burning && (kind == Implement::Stick || kind == Implement::Cord) {
+            let in_fire = match &tool.state {
+                ToolState::Cord { pts, .. } => pts.iter().any(|p| point_in_fire(*p, &metrics, 6.0)),
+                _ => point_in_fire(tool.state.body_pos(), &metrics, 12.0),
+            };
+            if in_fire {
+                tool.burning = true;
+                tool.burn_t = if kind == Implement::Cord { 1.5 } else { 1.15 };
+                tool.burn_tick = 0.0;
+                tool.held = false;
+                tool.pending = false;
+                tool.settle_t = 0.0;
+                char_visual(entity, &children_q, &mut bgs);
+                let p = tool.state.body_pos();
+                spawn_sparks(&mut commands, nodes.fx_layer, p, seed * 7.0, 12, true);
+                for i in 0..4 {
+                    let a = seed * 5.0 + i as f32 * 1.4;
+                    spawn_particle(&mut commands, nodes.fx_layer, p + Vec2::new(a.cos() * 10.0, -8.0), Vec2::new(a.cos() * 24.0, -70.0 - a.sin().abs() * 40.0), 1.15, 10.0, Color::srgb(0.34, 0.31, 0.29), -35.0, 1.4);
+                }
+                cue("burn");
+            }
         }
 
         if despawn_tool {
@@ -2028,21 +2999,111 @@ fn simulate_tools(
                 let p = tool.state.body_pos();
                 let (v, s) = if let ToolState::Clod { vel, .. } = &tool.state { (*vel, seed) } else { (Vec2::ZERO, seed) };
                 spawn_crumbs(&mut commands, nodes.fx_layer, p, v, s);
-                did_cast = true;
+                cast_reading(&mut oracle, &mut count, kind);
                 cue("crumble");
+                let _ = did_cast;
             }
             commands.entity(entity).despawn();
         }
-        if did_cast && cast_cd <= 0.0 && kind != Implement::Clod {
-            cast_reading(&mut oracle, &mut count, kind);
-            cast_cd = 0.18;
-            cue("cast");
+
+        // the oracle waits until the implement has actually settled instead of flickering on bounces
+        if tool.pending && !tool.burning && !tool.held && kind != Implement::Clod {
+            let (speed, at_rest) = measure_motion(&mut tool.state, dt);
+            let (thresh, needs_rest) = match kind {
+                Implement::Cord => (58.0, false),
+                Implement::Ember => (15.0, false),
+                Implement::Feather => (18.0, true),
+                Implement::Mirror => (22.0, true),
+                _ => (34.0, true),
+            };
+            if speed < thresh && (!needs_rest || at_rest) {
+                tool.settle_t += dt;
+            } else {
+                tool.settle_t = 0.0;
+            }
+            if tool.settle_t >= 0.30 {
+                cast_reading(&mut oracle, &mut count, kind);
+                cue("cast");
+                tool.pending = false;
+                tool.settle_t = 0.0;
+            }
+        } else if !tool.pending && kind == Implement::Cord {
+            let _ = measure_motion(&mut tool.state, dt);
         }
-        if did_cast && kind == Implement::Clod {
-            cast_reading(&mut oracle, &mut count, kind);
-        }
-        tool.cast_cd = cast_cd;
     }
+}
+
+fn measure_motion(state: &mut ToolState, dt: f32) -> (f32, bool) {
+    match state {
+        ToolState::Pebble { vel, spin, grounded, .. } => (vel.length() + spin.abs() * 8.0, *grounded),
+        ToolState::Cord { pts, frame_prev, .. } => {
+            let mut max_d = 0.0f32;
+            for i in 0..CORD_N {
+                let d = pts[i].distance(frame_prev[i]);
+                if d > max_d {
+                    max_d = d;
+                }
+                frame_prev[i] = pts[i];
+            }
+            (max_d / dt.max(0.001), false)
+        }
+        ToolState::Stick { vel, ang_vel, grounded, .. } => (vel.length() + ang_vel.abs() * 12.0, *grounded),
+        ToolState::Shell { vel, ang_vel, grounded, .. } => (vel.length() + ang_vel.abs() * 12.0, *grounded),
+        ToolState::Clod { vel, ang_vel, .. } => (vel.length() + ang_vel.abs() * 12.0, false),
+        ToolState::Ember { vel, .. } => (vel.length(), true),
+        ToolState::Feather { vel, ang_vel, grounded, .. } => (vel.length() + ang_vel.abs() * 10.0, *grounded),
+        ToolState::Mirror { vel, ang_vel, grounded, .. } => (vel.length() + ang_vel.abs() * 8.0, *grounded),
+        ToolState::Drum { vel, ang_vel, grounded, .. } => (vel.length() + ang_vel.abs() * 8.0, *grounded),
+        ToolState::Flute { vel, ang_vel, grounded, .. } => (vel.length() + ang_vel.abs() * 8.0, *grounded),
+    }
+}
+
+fn spawn_remains(
+    commands: &mut Commands,
+    nodes: &SceneNodes,
+    kind: Implement,
+    pos: Vec2,
+    angle: f32,
+    metrics: &CanvasMetrics,
+) {
+    let y = pos.y.clamp(60.0, (metrics.floor_y - 14.0).max(70.0));
+    let (w, h) = if kind == Implement::Cord { (104.0, 42.0) } else { (126.0, 68.0) };
+    let root = commands
+        .spawn((
+            Remains,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(pos.x - w * 0.5),
+                top: Val::Px(y - h * 0.5),
+                width: Val::Px(w),
+                height: Val::Px(h),
+                ..default()
+            },
+            UiTransform { rotation: Rot2::radians(angle * 0.6), ..default() },
+        ))
+        .insert(ChildOf(nodes.tools_layer))
+        .id();
+    let char_dark = Color::srgb(0.105, 0.085, 0.070);
+    let char_mid = Color::srgb(0.17, 0.135, 0.105);
+    let char_glow = Color::srgb(0.40, 0.16, 0.06);
+    commands.entity(root).with_children(|p| {
+        if kind == Implement::Cord {
+            capsule(p, 8.0, 16.0, 62.0, 8.0, char_mid, -12.0);
+            capsule(p, 32.0, 22.0, 56.0, 8.0, char_dark, 8.0);
+            oval(p, 22.0, 13.0, 15.0, 14.0, char_dark, 0.0);
+            oval(p, 68.0, 22.0, 16.0, 15.0, char_mid, 0.0);
+            oval(p, 48.0, 27.0, 9.0, 8.0, char_glow, 0.0);
+            oval(p, 16.0, 28.0, 12.0, 10.0, char_dark, 0.0);
+            oval(p, 80.0, 30.0, 10.0, 8.0, char_dark, 0.0);
+        } else {
+            capsule(p, 54.0, 30.0, 13.0, 40.0, char_dark, 12.0);
+            capsule(p, 40.0, 16.0, 11.0, 40.0, char_mid, -26.0);
+            capsule(p, 66.0, 16.0, 11.0, 40.0, char_dark, 30.0);
+            oval(p, 48.0, 34.0, 22.0, 12.0, char_mid, 8.0);
+            oval(p, 52.0, 28.0, 8.0, 7.0, char_glow, 0.0);
+            oval(p, 78.0, 44.0, 12.0, 9.0, char_dark, 0.0);
+        }
+    });
 }
 
 fn simulate_particles(
@@ -2147,20 +3208,259 @@ fn sync_tool_roots(mut tools: Query<(&Tool, &mut Node, &mut UiTransform)>) {
             ToolState::Pebble { pos, angle, .. }
             | ToolState::Stick { pos, angle, .. }
             | ToolState::Shell { pos, angle, .. }
-            | ToolState::Clod { pos, angle, .. } => {
+            | ToolState::Clod { pos, angle, .. }
+            | ToolState::Feather { pos, angle, .. }
+            | ToolState::Mirror { pos, angle, .. }
+            | ToolState::Flute { pos, angle, .. } => {
                 node.left = Val::Px(pos.x - 63.0);
                 node.top = Val::Px(pos.y - 34.0);
                 tf.rotation = Rot2::radians(*angle);
+                tf.scale = Vec2::ONE;
+            }
+            ToolState::Drum { pos, angle, pulse, .. } => {
+                node.left = Val::Px(pos.x - 63.0);
+                node.top = Val::Px(pos.y - 34.0);
+                tf.rotation = Rot2::radians(*angle);
+                tf.scale = Vec2::new(1.0 + pulse * 0.10, 1.0 - pulse * 0.16);
             }
             ToolState::Ember { pos, phase, .. } => {
                 let bob = phase.sin() * 2.0;
                 node.left = Val::Px(pos.x - 52.0);
                 node.top = Val::Px(pos.y - 112.0 + bob);
                 tf.rotation = Rot2::IDENTITY;
+                tf.scale = Vec2::ONE;
             }
         }
     }
 }
+
+fn simulate_ripples(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut ripples: Query<(Entity, &mut Ripple, &mut Node, &mut Outline)>,
+) {
+    let dt = time.delta_secs().clamp(0.0005, 0.06);
+    for (e, mut r, mut node, mut outline) in &mut ripples {
+        r.age += dt;
+        if r.age < 0.0 {
+            node.width = Val::Px(r.r0 * 2.0);
+            node.height = Val::Px(r.r0 * 2.0);
+            continue;
+        }
+        if r.age >= r.life {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let k = (r.age / r.life).clamp(0.0, 1.0);
+        let rad = r.r0 + (r.r1 - r.r0) * (1.0 - (1.0 - k) * (1.0 - k));
+        node.left = Val::Px(r.pos.x - rad);
+        node.top = Val::Px(r.pos.y - rad);
+        node.width = Val::Px(rad * 2.0);
+        node.height = Val::Px(rad * 2.0);
+        let c = r.color.to_srgba();
+        outline.color = Color::srgba(c.red, c.green, c.blue, (1.0 - k) * 0.85);
+        outline.width = Val::Px((2.4 * (1.0 - k * 0.65)).max(0.4));
+    }
+}
+
+fn simulate_notes(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut notes: Query<(Entity, &mut NoteParticle, &mut Node, &mut TextColor)>,
+) {
+    let dt = time.delta_secs().clamp(0.0005, 0.06);
+    for (e, mut n, mut node, mut color) in &mut notes {
+        n.life -= dt;
+        if n.life <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        n.vel *= (1.0 - 0.8 * dt).max(0.0);
+        n.vel.y -= 12.0 * dt;
+        let disp = n.vel * dt;
+        n.pos += disp;
+        node.left = Val::Px(n.pos.x);
+        node.top = Val::Px(n.pos.y);
+        let k = (n.life / n.max_life).clamp(0.0, 1.0);
+        node.width = Val::Px(24.0);
+        node.height = Val::Px(24.0);
+        let c = n.color.to_srgba();
+        color.0 = Color::srgba(c.red, c.green, c.blue, k.min(1.0));
+    }
+}
+
+fn spawn_critters(
+    mut commands: Commands,
+    time: Res<Time>,
+    metrics: Res<CanvasMetrics>,
+    nodes: Res<SceneNodes>,
+    mut clock: ResMut<CritterClock>,
+) {
+    if !metrics.ready {
+        return;
+    }
+    let dt = time.delta_secs().clamp(0.0005, 0.1);
+    clock.fish_t += dt;
+    clock.bird_t += dt;
+    let next_rand = |clock: &mut CritterClock| -> f32 {
+        clock.rng = clock.rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((clock.rng >> 8) & 0xffffff) as f32 / 16777216.0
+    };
+    let w = metrics.size_log.x;
+    let h = metrics.size_log.y;
+    let floor = metrics.floor_y;
+
+    if clock.fish_t >= clock.next_fish {
+        clock.fish_t = 0.0;
+        let r1 = next_rand(&mut clock);
+        let r2 = next_rand(&mut clock);
+        clock.next_fish = 10.0 + r1 * 9.0;
+        let dir = if r2 > 0.5 { 1.0f32 } else { -1.0f32 };
+        let x = if dir > 0.0 { 70.0 + r1 * 120.0 } else { w - 70.0 - r1 * 120.0 };
+        let y = h - 22.0;
+        let vx = dir * (70.0 + r2 * 40.0);
+        let seed = r1 * 6.283;
+        let swim = 0.55 + r2 * 0.45;
+        commands
+            .spawn((
+                Fish { pos: Vec2::new(x, y), vx, vy: 0.0, t: 0.0, swim, jumped: false, seed },
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(x - 24.0),
+                    top: Val::Px(y - 11.0),
+                    width: Val::Px(48.0),
+                    height: Val::Px(22.0),
+                    ..default()
+                },
+                UiTransform::default(),
+            ))
+            .insert(ChildOf(nodes.critter_layer))
+            .with_children(|p| {
+                let body = Color::srgb(0.56, 0.70, 0.74);
+                let shine = Color::srgb(0.82, 0.90, 0.90);
+                capsule(p, 11.0, 8.0, 15.0, 10.0, shade_color(body, 0.55), -18.0);
+                oval(p, 6.0, 4.0, 32.0, 14.0, body, dir * 0.0 + 0.0);
+                oval(p, 10.0, 5.0, 22.0, 6.0, shine, 0.0);
+                oval(p, 18.0, 3.0, 10.0, 7.0, shade_color(body, 0.75), 16.0);
+                oval(p, 30.0, 7.0, 4.0, 4.0, Color::srgb(0.08, 0.10, 0.12), 0.0);
+            });
+    }
+    if clock.bird_t >= clock.next_bird {
+        clock.bird_t = 0.0;
+        let r1 = next_rand(&mut clock);
+        let r2 = next_rand(&mut clock);
+        clock.next_bird = 16.0 + r1 * 14.0;
+        let dir = if r2 > 0.5 { 1.0f32 } else { -1.0f32 };
+        let span = (floor - 200.0).max(60.0);
+        let base_y = 54.0 + r1 * span;
+        let x = if dir > 0.0 { -46.0 } else { w + 46.0 };
+        let vx = dir * (92.0 + r2 * 42.0);
+        let seed = r1 * 6.283;
+        commands
+            .spawn((
+                Bird { pos: Vec2::new(x, base_y), vx, t: 0.0, base_y, seed },
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(x - 21.0),
+                    top: Val::Px(base_y - 12.0),
+                    width: Val::Px(48.0),
+                    height: Val::Px(24.0),
+                    ..default()
+                },
+                UiTransform::default(),
+            ))
+            .insert(ChildOf(nodes.critter_layer))
+            .with_children(|p| {
+                let dark = Color::srgb(0.20, 0.21, 0.25);
+                let breast = Color::srgb(0.80, 0.46, 0.20);
+                oval(p, 0.0, 8.0, 20.0, 9.0, dark, 12.0);
+                capsule(p, 8.0, 11.0, 20.0, 6.0, shade_color(dark, 0.78), 22.0);
+                capsule(p, 22.0, 11.0, 18.0, 6.0, shade_color(dark, 0.92), -18.0);
+                oval(p, 14.0, 5.0, 26.0, 14.0, dark, 0.0);
+                oval(p, 20.0, 10.0, 14.0, 8.0, breast, 0.0);
+                oval(p, 33.0, 3.0, 12.0, 12.0, dark, 0.0);
+                oval(p, 39.0, 7.0, 5.0, 3.0, Color::srgb(0.90, 0.72, 0.32), 0.0);
+                oval(p, 40.0, 6.0, 3.0, 3.0, Color::srgb(0.06, 0.06, 0.07), 0.0);
+            });
+    }
+}
+
+fn shade_color(c: Color, k: f32) -> Color {
+    let s = c.to_srgba();
+    Color::srgb(s.red * k, s.green * k, s.blue * k)
+}
+
+fn simulate_critters(
+    mut commands: Commands,
+    time: Res<Time>,
+    metrics: Res<CanvasMetrics>,
+    nodes: Res<SceneNodes>,
+    mut fish: Query<(Entity, &mut Fish, &mut Node, &mut UiTransform)>,
+    mut birds: Query<(Entity, &mut Bird, &mut Node, &mut UiTransform), Without<Fish>>,
+) {
+    if !metrics.ready {
+        return;
+    }
+    let dt = time.delta_secs().clamp(0.0005, 0.07);
+    let h = metrics.size_log.y;
+    let w = metrics.size_log.x;
+    let stream_mid = h - 22.0;
+    let surface = metrics.floor_y;
+
+    for (e, mut f, mut node, mut tf) in &mut fish {
+        f.t += dt;
+        if !f.jumped && f.t >= f.swim {
+            f.jumped = true;
+            f.vy = -(255.0 + f.seed.fract() * 85.0);
+        }
+        if f.jumped {
+            f.vy += 640.0 * dt;
+            f.pos.x += f.vx * dt;
+            f.pos.y += f.vy * dt;
+            node.left = Val::Px(f.pos.x - 24.0);
+            node.top = Val::Px(f.pos.y - 11.0);
+            tf.rotation = Rot2::radians(f.vy.atan2(f.vx) * 0.55);
+            if f.pos.y >= stream_mid && f.vy > 0.0 {
+                let splash = Color::srgb(0.72, 0.84, 0.86);
+                for i in 0..6 {
+                    let a = i as f32 * 1.05 + f.seed;
+                    spawn_particle(&mut commands, nodes.fx_layer, Vec2::new(f.pos.x + a.cos() * 8.0, surface + 2.0), Vec2::new(a.cos() * (55.0 + i as f32 * 9.0), -95.0 - a.sin().abs() * 70.0), 0.42, 4.5, splash, 360.0, 1.2);
+                }
+                cue("splash");
+                commands.entity(e).despawn();
+            }
+        } else {
+            f.pos.x += f.vx * dt;
+            if f.pos.x < 48.0 {
+                f.pos.x = 48.0;
+                f.vx = f.vx.abs();
+            }
+            if f.pos.x > w - 48.0 {
+                f.pos.x = w - 48.0;
+                f.vx = -f.vx.abs();
+            }
+            f.pos.y = stream_mid + (f.t * 7.0 + f.seed).sin() * 2.0;
+            node.left = Val::Px(f.pos.x - 24.0);
+            node.top = Val::Px(f.pos.y - 11.0);
+            let wag = (f.t * 9.0 + f.seed).sin() * 0.16;
+            tf.rotation = Rot2::radians(if f.vx < 0.0 { 3.14159 + wag } else { wag });
+        }
+    }
+
+    for (e, mut b, mut node, mut tf) in &mut birds {
+        b.t += dt;
+        b.pos.x += b.vx * dt;
+        let y = b.base_y + (b.t * 1.4 + b.seed).sin() * 20.0;
+        node.left = Val::Px(b.pos.x - 21.0);
+        node.top = Val::Px(y - 12.0);
+        tf.rotation = Rot2::radians((b.t * 1.4 + b.seed).sin() * 0.14);
+        tf.scale = Vec2::new(1.0, 1.0 + (b.t * 13.0 + b.seed).sin() * 0.16);
+        if (b.vx > 0.0 && b.pos.x > w + 70.0) || (b.vx < 0.0 && b.pos.x < -70.0) {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
 
 fn update_rope_segments(
     tools: Query<&Tool>,
@@ -2240,6 +3540,6 @@ fn cast_on_space(
     let sway = ((count.0 % 3) as f32 - 1.0) * 260.0;
     let vel = Vec2::new(sway, if kind == Implement::Cord { 0.0 } else { -140.0 });
     spawn_tool(&mut commands, &nodes, &assets, &mut id_gen, kind, pos, vel, &metrics);
-    cast_reading(&mut oracle, &mut count, kind);
-    cue("cast");
+    let _ = (&mut oracle, &mut count);
+    cue("drop");
 }

@@ -1,7 +1,7 @@
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 import bevy_render::view::View;
 import bevy_render::globals::Globals;
-import type_shaman::shaders::common::energy_flicker;
+import type_shaman::shaders::common::{energy_flicker, edge_fade};
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> globals: Globals;
@@ -22,7 +22,8 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let radius: f32 = material.params.z;
     let falloff: f32 = exp(-d * radius);
     let core: f32 = exp(-d * radius * 2.4);
-    let a: f32 = clamp((falloff * 0.36 + core * 0.14) * flick, 0.0, 0.8);
+    let ef: f32 = edge_fade(in.uv);
+    let a: f32 = clamp((falloff * 0.36 + core * 0.14) * flick, 0.0, 0.8) * ef;
     let col: vec3<f32> = mix(vec3<f32>(0.92, 0.30, 0.07), vec3<f32>(1.0, 0.62, 0.22), core);
-    return vec4<f32>(col * material.tint.rgb, a);
+    return vec4<f32>(col * material.tint.rgb * ef, a);
 }
