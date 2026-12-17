@@ -4,6 +4,8 @@
 
 The Windows [Deploy.ps1](Deploy.ps1) stages [guest.sh](guest.sh) from this directory. Keep this version with the deployment profile to restore both dashboard and craft services. The separate craft runtime, private game files, camera image, world, Temporal database and operator settings live on the work VDI. Use the Clungcraft spectator checkout’s `infra/vbox/stage-craft.sh` and `install-craft.sh` for first installation only.
 
+The craft worker uses `pool:auto:Qwen4-35B-A3B` across eligible backends. Preserve the exact model ID and an auto-capable craft runtime on the work disk.
+
 Pause the mission before [replacing the guest root](../../docs/virtualbox.md#one-command-per-deployment). A full deployment with `/var/lib/clungus/private/craft/enabled` present validates the persistent bundle and recreates the camera account, services and role overrides. It requires local Temporal in namespace `default`, RelayPool and a main runtime compatible with the saved craft dependencies. Runtime-only promotion updates the main worker and gateway. The craft services use their own code on the VDI.
 
 After replacement, run the following as the guest operator. The readiness probe checks Minecraft and the current Temporal pollers. A paused mission may have no video until the bot reconnects.

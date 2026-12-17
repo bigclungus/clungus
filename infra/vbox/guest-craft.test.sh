@@ -102,8 +102,11 @@ rm "$client.jar"; reject 'Missing camera inputs'
 echo jar >"$client.jar"
 rm "$client.json"; reject 'Missing camera inputs'
 echo '{}' >"$client.json"
+printf '%s\n' CLUNGCRAFT_RELAY_POOL=auto CLUNGCRAFT_MODEL=Qwen4-35B-A3B >"$worker"
+prepare_craft
+grep -Fq 'CLUNGCRAFT_RELAY_POOL=auto ' "$units/clungus-craft-worker.service"
 for setting in CLUNGCRAFT_RELAY_URL=http://127.0.0.1:65536/v1 CLUNGCRAFT_RELAY_URL=https://example.org/v1 \
-    CLUNGCRAFT_RELAY_POOL=auto CLUNGCRAFT_MODEL=pool:other:model; do
+    CLUNGCRAFT_RELAY_POOL=auto:other CLUNGCRAFT_MODEL=auto CLUNGCRAFT_MODEL=pool:other:model; do
   echo "$setting" >"$worker"; reject 'Invalid setting'
 done
 echo DISCORD_TOKEN=unexpected >"$worker"; reject 'Unexpected setting'
