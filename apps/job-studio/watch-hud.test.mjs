@@ -53,3 +53,11 @@ test('death timer uses elapsed wall time and resets on a new death',()=>{
   assert.equal(sinceLastDeath(at,at+90061000),'1d 1h 1m 1s since last death')
   assert.equal(sinceLastDeath(at+90060000,at+90061000),'1s since last death')
 })
+
+import {formatSplit} from './watch-speedrun.mjs'
+test('speedrun split times support long runs and a zero-duration first observation',()=>{
+  assert.equal(formatSplit(1000,1000),'00:00:00')
+  assert.equal(formatSplit(1000,3_702_000),'01:01:41')
+  assert.equal(formatSplit(1000,90_062_000),'25:01:01')
+  assert.equal(formatSplit(1000,0),'00:00:00')
+})

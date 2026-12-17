@@ -7,7 +7,8 @@ import { createPublicFeed, publicPlanner } from '../../../dist/packages/runtime/
 const origin = 'http://127.0.0.1:8766'
 const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.00,\n123.ts\n'
 const state = {
-  version:1, seq:2, runId:'internal', goal:'Find the coast', world:{hp:20,pos:[1,2,3],held:'stone_pickaxe',
+  version:1, seq:2, runId:'internal', at:'2026-12-17T18:00:00.000Z',
+  speedrun:{startedAt:Date.parse('2026-12-17T17:59:00Z'),deathKey:'private',splits:{wood:Date.parse('2026-12-17T17:59:00Z'),diamond:Date.parse('2026-12-17T18:00:00Z'),nether:1,dragon:'bad',custom:Date.parse('2026-12-17T18:00:00Z')}}, goal:'Find the coast', world:{hp:20,pos:[1,2,3],held:'stone_pickaxe',
     inventory:{cobblestone:141,stone_pickaxe:1,slot:{internal:'secret'},'bad id':2,dirt:-1,planks:0.5}},
   viewer:{endedAt:1234,status:'active',text:'untrusted',private:'secret'},
   checklist:[{label:'Sail west',status:'active',private:'secret'}],
@@ -64,7 +65,8 @@ test('HTTP responses expose only the HUD projection and media, without credentia
   assert.equal(view.headers.get('cache-control'),'no-store')
   assert.equal(view.headers.get('content-type'),'application/json')
   assert.deepEqual(await view.json(),{
-    version:1, seq:2, goal:state.goal, world:{hp:20,held:'stone_pickaxe',inventory:{cobblestone:141,stone_pickaxe:1}}, recent:[],
+    version:1, seq:2, at:state.at, goal:state.goal,
+    speedrun:{startedAt:state.speedrun.startedAt,fromDeath:false,splits:{wood:state.speedrun.splits.wood,diamond:state.speedrun.splits.diamond}}, world:{hp:20,held:'stone_pickaxe',inventory:{cobblestone:141,stone_pickaxe:1}}, recent:[],
     viewer:{endedAt:1234,status:'active'},
     checklist:[{label:'Sail west',status:'active'}], actions:[{label:'Walk',status:'running'}],
   })

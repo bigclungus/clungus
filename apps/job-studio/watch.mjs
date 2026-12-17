@@ -1,3 +1,4 @@
+import {speedrunMarkup,renderSpeedrun} from './watch-speedrun.mjs'
 import {loadoutMarkup,renderLoadout} from './watch-loadout.mjs'
 import Hls,{FetchLoader} from 'hls.js/light'
 
@@ -41,6 +42,7 @@ const template=`
         <header><span id="mission-status"></span><span id="turn"></span></header>
         <h1 id="mission"></h1>
         <div class="target"><span></span><progress aria-label="Items gathered"></progress></div>
+        ${speedrunMarkup}
         <details class="agenda" open><summary>Plan <span id="plan-count"></span></summary><ol id="checklist"></ol></details>
         <div class="queue"><h2>Action queue</h2><ol id="queue"></ol></div>
         <div class="history"><h2>Recent actions</h2><ol id="recent"></ol></div>
@@ -98,6 +100,7 @@ function render(root,state) {
   get('focus').textContent=purpose && focus ? 'Now · '+focus : ''
   get('gear-toggle').hidden=!world?.loadout
   renderLoadout(root.querySelector('.game-hud'),world)
+  renderSpeedrun(root.querySelector('.speedrun'),state.speedrun)
   get('plan-count').textContent=checklist.filter(step=>step.status==='done').length+' / '+checklist.length
   rows(get('checklist'),checklist)
   rows(get('queue'),actions)

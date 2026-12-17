@@ -16,6 +16,23 @@ function playlist(data:Buffer) {
   return data
 }
 
+const splitIds = ['wood','stone_pickaxe','iron_ingot','iron_pickaxe','diamond','diamond_pickaxe',
+  'nether','blaze_rod','ender_pearl','ender_eye','end','dragon'] as const
+
+function publicSpeedrun(value:unknown, at:unknown) {
+  if (!value || typeof value !== 'object' || typeof at !== 'string') return
+  const {startedAt,fromDeath,splits} = value as {startedAt?:unknown;fromDeath?:unknown;splits?:unknown}
+  const now = Date.parse(at)
+  if (typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
+      !Number.isFinite(now) || startedAt > now || !splits || typeof splits !== 'object' || Array.isArray(splits)) return
+  const safe = Object.fromEntries(splitIds.flatMap(id => {
+    const time = (splits as Record<string,unknown>)[id]
+    return typeof time === 'number' && Number.isSafeInteger(time) && time >= startedAt && time <= now
+      ? [[id,time]] : []
+  }))
+  return {startedAt,fromDeath:fromDeath===true,splits:safe}
+}
+
 function snapshot(data:Buffer,includeRunId:boolean) {
   const state=JSON.parse(data.toString('utf8'))
   const {actions,recent,target,inference,world,viewer}=state
@@ -57,6 +74,7 @@ function snapshot(data:Buffer,includeRunId:boolean) {
     ...fields(state,'version','seq','at','status','goal','currentGoal','turn'),
     ...(includeRunId && fields(state,'runId')),
     ...craftAgenda(state),
+    speedrun:publicSpeedrun(state.speedrun,state.at),
     target:typeof target?.item==='string' ? fields(target,'item','count','have') : undefined,
     inference:inference && fields(inference,'input','output','elapsedMs'),
     world:world && {...fields(world,'hp','food','oxygen','time'),inventory,loadout,
