@@ -19,6 +19,7 @@ import { archiveJobRuns } from './job-history.js'
 import { runRetention } from './retention.js'
 import { haikuActivities } from './haiku.js'
 import { address, ids, namespace, openServices } from './services.js'
+import { canaryProbeTaskQueue, jobsConcurrency } from './worker-limits.js'
 
 async function registerBackgroundWork(name: string, connection: Connection, signal: AbortSignal, register: () => Promise<unknown>) {
   let delay = 2_000
@@ -57,16 +58,17 @@ async function main() {
     const client = new Client({connection:clientConnection, namespace})
     const common = { connection, namespace, workflowBundle, ...workerDeployment() }
     const schedule = createInferenceScheduler()
+    const probe = (role: 'chat' | 'job') => async (challenge:string) => {
+      await services.control.query('SELECT 1')
+      return {challenge,revision:readFileSync('REVISION','utf8').trim(),role}
+    }
     const bind = (kind: 'chat' | 'job') => ({
       ...activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS'),client),
-      async runtimeProbe(challenge:string) {
-        await services.control.query('SELECT 1')
-        return {challenge,revision:readFileSync('REVISION','utf8').trim(),role:kind}
-      },
+      runtimeProbe: probe(kind),
     })
     const chat = await Worker.create({ ...common, taskQueue: 'clungus-chat', activities: bind('chat') })
     const jobs = await Worker.create({
-      ...common, taskQueue: 'clungus-jobs',
+      ...common, taskQueue: 'clungus-jobs', ...jobsConcurrency,
       activities: {
         ...bind('job'),
         ...haikuActivities(services.control,schedule),
@@ -81,6 +83,11 @@ async function main() {
         },
       },
     })
+    const probeWorker = await Worker.create({
+      connection, namespace, ...workerDeployment(), taskQueue: canaryProbeTaskQueue,
+      activities: { runtimeProbe: probe('job') },
+      maxConcurrentActivityTaskExecutions: 2,
+    })
     background.push(
       archiveJobRuns(client,services.control,shutdown.signal),
       runRetention(services.control,shutdown.signal),
@@ -90,7 +97,7 @@ async function main() {
       registerBackgroundWork('pit of toil', clientConnection, shutdown.signal, () => ensurePitOfWorkflow(client)),
       runEmbeddingIndex(services.control, shutdown.signal),
     )
-    await Promise.all([chat.run(), jobs.run()])
+    await Promise.all([chat.run(), jobs.run(), probeWorker.run()])
   } finally {
     shutdown.abort()
     await Promise.allSettled(background)
