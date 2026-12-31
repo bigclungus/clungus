@@ -1,8 +1,8 @@
 #!/bin/bash
-# Stage the exact server and protocol tests shipped with Ember IDE 0.1.29.
+# Stage the pinned board bridge and protocol tests from Ember.
 # No floating branch, credentials or dependency installation at boot.
 set -euo pipefail
-rev=1d202dba754ab38c3296c0dfd160e86a8c1e9f0c
+rev=19f064f4e50e83400974f0a2b437e077dd9c91af
 dest=${1:?specify a new staging directory}
 mkdir -m 0700 -- "$dest"
 cd "$dest"
@@ -11,7 +11,9 @@ while read -r sha file; do
     "https://raw.githubusercontent.com/bigclungus/ember/$rev/lab/$file" -o "$file"
   printf '%s  %s\n' "$sha" "$file" | sha256sum --check -
 done <<'PINS'
-b23e9c5d0b80a84f40da98aa728fd0864a9d095496f32a213f0eb691f14e5797 server.py
+5bde6bda63ca7771227c60fed79412fda0c0ff578751bc662a53826706a2b7b0 server.py
+4971fc4b30cbee6a9c32e694524b18b92df2054646c16e2f283a6abcc7150faa bridge.py
+57927b19cbdcc9aa6b7e9f01a9457de1148ff969bd4ed96b580ee1176f17a43f test_bridge.py
 966a1a21b3aa2874211582bdc8363ac71082ee731c410e35563df71a7e83b172 board.py
 133aa04ceab080ac1fe6170092e980a618868acedc07362e9b1f9b1baf0380ab provision.py
 6ba7f525117382c16d867e7f694faa8b684a41dc555da0dea21044eafc6cb48b test_server.py

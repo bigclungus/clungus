@@ -1,6 +1,6 @@
 [Unit]
 Description=Clungus Ember Lab (Tang Nano 20K and UART)
-After=systemd-udevd.service
+After=systemd-udevd.service network.target
 StartLimitIntervalSec=0
 
 [Service]
@@ -11,7 +11,7 @@ WorkingDirectory=/opt/clungus-ember-lab
 UMask=0077
 EnvironmentFile=/etc/clungus-ember-lab/loader
 EnvironmentFile=-/etc/clungus-ember-lab/options
-ExecStart=/usr/bin/python3 -EsB /opt/clungus-ember-lab/server.py --keys /etc/clungus-ember-lab/keys.json --loader ${LAB_LOADER} --tty /dev/ember-uart $LAB_OPTIONS
+ExecStart=/usr/bin/python3 -EsB /opt/clungus-ember-lab/bridge.py --key-file /etc/clungus-ember-lab/host.key --loader ${LAB_LOADER} --tty /dev/ember-uart $LAB_OPTIONS
 Restart=on-failure
 RestartSec=5s
 # Let Python drain in-flight requests before killing a USB programmer.
@@ -25,7 +25,7 @@ ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # The programmer inherits a host-wide flock in /tmp. USB must be visible.
 PrivateTmp=no
 PrivateDevices=no
