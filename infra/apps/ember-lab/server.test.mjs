@@ -94,7 +94,9 @@ test('desktop sign-in reaches the paired host, logout ends access', {timeout: 30
   assert.equal((await call('/relay/models', host, null, 'GET', spoof)).status, 401)
   assert.equal((await call('/relay/models', token, null, 'GET', { origin: 'https://apps.clung.us' })).status, 403)
   assert.equal((await call('/relay/disconnect', token)).status, 404)
-  assert.equal((await call('/relay/responses', token, { text: 'x'.repeat(140000) })).status, 413)
+  // The relay rejects at header time. A large concurrent write to the
+  // socket can race the early response and surface EPIPE instead of 413.
+  assert.equal((await call('/relay/responses', token, null, 'POST', {'content-length': 140001})).status, 413)
   assert.equal((await get('/relay/models', token)).status, 200)
   const stream = await call('/relay/responses', token, {model:'auto'}, 'POST', spoof)
   assert.equal(stream.text, 'data: [DONE]\n\n')
