@@ -1,3 +1,4 @@
+import { startEmberRelay } from './ember-chat.js'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -45,6 +46,7 @@ async function main() {
     const client = new Client({connection:clientConnection, namespace})
     const common = { connection, namespace, workflowBundle, ...workerDeployment() }
     const schedule = createInferenceScheduler()
+    void startEmberRelay(services.control,shutdown.signal).catch(()=>console.warn('Ember chat unavailable.'))
     const bind = (kind: 'chat' | 'job') => ({
       ...activitiesFor(kind, services.store, services.control, schedule, ids('CLUNGUS_SHELL_CHANNEL_IDS'),client),
       async runtimeProbe(challenge:string) {
