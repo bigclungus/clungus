@@ -78,12 +78,13 @@ async function fixture(t, options = {}) {
     return call('/session', { state, verifier, id_token: token })
   }
 
-  const user = (token, headers = {}) => auth.account({ headers: { authorization: 'Bearer ' + token, ...headers } })
-  return { begin, call, grant, finish, callback, user }
+  const lookup = fn => (token, headers = {}) => fn({ headers: { authorization: 'Bearer ' + token, ...headers } })
+  return { begin, call, grant, finish, callback, user: lookup(auth.account), subject: lookup(auth.subject),
+    signal: lookup(auth.signal) }
 }
 
 test('desktop PKCE login binds the callback to one verifier, nonce and issuer', async t => {
-  const { begin, call, finish, callback, user } = await fixture(t)
+  const { begin, call, finish, callback, user, subject, signal } = await fixture(t)
   const login = await begin()
   const { state, verifier, challenge, url, nonce } = login
   assert.equal(url.origin + url.pathname, issuer + '/authorize')
@@ -109,9 +110,17 @@ test('desktop PKCE login binds the callback to one verifier, nonce and issuer', 
   const { token } = pair.find(r => r.status === 200).json
   assert.match(token, /^[0-9a-f]{64}$/)
   assert.match(user(token), /^Example User #[A-Za-z0-9_-]{22}$/)
+  assert.equal(subject(token), createHash('sha256').update('u-1').digest('hex'))
   assert.equal(user(token, { origin: 'https://example.org' }), undefined)
+  assert.equal(subject(token, { origin: 'https://example.org' }), undefined)
   assert.equal(user(secret()), undefined)
+  assert.equal(subject(secret()), undefined)
+  const stream = signal(token)
+  assert.equal(stream.aborted, false)
   assert.equal((await call('/logout', undefined, { authorization: 'Bearer ' + token })).status, 200)
+  assert.equal(stream.aborted, true)
+  assert.equal(signal(token), undefined)
+  assert.equal(subject(token), undefined)
   assert.equal(user(token), undefined)
   assert.equal((await call('/logout', undefined, { authorization: 'Bearer ' + token })).status, 401)
 })
@@ -132,23 +141,65 @@ test('reject untrusted, expired or incorrectly bound ID tokens', async t => {
   assert.equal((await finish(await grant(), {}, 'untrusted')).status, 403)
 })
 
-test('stable distinct lease names, ID expiration and hard one-hour cap', async t => {
-  const { grant, finish, user } = await fixture(t)
-  const now = Date.now()
+test('leases distinguish matching names and chat rate limits survive profile changes', async t => {
+  const { grant, finish, user, subject } = await fixture(t)
   const common = { preferred_username: 'Ada\r\n☃##Lee', aud: clientId, azp: undefined }
-  const a = (await finish(await grant(), { ...common, exp: Math.floor(now / 1000) + 90 })).json.token
+  const a = (await finish(await grant(), common)).json.token
   const again = (await finish(await grant(), common)).json.token
   const b = (await finish(await grant(), { ...common, sub: 'u-2' })).json.token
+  const renamed = (await finish(await grant(), { preferred_username: 'Another name' })).json.token
   assert.match(user(a), /^Ada Lee #[A-Za-z0-9_-]{22}$/)
   assert.equal(user(a), user(again))
   assert.notEqual(user(a), user(b))
   assert.ok(user(a).length <= 48)
-  let clock = now + 100_000
+  assert.equal(subject(a), subject(renamed))
+  assert.notEqual(subject(a), subject(b))
+})
+
+test('shared session lasts exactly 24 hours from verification regardless of ID token lifetime', async t => {
+  const { grant, finish, user, subject, signal } = await fixture(t)
+  const attempt = await grant()
+  const issued = Date.now() + 5000
+  let clock = issued
   t.mock.method(Date, 'now', () => clock)
-  assert.equal(user(a), undefined)
-  assert.ok(user(again))
-  clock += 3_600_000
-  assert.equal(user(again), undefined)
+  const { token, expires } = (await finish(attempt, { exp: Math.floor(issued / 1000) + 90 })).json
+  const stream = signal(token)
+  assert.equal(expires, issued + 86_400_000)
+  clock = expires - 1
+  assert.ok(user(token))
+  assert.ok(subject(token))
+  clock = expires
+  assert.equal(subject(token), undefined)
+  assert.equal(stream.aborted, true)
+  assert.equal(user(token), undefined)
+})
+
+test('live streams end on expiration even without another request', async t => {
+  const { grant, finish, signal } = await fixture(t)
+  const attempt = await grant()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { token } = (await finish(attempt)).json
+  const stream = signal(token)
+  t.mock.timers.tick(86_399_999)
+  assert.equal(stream.aborted, false)
+  t.mock.timers.tick(1)
+  assert.equal(stream.aborted, true)
+  assert.equal(signal(token), undefined)
+})
+
+test('purging an expired session aborts only its own streams', async t => {
+  const { begin, grant, finish, signal } = await fixture(t)
+  const first = (await finish(await grant())).json
+  const old = signal(first.token)
+  let clock = Date.now() + 10000
+  t.mock.method(Date, 'now', () => clock)
+  const second = (await finish(await grant())).json
+  const current = signal(second.token)
+  clock = first.expires
+  await begin()
+  assert.equal(old.aborted, true)
+  assert.equal(current.aborted, false)
+  assert.equal(signal(second.token), current)
 })
 
 test('browser denial consumes the flow, expired grants are not redeemed', async t => {

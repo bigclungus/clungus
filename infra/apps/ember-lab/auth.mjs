@@ -6,7 +6,7 @@ import { createLocalJWKSet, jwtVerify } from 'jose'
 const hex = /^[0-9a-f]{64}$/
 const secret = () => randomBytes(32).toString('hex')
 const loginTTL = 300_000
-const sessionTTL = 3_600_000
+const sessionTTL = 24 * 60 * 60 * 1000
 const maxLogins = 256
 const maxSessions = 1024
 
@@ -77,8 +77,11 @@ function identity(payload) {
   // stable subject suffix so equal or truncated nicknames cannot share it.
   const raw = [payload.preferred_username, payload.name].find(v => typeof v === 'string' && v.trim())
   const name = raw?.normalize('NFKC').replace(/[^a-zA-Z0-9._-]+/g, ' ').trim().slice(0, 24).trim() || 'User'
-  const suffix = createHash('sha256').update(payload.sub).digest('base64url').slice(0, 22)
-  return name + ' #' + suffix
+  const digest = createHash('sha256').update(payload.sub).digest()
+  return {
+    user: name + ' #' + digest.toString('base64url').slice(0, 22),
+    subject: digest.toString('hex')
+  }
 }
 
 export function createAuth({ clientId, jwks, issuer = 'https://auth.jxh.io',
@@ -89,13 +92,26 @@ export function createAuth({ clientId, jwks, issuer = 'https://auth.jxh.io',
   const keys = typeof clientId === 'string' && clientId.trim() && Array.isArray(jwks?.keys) &&
     jwks.keys.length ? createLocalJWKSet(jwks) : null
 
-  function account(req) {
+  function revoke(token) {
+    const session = sessions.get(token)
+    if (!session) return false
+    sessions.delete(token)
+    clearTimeout(session.timer)
+    session.controller.abort()
+    return true
+  }
+
+  function lookup(req) {
     const token = bearer(req)
     const session = sessions.get(token)
     if (!session) return
-    if (session.expires <= Date.now()) return void sessions.delete(token)
-    return session.user
+    if (session.expires <= Date.now()) return void revoke(token)
+    return session
   }
+
+  const account = req => lookup(req)?.user
+  const subject = req => lookup(req)?.subject
+  const signal = req => lookup(req)?.controller.signal
 
   function callback(req, res) {
     if (req.method !== 'GET' || req.url.length > 8192) return browser(res, false)
@@ -119,7 +135,7 @@ export function createAuth({ clientId, jwks, issuer = 'https://auth.jxh.io',
     if (busy >= 32) return fail(res, 429)
     const now = Date.now()
     for (const [state, item] of pending) if (item.expires <= now) pending.delete(state)
-    for (const [token, item] of sessions) if (item.expires <= now) sessions.delete(token)
+    for (const [token, item] of sessions) if (item.expires <= now) revoke(token)
     if (req.url.split('?')[0] === '/callback') return callback(req, res)
     if ('origin' in req.headers) return fail(res, 403)
     if (req.method !== 'POST') return fail(res, 405)
@@ -129,7 +145,7 @@ export function createAuth({ clientId, jwks, issuer = 'https://auth.jxh.io',
       const data = await body(req, res, req.url === '/logout' ? 0 : req.url === '/session' ? 65536 : 1024)
       if (!data || res.destroyed) return
       if (req.url === '/logout') {
-        if (!sessions.delete(bearer(req))) return fail(res, 401)
+        if (!revoke(bearer(req))) return fail(res, 401)
         return send(res, 200, {})
       }
 
@@ -183,8 +199,14 @@ export function createAuth({ clientId, jwks, issuer = 'https://auth.jxh.io',
           payload.exp * 1000 <= issued || item.expires <= issued) return fail(res, 403)
       if (sessions.size >= maxSessions) return fail(res, 429)
       const token = secret()
-      sessions.set(token, { user: identity(payload), expires: Math.min(issued + sessionTTL, payload.exp * 1000) })
-      send(res, 200, { token })
+      // The validated ID token proves sign-in once. Chat and Lab share the
+      // resulting application session, with a fixed expiry and one logout.
+      const expires = issued + sessionTTL
+      const controller = new AbortController()
+      // A stream may still be active even if no new requests arrive.
+      const timer = setTimeout(() => revoke(token), sessionTTL).unref()
+      sessions.set(token, { ...identity(payload), expires, controller, timer })
+      send(res, 200, { token, expires })
     } catch {
       fail(res, 403)
     } finally {
@@ -192,5 +214,5 @@ export function createAuth({ clientId, jwks, issuer = 'https://auth.jxh.io',
     }
   }
 
-  return { handle, account }
+  return { handle, account, subject, signal }
 }

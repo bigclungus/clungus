@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAuth } from './auth.mjs'
@@ -24,6 +24,43 @@ const auth = createAuth(config)
 const broker = await createBroker(dir)
 const actions = new Set(['/login', '/exchange', '/session', '/logout'])
 
+// The worker has a separate listener mounted only in Lab's data directory.
+// Use a fixed path and fresh headers so neither the bearer nor a caller's
+// claimed identity can reach the model service. Logout cancels live streams.
+function chat(req, res) {
+  const subject = auth.subject(req)
+  const signal = auth.signal(req)
+  if (!subject || !signal) return res.writeHead(401).end()
+  const path = req.url.slice('/relay'.length)
+  const list = path === '/models'
+  if (!list && path !== '/responses' && path !== '/chat/completions') return res.writeHead(404).end()
+  if (req.method !== (list ? 'GET' : 'POST')) return res.writeHead(405).end()
+  const length = Number(req.headers['content-length'] || 0)
+  if ('transfer-encoding' in req.headers || !Number.isSafeInteger(length) ||
+      (list ? length !== 0 : length <= 0)) return res.writeHead(400).end()
+  if (length > 140000) return res.writeHead(413).end()
+  if (!list && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+    return res.writeHead(415).end()
+  }
+  res.setHeader('Cache-Control', 'private, no-store, no-transform')
+  const upstream = request({
+    socketPath: join(dir, 'chat.sock'), path, method: req.method, signal, agent: false,
+    headers: { 'x-ember-subject': subject, 'content-type': 'application/json', 'content-length': length }
+  }, reply => {
+    res.writeHead(reply.statusCode ?? 502, {
+      'content-type': reply.headers['content-type'] || 'application/json',
+      'x-accel-buffering': 'no'
+    })
+    reply.on('error', () => res.destroy()).pipe(res)
+  })
+  upstream.on('error', () => {
+    if (res.headersSent) res.destroy()
+    else res.writeHead(signal.aborted ? 401 : 503).end()
+  })
+  res.on('close', () => upstream.destroy())
+  req.pipe(upstream)
+}
+
 const app = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -34,10 +71,11 @@ const app = createServer(async (req, res) => {
       const host = broker.online() ? 'Connected' : 'Offline'
       const login = config.clientId ? 'Configured' : 'Awaiting provider registration'
       return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(
-        'Ember Lab\n\nOpen Board Lab in Ember IDE for desktop to sign in.\n\nUSB host   ' + host +
+        'Ember Lab\n\nSign in from Chat or Lab in Ember IDE for desktop.\n\nUSB host   ' + host +
         '\nSign-in    ' + login + '\n')
     }
     if ('origin' in req.headers) return res.writeHead(403).end()
+    if (req.url.startsWith('/relay/')) return chat(req, res)
     if (req.url.split('?')[0] === '/callback' || actions.has(req.url)) {
       return await auth.handle(req, res)
     }
