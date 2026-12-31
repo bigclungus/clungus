@@ -1,0 +1,5 @@
+# FT2232 is also used by unrelated devices. Match the Tang debugger strings.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0403", ATTR{idProduct}=="6010", ATTR{manufacturer}=="SIPEED", ATTR{product}=="Tang Nano 20K Debugger", GROUP:="clungus-lab", MODE:="0660"
+# All ATTRS matches on the second rule refer to the same USB device parent.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{bInterfaceNumber}=="01", ENV{.EMBER_UART}="1"
+ENV{.EMBER_UART}=="1", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6010", ATTRS{manufacturer}=="SIPEED", ATTRS{product}=="Tang Nano 20K Debugger", GROUP:="clungus-lab", MODE:="0660", SYMLINK+="ember-uart"
