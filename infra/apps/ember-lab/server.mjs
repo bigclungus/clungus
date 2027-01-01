@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAuth } from './auth.mjs'
 import { createBroker } from './broker.mjs'
+import { createVideo } from './video.mjs'
 
 function credentials(dir) {
   try {
@@ -22,6 +23,7 @@ const dir = process.env.DATA_DIR
 const config = credentials(dir)
 const auth = createAuth(config)
 const broker = await createBroker(dir)
+const video = createVideo(dir)
 const actions = new Set(['/login', '/exchange', '/session', '/logout'])
 
 // The worker has a separate listener mounted only in Lab's data directory.
@@ -69,12 +71,17 @@ const app = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/healthz') return res.writeHead(204).end()
     if (req.method === 'GET' && req.url === '/') {
       const host = broker.online() ? 'Connected' : 'Offline'
+      const hdmi = video.online() ? 'Connected' : 'Offline'
       const login = config.clientId ? 'Configured' : 'Awaiting provider registration'
       return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(
         'Ember Lab\n\nSign in from Chat or Lab in Ember IDE for desktop.\n\nUSB host   ' + host +
-        '\nSign-in    ' + login + '\n')
+        '\nHDMI       ' + hdmi + '\nSign-in    ' + login + '\n')
     }
     if ('origin' in req.headers) return res.writeHead(403).end()
+    if (req.url === '/video/demand' || req.url === '/video/frames') return await video.ingest(req, res)
+    if (req.url === '/preview.mjpg' || req.url === '/preview.jpg') {
+      if (await video.preview(req, res, auth.signal(req))) return
+    }
     if (req.url.startsWith('/relay/')) return chat(req, res)
     if (req.url.split('?')[0] === '/callback' || actions.has(req.url)) {
       return await auth.handle(req, res)

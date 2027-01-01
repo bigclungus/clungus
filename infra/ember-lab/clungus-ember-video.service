@@ -1,0 +1,34 @@
+[Unit]
+Description=Ember Lab HDMI sender
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=clungus-video
+Group=clungus-video
+WorkingDirectory=/opt/clungus-ember-video
+RuntimeDirectory=clungus-ember-video
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /opt/clungus-ember-video/video.py --key-file /etc/clungus-ember-video/video.key --stats-file /run/clungus-ember-video/stats.json
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -21,3 +21,20 @@ Deploy the matching worker from `packages/runtime/src/ember-chat.ts` with the La
 The bridge long polls with its own machine credential. The relay forwards only known board operations, limits message sizes and queue occupancy, and never reissues a request after dispatch. A dropped reply during programming means the result is unknown. Check board state before retrying. Keep the relay single-instance and avoid logging request headers, query strings or bodies.
 
 For local tests, run `pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts` and `node --test *.test.mjs` in this directory. The fixtures generate their own signing keys and simulate the USB host.
+
+### HDMI transport
+
+The [optional HDMI sender](../../ember-lab/README.md#optional-hdmi-sender) uses an independent video-only fingerprint in `video.sha256`. It polls `GET /video/demand` when idle and sends small batches of JPEGs to `POST /video/frames` over HTTPS. The capture host initiates every connection. Its credential cannot read the feed, sign in, or operate the FPGA. The USB bridge and UART never carry live video.
+
+Signed-in desktop clients use `GET /preview.mjpg` for a multipart MJPEG stream at up to 30 fps. A viewer does not need a reservation. Each viewer shares the same feed. The relay drops frames for stalled connections and stops the stream at sign-out or expiry. Older clients use `GET /preview.jpg` for the latest frame, with the USB bridge as a fallback. The public status page shows whether the sender has contacted the relay recently. It never includes images.
+
+To check capture without displaying any images, run the following on the relay VM.
+
+```sh
+cd /var/lib/clungus/apps/data/ember-lab
+touch video-check
+sleep 17
+test video-result.json -nt video-check && cat video-result.json
+```
+
+The marker requests video for 15 seconds. The relay saves only timing and aggregate counts. Divide `1000 * (published - 1)` by `last_frame_ms - first_frame_ms` to measure the relay output rate. A missing new result means the sender hasn't successfully polled or uploaded. A fresh result with zero frames indicates a capture or upload problem.

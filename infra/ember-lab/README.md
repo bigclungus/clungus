@@ -26,6 +26,16 @@ A bridge waiting for approval keeps polling. Once approved, select **Lab → Sig
 
 A temporary bridge started with `--pair` keeps its random key in memory. Every invocation has a new fingerprint. Use the installed WSL service for automatic startup with a stable identity. On upgrades from the standalone service, move legacy `~/.config/ember/lab.json` profiles aside in the IDE accounts to use relay sign-in.
 
+## Optional HDMI sender
+
+Install this separately in the WSL distro where the Tang capture service is reachable on loopback. The existing capture process owns the video card. Confirm its input is the intended FPGA before sharing it with signed-in Lab users. It must provide fresh frame metadata at `http://127.0.0.1:8787/health` and MJPEG at `/stream.mjpg`. If capture is running inside a container, first make these endpoints available to the WSL host on loopback only.
+
+1. With systemd, Python 3.10+ and ca-certificates installed, run `sudo bash infra/ember-lab/install-video.sh` from the checkout on the capture host. The installer checks capture health and runs offline tests before enabling `clungus-ember-video.service`. It leaves the USB bridge, reservations and running design alone. It prints a **public video fingerprint**. Keep the dedicated private key in `/etc/clungus-ember-video/video.key` with mode 0600, owned by `clungus-video`.
+2. On the relay VM, verify the fingerprint with the capture operator and save only that 64-character lowercase hex fingerprint as one line in `/var/lib/clungus/apps/data/ember-lab/video.sha256`. Leave `board.sha256` unchanged. The relay reads the video pin live. When replacing a temporary sender, stop that sender after switching the pin.
+3. Sign in to **RTL → Lab** and open **HDMI**. No board reservation is required to watch. The sender polls for viewers once a second when idle and forwards JPEGs only on demand. It targets 30 fps and drops old batches if uploads fall behind. The relay also serves fresh snapshots to earlier IDE versions.
+
+Inspect `sudo cat /run/clungus-ember-video/stats.json` for the sender state and delivery counts. If it says `unpaired`, compare the video pin with the public fingerprint in `journalctl -u clungus-ember-video`. If it says `retrying`, check the local capture endpoints and outbound HTTPS. Rerun the installer to upgrade the video sender while preserving its key. To stop sharing, disable the sender with `sudo systemctl disable --now clungus-ember-video` and remove the relay's video pin.
+
 ## Operations
 
 - The daemon starts when Ubuntu boots and retries the UART when the device arrives. Windows controls USB attachment. After a Windows reboot or cable reconnect, check whether the device is attached to WSL. With the board idle, check JTAG using `sudo -u clungus-lab openFPGALoader -b tangnano20k --detect`.
